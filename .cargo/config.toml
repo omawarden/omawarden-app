@@ -15,5 +15,5 @@ codegen-units = 1
 
 # Local development builds against the sibling checkout. CI removes this table
 # before building so the git dependency in Cargo.toml is used instead.
-[patch."https://github.com/icyleaf/omarchy-bitwarden.git"]
-omawarden = { path = "../omarchy-bitwarden/omawarden" }
+[patch."https://github.com/omawarden/omawarden.git"]
+omawarden-engine = { path = "../omawarden/omawarden-engine" }

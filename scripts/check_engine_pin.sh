@@ -57,9 +57,9 @@ fi
 # none: it removes the patch and lets Cargo fetch the pin, which is accepted
 # as-is below.
 CHECKOUT=""
-PATCH_PATH=$(sed -n 's/^omawarden[[:space:]]*=[[:space:]]*{[[:space:]]*path[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/.cargo/config.toml" 2>/dev/null | head -1)
+PATCH_PATH=$(sed -n 's/^omawarden[-a-z]*[[:space:]]*=[[:space:]]*{[[:space:]]*path[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/.cargo/config.toml" 2>/dev/null | head -1)
 if [ -z "$PATCH_PATH" ]; then
-  PATCH_PATH="../omarchy-bitwarden/omawarden"
+  PATCH_PATH="../omawarden/omawarden-engine"
 fi
 case "$PATCH_PATH" in
   /*) CANDIDATE=$PATCH_PATH ;;
@@ -69,16 +69,40 @@ if [ -d "$CANDIDATE" ]; then
   CHECKOUT=$(cd "$CANDIDATE" && pwd)
 fi
 
+# The patch must name the engine *package*, not the workspace root above it.
+# Since #467 the crate lives under `omawarden/omawarden-engine`; a path one
+# level up is a virtual manifest, and Cargo refuses to load the dependency with
+# "found a virtual manifest … instead of a package manifest" — a message that
+# says nothing about the pin. Say it here instead, where the fix is obvious.
+if [ -n "$CHECKOUT" ] && [ -f "$CHECKOUT/Cargo.toml" ] && ! grep -q '^\[package\]' "$CHECKOUT/Cargo.toml"; then
+  echo "::error::the engine patch points at a workspace, not the engine package" >&2
+  echo "  patch path: $CHECKOUT" >&2
+  echo "  Since #467 the crate is the omawarden-engine member, so .cargo/config.toml must point at" >&2
+  echo "  ../omawarden/omawarden-engine. Cargo cannot load a virtual manifest as a dependency." >&2
+  exit 1
+fi
+
 if [ -z "$CHECKOUT" ]; then
   # CI has no sibling checkout, but Cargo still fetches the pinned revision into
   # its own checkout directory. Look there before giving up: the macOS Keychain
   # check below is the whole point of this script for a macOS build, and the
   # "no sibling" path used to return success without ever running it — a green
   # tick over a check that never happened.
-  for candidate in "${CARGO_HOME:-$HOME/.cargo}"/git/checkouts/omarchy-bitwarden-*/"$(printf '%s' "$REV" | cut -c1-7)"; do
+  for candidate in "${CARGO_HOME:-$HOME/.cargo}"/git/checkouts/omawarden-*/"$(printf '%s' "$REV" | cut -c1-7)"; do
     # `CHECKOUT` means the crate directory, as it does for the sibling branch
-    # below, and the checkout is the repository root with the crate one level
-    # down.
+    # below, and the checkout is the repository root. The engine workspace is
+    # the root since the move to `omawarden/omawarden`; the older nested
+    # layouts are still recognised so an older pin remains inspectable.
+    if [ -d "$candidate/omawarden-engine/src" ]; then
+      CHECKOUT=$candidate/omawarden-engine
+      FROM_CARGO_CHECKOUT=1
+      break
+    fi
+    if [ -d "$candidate/omawarden/omawarden-engine/src" ]; then
+      CHECKOUT=$candidate/omawarden/omawarden-engine
+      FROM_CARGO_CHECKOUT=1
+      break
+    fi
     if [ -d "$candidate/omawarden/src" ]; then
       CHECKOUT=$candidate/omawarden
       FROM_CARGO_CHECKOUT=1

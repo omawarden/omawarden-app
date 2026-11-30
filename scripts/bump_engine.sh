@@ -50,9 +50,9 @@ fi
 
 # The sibling checkout is the only thing that can resolve a ref to a commit: it
 # holds the engine's history, and this repository has only the pin.
-PATCH_PATH=$(sed -n 's/^omawarden[[:space:]]*=[[:space:]]*{[[:space:]]*path[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/.cargo/config.toml" 2>/dev/null | head -1)
+PATCH_PATH=$(sed -n 's/^omawarden[-a-z]*[[:space:]]*=[[:space:]]*{[[:space:]]*path[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/.cargo/config.toml" 2>/dev/null | head -1)
 if [ -z "$PATCH_PATH" ]; then
-  PATCH_PATH="../omarchy-bitwarden/omawarden"
+  PATCH_PATH="../omawarden/omawarden-engine"
 fi
 case "$PATCH_PATH" in
   /*) CANDIDATE=$PATCH_PATH ;;
@@ -110,7 +110,7 @@ mv "$TMP" "$CARGO_TOML"
 # `source` line exists. So only refresh the lock when there is a revision to
 # refresh: `cargo update -p omawarden` under the patch re-resolves unrelated
 # transitive crates instead, which is churn this script must not introduce.
-if [ -f "$ROOT/Cargo.lock" ] && grep -q 'source = "git+.*omarchy-bitwarden' "$ROOT/Cargo.lock"; then
+if [ -f "$ROOT/Cargo.lock" ] && grep -q 'source = "git+.*omawarden/omawarden' "$ROOT/Cargo.lock"; then
   cargo update --manifest-path "$ROOT/Cargo.toml" -p omawarden >/dev/null 2>&1 || \
     echo "warning: could not refresh Cargo.lock; run 'cargo update -p omawarden' before committing." >&2
 fi
@@ -145,7 +145,7 @@ echo
 echo "Done:"
 echo "  Cargo.toml  rev = $NEW_REV"
 echo "  $SIBLING_NOTE"
-if [ -f "$ROOT/Cargo.lock" ] && ! grep -q 'source = "git+.*omarchy-bitwarden' "$ROOT/Cargo.lock"; then
+if [ -f "$ROOT/Cargo.lock" ] && ! grep -q 'source = "git+.*omawarden/omawarden' "$ROOT/Cargo.lock"; then
   echo "  Cargo.lock untouched: under the local patch the engine has no git source"
   echo "    to record, so there is no revision in it to refresh."
 fi
