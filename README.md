@@ -13,7 +13,7 @@ Linux (GTK 4) and macOS (AppKit) are supported hosts. The same TSX app is struct
 
 | Component | Role |
 | --- | --- |
-| **`omawarden-cli`** | The Rust cryptographic engine, keyring bridge, SSH agent, and Unix-socket daemon. The engine crate lives in the sibling `omarchy-bitwarden` repository. |
+| **`omawarden-cli`** | The Rust cryptographic engine, keyring bridge, SSH agent, and Unix-socket daemon. The engine crate lives in the sibling `omawarden` repository. |
 | **`omawarden-app`** | This repository: the cross-platform `nsh` frontend. `OmawardenBridge` in `src/lib.rs` exposes the engine to the TSX UI through the `omawarden-app/native` native module. |
 | **`omarchy-bitwarden-plugin`** | The thin Quickshell/Omarchy Shell wrapper that launches and integrates the app with the Omarchy desktop. |
 
@@ -52,7 +52,7 @@ omawarden Rust crate ── Unix socket ── omawarden daemon (separate proces
 - **Rust** `1.99.1` — pinned by [`rust-toolchain.toml`](rust-toolchain.toml).
 - **`nsh`** `0.6.1` — the Native Shell CLI.
 - **`mise`** — recommended for running the project tasks.
-- A sibling checkout of the engine at `../omarchy-bitwarden/omawarden` is used when present: `Cargo.toml` pins the engine by revision and `.cargo/config.toml` patches it to that checkout. Without the checkout, Cargo fetches the pinned revision.
+- A sibling checkout of the engine workspace at `../omawarden` is used when present: `Cargo.toml` pins the engine by revision and `.cargo/config.toml` patches its `omawarden-engine` member to that checkout. Without the checkout, remove that `[patch]` table (CI does) and Cargo fetches the pinned revision.
 
 On **Linux**, the native UI needs GTK 4 and WebKitGTK 6.0, and the engine's
 features use `secret-tool` (libsecret) for the keyring and `wl-copy`
@@ -84,7 +84,7 @@ Engine chooses which executable it starts when no daemon is answering:
 - **Custom**: an absolute path chosen in the file dialog.
 
 `OMA_DAEMON_BIN` overrides the setting for one launch. A development build with
-no bundled binary falls back to `../omarchy-bitwarden/omawarden/target/debug`,
+no bundled binary falls back to `../omawarden/target/debug`,
 then `target/release`, then `PATH`. A daemon that already answers is kept,
 whichever source it came from; the setting only decides what to start when the
 socket is silent, and it takes effect on the next launch.

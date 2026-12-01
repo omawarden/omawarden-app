@@ -24,27 +24,33 @@ nsh-base = "0.6.1"
 # persist. The revision is the engine's `develop` line, which is what the
 # sibling checkout builds locally.
 #
-# `2cdd69f` is that line sixteen commits past `omawarden-0.12.2`, and it is the
-# first revision that can be asked what it can do: `ping` gained a
-# `capabilities` array in `ac88555`, whose parent is the previous pin. Five
-# revisions report version `0.12.2` with different capabilities — the release
-# tag has none, `ac88555` has four, `develop` has five — so a daemon's version
-# string says nothing about what it supports, and reading `capabilities` is the
-# only way to tell them apart (app #73). This revision also carries the
-# engine's first organization write path; the app ignores it, and `org_write`
-# is read but not required.
+# `54717c8` is that line eight commits past the `omawarden-dev` tag. The engine
+# moved from `icyleaf/omarchy-bitwarden` to `omawarden/omawarden`, and its
+# history was re-imported, so the old pin `a1af37c` does not exist in the new
+# repository: a URL change is also a revision change. `#467` had already split
+# the repository into an `omawarden-engine`/`omawarden-cli` Cargo workspace; in
+# the new repository that workspace is the root, so the crate this app links is
+# named `omawarden-engine` and sits one directory down. The dependency below
+# renames it back to `omawarden` because every `use omawarden::…` in this crate
+# already spells it that way, and `.cargo/config.toml`'s patch points at the
+# sibling `../omawarden/omawarden-engine`.
 #
-# `#461`/`#459`/`#460`/`#458` are that organization work. None of it changes
-# what the app calls, but `VaultItem` gained `edit`, `view_password`,
-# `can_delete` and `can_restore`, which the app's own test fixture constructs.
-# `#450` added the capabilities array and `vault get`.
+# Everything the app relies on is still on this line: the capabilities array
+# `ping` gained in `ac88555` (five revisions report `0.12.2` with different
+# capabilities — the release tag has none, `ac88555` has four, `develop` has
+# five — so a daemon's version string says nothing about what it supports, and
+# reading `capabilities` is the only way to tell them apart, app #73); the
+# organization write path `#461`/`#459`/`#460`/`#458` added, whose `org_write`
+# is read but not required, and whose `VaultItem` fields (`edit`,
+# `view_password`, `can_delete`, `can_restore`) this app's test fixture
+# constructs; and `#437`, which took `open_file` and `notify` out of
+# `get_attachment` and deleted the `notify-send`/`xdg-open` pair behind them.
 #
-# `#437` took `open_file` and `notify` out of `get_attachment` and deleted the
-# `notify-send`/`xdg-open` pair behind them: the engine writes the file and the
-# host opens it. `#435` made the SSH approval card identify its requester off
-# Linux. `#432` added a blocking macOS job to the engine's own CI. None changes
-# anything else this app calls.
-omawarden = { git = "https://github.com/icyleaf/omarchy-bitwarden.git", rev = "2cdd69fd21e1e22cfc1058d38132b7cfdc45eb82" }
+# The line also carries Attachment V2 upload and delete (`#471`–`#478`), vault
+# collections (`#469`), and vault import/export (`#482`–`#490`), plus the CLI
+# modularization in `#468`. None of it changes what this app calls; `cargo
+# check` and `mise run test` are the guard.
+omawarden = { package = "omawarden-engine", git = "https://github.com/omawarden/omawarden.git", rev = "54717c8500babb9276d54b835dd08d8a7bf249d6" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 base64 = "0.22"

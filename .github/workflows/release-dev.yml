@@ -105,7 +105,7 @@ jobs:
             echo "::error::Cargo.toml does not pin the engine by a 40-hex rev"
             exit 1
           fi
-          git clone --filter=blob:none https://github.com/icyleaf/omarchy-bitwarden.git engine
+          git clone --filter=blob:none https://github.com/omawarden/omawarden.git engine
           git -C engine checkout "$REV"
           echo "ENGINE_REV=$REV" >> "$GITHUB_ENV"
 
@@ -115,7 +115,7 @@ jobs:
           key: release-dev-${{ matrix.target }}
           workspaces: |
             . -> target
-            engine/omawarden -> target
+            engine -> target
 
       - name: Validate version consistency
         run: |
@@ -137,12 +137,12 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --release --bin omawarden \
-            --manifest-path engine/omawarden/Cargo.toml
+            --manifest-path engine/Cargo.toml
           PKG_DIR="dist-pkg/Omawarden"
           if [ ! -d "$PKG_DIR" ]; then
             PKG_DIR=$(find dist-pkg -mindepth 1 -maxdepth 1 -type d | head -n 1)
           fi
-          install -m 755 engine/omawarden/target/release/omawarden "$PKG_DIR/omawarden"
+          install -m 755 engine/target/release/omawarden "$PKG_DIR/omawarden"
           SHORT=${ENGINE_REV:0:7}
           VERSION_LINE=$("$PKG_DIR/omawarden" -V)
           if ! printf '%s\n' "$VERSION_LINE" | grep -q "$SHORT"; then

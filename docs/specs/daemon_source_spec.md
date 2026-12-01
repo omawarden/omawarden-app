@@ -40,8 +40,8 @@ daemon that already answers is never displaced.
 ### 1. Pin the engine by revision, in `Cargo.toml`
 
 ```toml
-# engine 0.12.0-dev
-omawarden = { git = "https://github.com/icyleaf/omarchy-bitwarden.git", rev = "<40-hex>" }
+# engine 0.12.2
+omawarden = { package = "omawarden-engine", git = "https://github.com/omawarden/omawarden.git", rev = "<40-hex>" }
 ```
 
 The engine publishes no tag for the current development line — the newest tag
@@ -236,9 +236,9 @@ to `PATH`, and the app resolves the file as a sibling of the runner anyway.
 app" and "Bundle release tarball":
 
 1. read `rev` from `Cargo.toml`;
-2. `git clone --filter=blob:none …/omarchy-bitwarden.git engine` and
+2. `git clone --filter=blob:none …/omawarden.git engine` and
    `git -C engine checkout <rev>`;
-3. `cargo build --release --bin omawarden --manifest-path engine/omawarden/Cargo.toml`;
+3. `cargo build --release --bin omawarden --manifest-path engine/Cargo.toml`;
 4. `install -m755` the binary to `$PKG_DIR/omawarden`;
 5. fail the job unless `"$PKG_DIR/omawarden" -V` contains the short rev.
 

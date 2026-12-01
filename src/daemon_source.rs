@@ -362,11 +362,7 @@ pub(crate) fn resolve(
     let mut probed = vec![inputs.app_dir.join(DAEMON_BINARY)];
     if let Some(root) = inputs.dev_root.as_ref() {
         for profile in ["debug", "release"] {
-            let path = root
-                .join("omawarden")
-                .join("target")
-                .join(profile)
-                .join(DAEMON_BINARY);
+            let path = root.join("target").join(profile).join(DAEMON_BINARY);
             if path.is_file() {
                 return Ok(Resolution {
                     path,
@@ -401,7 +397,7 @@ pub(crate) fn env_daemon_bin() -> Option<PathBuf> {
 #[cfg(debug_assertions)]
 fn dev_engine_root() -> Option<PathBuf> {
     let manifest = option_env!("CARGO_MANIFEST_DIR")?;
-    let root = Path::new(manifest).parent()?.join("omarchy-bitwarden");
+    let root = Path::new(manifest).parent()?.join("omawarden");
     root.is_dir().then_some(root)
 }
 
@@ -936,7 +932,7 @@ mod tests {
     fn a_bundled_miss_falls_through_to_the_development_checkout_then_path() {
         let tree = Tree::new();
         let app = tree.app_dir();
-        let sibling = tree.dir().join("omarchy-bitwarden");
+        let sibling = tree.dir().join("omawarden");
         let mut inputs = inputs(&app);
         inputs.dev_root = Some(sibling.clone());
         inputs.path_lookup = Some(tree.file("bin/omawarden"));
@@ -944,12 +940,12 @@ mod tests {
         let path_fallback = resolve(&bundled_source(), &inputs).unwrap();
         assert_eq!(path_fallback.note.as_deref(), Some("PATH fallback"));
 
-        let release = tree.file("omarchy-bitwarden/omawarden/target/release/omawarden");
+        let release = tree.file("omawarden/target/release/omawarden");
         let development = resolve(&bundled_source(), &inputs).unwrap();
         assert_eq!(development.path, release);
         assert_eq!(development.note.as_deref(), Some("development fallback"));
 
-        let debug = tree.file("omarchy-bitwarden/omawarden/target/debug/omawarden");
+        let debug = tree.file("omawarden/target/debug/omawarden");
         let development = resolve(&bundled_source(), &inputs).unwrap();
         assert_eq!(development.path, debug);
     }
