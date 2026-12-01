@@ -17,40 +17,26 @@ nsh-base = "0.6.1"
 # this commit, and the app compares every external daemon against it. Update
 # the comment and the revision together. scripts/check_engine_pin.sh enforces it.
 #
-# engine 0.12.2 — the first line that has the pluggable
-# Keyring Provider, so `MacOsKeychainProvider` talks to Security.framework and
-# `SecretToolKeyringProvider` keeps the Linux path. An older engine knows only
-# `secret-tool`, which macOS does not have, so a macOS session would not
-# persist. The revision is the engine's `develop` line, which is what the
-# sibling checkout builds locally.
+# `f6ad2b9` is engine 0.20.0 plus #32, which makes the device identifier stable
+# across every identity request. Before #32 a host without /etc/machine-id
+# (macOS) got a fresh random UUID per call; the server scopes the new-device
+# email OTP to the identifier that requested it, so verification failed with
+# "invalid new device otp" even when the code was right. The app has no seam to
+# inject its own identifier, so this engine fix is the only cure.
 #
-# `54717c8` is that line eight commits past the `omawarden-dev` tag. The engine
-# moved from `icyleaf/omarchy-bitwarden` to `omawarden/omawarden`, and its
-# history was re-imported, so the old pin `a1af37c` does not exist in the new
-# repository: a URL change is also a revision change. `#467` had already split
-# the repository into an `omawarden-engine`/`omawarden-cli` Cargo workspace; in
-# the new repository that workspace is the root, so the crate this app links is
-# named `omawarden-engine` and sits one directory down. The dependency below
-# renames it back to `omawarden` because every `use omawarden::…` in this crate
-# already spells it that way, and `.cargo/config.toml`'s patch points at the
-# sibling `../omawarden/omawarden-engine`.
+# The pin also carries the engine's move to omawarden/omawarden (the old
+# `a1af37c` revision does not exist after the repository move) and the workspace
+# split: the crate is `omawarden-engine` one directory down, renamed to
+# `omawarden` here because every `use omawarden::…` already spells it that way,
+# and `.cargo/config.toml` patches it to the sibling checkout locally.
 #
-# Everything the app relies on is still on this line: the capabilities array
-# `ping` gained in `ac88555` (five revisions report `0.12.2` with different
-# capabilities — the release tag has none, `ac88555` has four, `develop` has
-# five — so a daemon's version string says nothing about what it supports, and
-# reading `capabilities` is the only way to tell them apart, app #73); the
-# organization write path `#461`/`#459`/`#460`/`#458` added, whose `org_write`
-# is read but not required, and whose `VaultItem` fields (`edit`,
-# `view_password`, `can_delete`, `can_restore`) this app's test fixture
-# constructs; and `#437`, which took `open_file` and `notify` out of
-# `get_attachment` and deleted the `notify-send`/`xdg-open` pair behind them.
-#
-# The line also carries Attachment V2 upload and delete (`#471`–`#478`), vault
-# collections (`#469`), and vault import/export (`#482`–`#490`), plus the CLI
-# modularization in `#468`. None of it changes what this app calls; `cargo
-# check` and `mise run test` are the guard.
-omawarden = { package = "omawarden-engine", git = "https://github.com/omawarden/omawarden.git", rev = "54717c8500babb9276d54b835dd08d8a7bf249d6" }
+# Everything else the app relies on stays on this line: the pluggable Keyring
+# Provider (MacOsKeychainProvider on macOS, SecretToolKeyringProvider on Linux),
+# the capabilities array the daemon reports (read it instead of the version
+# string), the organization write path, Attachment V2, collections, import and
+# export. None of it changes what this app calls; `cargo check` and
+# `mise run test` are the guard.
+omawarden = { package = "omawarden-engine", git = "https://github.com/omawarden/omawarden.git", rev = "f6ad2b95d8585e7e1c89f967b315ae75c3f97fde" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 base64 = "0.22"
