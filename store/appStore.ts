@@ -231,6 +231,12 @@ export const cipherFormId = signal<string | null>(null);
 export const cipherFormOutcome = signal<CipherMutationOutcomeView | null>(null);
 /** Whether the form asks before throwing an unsaved draft away. */
 export const cipherFormDiscardConfirm = signal(false);
+/** Whether the login being edited already has a stored TOTP seed. */
+export const cipherFormHasStoredTotp = signal(false);
+/** Whether the user chose Remove on the stored TOTP seed (withdrawn on typing). */
+export const cipherFormTotpRemoved = signal(false);
+/** Form-local reveal toggle for the TOTP seed input; never consults re-prompt. */
+export const cipherFormTotpRevealed = signal(false);
 /**
  * The form's buttons in the order they read, as the form declares them.
  *
@@ -2339,7 +2345,7 @@ function rowFromForm(id: string, input: CipherMutationInput): CipherRowView {
     attachmentCount: 0,
     organization: null,
     folder: folderNameFor(input.folderId),
-    hasTotp: false,
+    hasTotp: !isNote && typeof input.totp === "string" && input.totp.length > 0,
     hasPasswordHistory: false,
     uris,
     reprompt: 0,
@@ -2365,6 +2371,9 @@ function patchRowFromMutation(
   }
   if (row.category === "login" && "username" in payload) {
     next.subtitle = payload.username ?? "";
+  }
+  if (row.category === "login" && typeof payload.totp === "string") {
+    next.hasTotp = payload.totp.length > 0;
   }
   if (Array.isArray(payload.uris)) {
     // An update only replaces the stored first URL; the rest are kept.
@@ -2421,6 +2430,9 @@ export function cipherFormChangedFields(): string[] {
       changed.push(key);
     }
   }
+  if (cipherFormTotpRemoved() && !changed.includes("totp")) {
+    changed.push("totp");
+  }
   return changed;
 }
 
@@ -2430,7 +2442,11 @@ export function cipherFormIsDirty(): boolean {
 }
 
 /** Puts the Inspector into form view, closing any dialog that opened it. */
-function openCipherEditor(draft: CipherMutationInput, id: string | null): void {
+function openCipherEditor(
+  draft: CipherMutationInput,
+  id: string | null,
+  hasStoredTotp = false,
+): void {
   pendingCipherFormLeave = null;
   cipherForm.set(draft);
   cipherFormBaseline.set({
@@ -2440,6 +2456,9 @@ function openCipherEditor(draft: CipherMutationInput, id: string | null): void {
   cipherFormId.set(id);
   cipherFormOutcome.set(null);
   cipherFormDiscardConfirm.set(false);
+  cipherFormHasStoredTotp.set(hasStoredTotp);
+  cipherFormTotpRemoved.set(false);
+  cipherFormTotpRevealed.set(false);
   cipherCandidates.set(null);
   activeModal.set("none");
   scopeOpen.set(false);
@@ -2460,6 +2479,7 @@ export function openCipherForm(cipherType: "login" | "note" = "login"): void {
       name: null,
       username: null,
       password: null,
+      totp: null,
       notes: null,
       uris: cipherType === "login" ? [""] : null,
       folderId: null,
@@ -2537,12 +2557,14 @@ export function openCipherEdit(): void {
       name: cipher.title,
       username: detail?.username ?? null,
       password: null,
+      totp: null,
       notes: detail?.notes ?? null,
       uris: (detail?.uris ?? []).map((uri) => uri.uri),
       folderId: cipher.folder ?? null,
       favorite: cipher.favorite,
     },
     cipher.id,
+    cipher.category === "login" && Boolean(cipher.hasTotp || detail?.totp),
   );
 }
 
@@ -2612,9 +2634,31 @@ export function updateCipherDraft(fields: Partial<CipherMutationInput>): void {
   cipherForm.update((current) => (current ? { ...current, ...fields } : current));
 }
 
+/** Toggles the Inspector Form's local reveal for the TOTP seed field. */
+export function toggleCipherFormTotpReveal(): void {
+  cipherFormTotpRevealed.update((revealed) => !revealed);
+}
+
+/** Marks the stored TOTP seed for removal on save, clearing any typed seed. */
+export function removeCipherFormTotp(): void {
+  if (!cipherFormHasStoredTotp()) {
+    return;
+  }
+  cipherFormTotpRemoved.set(true);
+  updateCipherDraft({ totp: null });
+}
+
+/** Updates the TOTP seed draft; typing withdraws any pending removal. */
+export function updateCipherTotp(value: string): void {
+  if (value.length > 0 && cipherFormTotpRemoved()) {
+    cipherFormTotpRemoved.set(false);
+  }
+  updateCipherDraft({ totp: value.length > 0 ? value : null });
+}
+
 /**
  * On an edit, sends the name plus only the fields the user changed, so an
- * untouched password is left alone instead of being cleared.
+ * untouched password or TOTP seed is left alone instead of being cleared.
  */
 function editPayload(input: CipherMutationInput): CipherMutationInput {
   const payload: CipherMutationInput = {
@@ -2625,6 +2669,10 @@ function editPayload(input: CipherMutationInput): CipherMutationInput {
   const source = input as unknown as Record<string, unknown>;
   for (const key of cipherFormChangedFields()) {
     if (key === "name" || key === "cipherType") {
+      continue;
+    }
+    if (key === "totp" && cipherFormTotpRemoved()) {
+      target.totp = "";
       continue;
     }
     target[key] = source[key];
@@ -2639,6 +2687,9 @@ function closeCipherEditor(): void {
   cipherFormId.set(null);
   cipherFormOutcome.set(null);
   cipherFormDiscardConfirm.set(false);
+  cipherFormHasStoredTotp.set(false);
+  cipherFormTotpRemoved.set(false);
+  cipherFormTotpRevealed.set(false);
   cipherCandidates.set(null);
   resetCipherFields();
   clearActionFocus();

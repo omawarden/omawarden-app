@@ -39,6 +39,8 @@ export function CipherEditor() {
   const editing = () => store.cipherFormId() !== null;
   const login = () => isLoginDraft(draft());
   const busy = () => store.isSubmitting();
+  const canRemoveTotp = () =>
+    editing() && store.cipherFormHasStoredTotp() && !store.cipherFormTotpRemoved();
   const outcome = store.cipherFormOutcome;
   // An item without a URL still gets one editable row, so the first URL can be
   // added on an edit; an item with URLs shows its first row as the only input.
@@ -55,11 +57,18 @@ export function CipherEditor() {
     if (draft() === null) {
       return;
     }
-    const ids = [actionID("inspector-form-generate")];
-    if (!editing()) {
-      ids.push(actionID("inspector-form-uri-add"));
-      for (let index = 0; index < uriList(draft()).length; index += 1) {
-        ids.push(actionID(`inspector-form-uri-remove-${index}`));
+    const ids: string[] = [];
+    if (login()) {
+      ids.push(actionID("inspector-form-generate"));
+      ids.push(actionID("inspector-form-totp-reveal"));
+      if (canRemoveTotp()) {
+        ids.push(actionID("inspector-form-totp-remove"));
+      }
+      if (!editing()) {
+        ids.push(actionID("inspector-form-uri-add"));
+        for (let index = 0; index < uriList(draft()).length; index += 1) {
+          ids.push(actionID(`inspector-form-uri-remove-${index}`));
+        }
       }
     }
     if (store.cipherFormDiscardConfirm()) {
@@ -151,6 +160,57 @@ export function CipherEditor() {
                 <Text style={{ color: palette().muted, fontSize: store.type().xs }}>
                   Generate opens the password generator; press Enter there to fill this field.
                 </Text>
+              </View>
+              <View style={{ gap: 4 }}>
+                <View
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                  }}
+                >
+                  <Text style={{ color: palette().muted, fontSize: store.type().base }}>TOTP Seed</Text>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                    <SmallButton
+                      label={store.cipherFormTotpRevealed() ? "Hide" : "Reveal"}
+                      testID="inspector-form-totp-reveal"
+                      disabled={busy()}
+                      onPress={store.toggleCipherFormTotpReveal}
+                    />
+                    <If when={canRemoveTotp()}>
+                      <SmallButton
+                        label="Remove"
+                        testID="inspector-form-totp-remove"
+                        disabled={busy()}
+                        onPress={store.removeCipherFormTotp}
+                      />
+                    </If>
+                  </View>
+                </View>
+                <Input
+                  testID="inspector-form-totp"
+                  ref={(ref) => registerCipherField("totp", ref)}
+                  onFocus={() => markCipherFieldFocus("totp", true)}
+                  onBlur={() => markCipherFieldFocus("totp", false)}
+                  value={textOf(draft(), "totp")}
+                  masked={!store.cipherFormTotpRevealed()}
+                  readonly={busy()}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  onChange={({ value }) => store.updateCipherTotp(value)}
+                  style={inputStyle()}
+                />
+                <If when={editing() && store.cipherFormHasStoredTotp()}>
+                  <Text
+                    testID="inspector-form-totp-hint"
+                    style={{ color: palette().muted, fontSize: store.type().xs }}
+                  >
+                    {store.cipherFormTotpRemoved()
+                      ? "Stored seed will be removed on save. Type a new seed to keep one instead."
+                      : "A TOTP seed is stored. Leave blank to keep it."}
+                  </Text>
+                </If>
               </View>
               <View style={{ gap: 6 }}>
                 <View
