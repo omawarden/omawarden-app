@@ -91,8 +91,8 @@ the foot does and does not scroll away with a long folder list.
 holding two labelled groups:
 
 - `VAULTS`: every `snapshot.scopes` entry in projection order — `All Vaults`
-  (`shield`), `My Vault` (`user`), then one row per organization (`building`).
-  Each row carries its count.
+  (`shield`), `My Vault` (`user`), then one row per organization (`building`)
+  and one per collection. Each row carries its count.
 - `FOLDERS`: an `All Folders` reset row (`folderId === null`) followed by the
   folders the active vault holds (`folderOptions`), each with its count. The
   reset row's count is the active vault's own total (`scopeRowCount`).
@@ -103,6 +103,11 @@ personal vault lists its own. A folder held only by the previous vault is
 dropped when the vault changes, so the list cannot empty out under a row that
 is no longer drawn. Both the sidebar and the collapsed dropdown read the same
 live derivation, which keeps the two from disagreeing.
+
+Scope rows are keyed by id and labelled by name: `org:<id>` and
+`collection:<id>` (ADR 0008). An organization rename changes the label, not the
+selection or its testID, and two organizations that share a display name remain
+two rows.
 
 Both groups are always rendered, and the `FOLDERS` heading stays even when the
 active vault holds none: the `All Folders` reset row is the group's fallback, so
@@ -262,17 +267,18 @@ Stable contract, whatever the layout does:
 | `nav-sidebar` | the sidebar column |
 | `nav-sidebar-toggle` | the expand/collapse button in the search row |
 | `nav-app-icon`, `nav-app-name` | the head's image and label |
-| `nav-vault-<scopeId>` | a vault row (ids are `all`, `personal`, `org:<name>`) |
+| `nav-vault-<scopeId>` | a vault row (ids are `all`, `personal`, `org:<id>`, `collection:<id>`) |
 | `nav-folder-<folderId>`, `nav-folder-all` | a folder row, and the reset row |
 | `nav-trash` | the Trash row |
 | `nav-user` | the account row |
 | `nav-settings` | the settings gear |
 
-Row testIDs mirror the dropdown's existing convention verbatim: the raw option
-id is appended after the prefix, colons and all, so an organization named `Acme`
-is `nav-vault-org:Acme` just as its dropdown row is `scope-org:Acme` today, and
-a folder is `nav-folder-folder:Work`. The reset row is the one fixed name,
-`nav-folder-all`, matching `scope-folder-all`.
+Row testIDs mirror the dropdown's convention verbatim: the raw option id is
+appended after the prefix, colons and all. An organization whose id is `org:1`
+is `nav-vault-org:1`, just as its dropdown row is `scope-org:1`; a collection is
+`nav-vault-collection:1`. The id is never the display name, so a renamed
+organization keeps its testID. A folder is `nav-folder-folder:Work`. The reset
+row is the one fixed name, `nav-folder-all`, matching `scope-folder-all`.
 
 `category-*`, `scope-trigger`, `scope-*`, `footer-bar` and the rest keep their
 current names, so existing selectors stay valid.
