@@ -592,6 +592,9 @@ pub struct CipherMutationInput {
     pub username: Option<String>,
     /// The login password.
     pub password: Option<String>,
+    /// The login TOTP seed or `otpauth://` URI. On an edit, `None` leaves the
+    /// stored seed alone, `Some("")` clears it, and a non-empty value replaces it.
+    pub totp: Option<String>,
     /// The login URIs. A blank entry is dropped on a create. An update only
     /// carries the first entry, which replaces the stored first URL.
     pub uris: Option<Vec<String>>,

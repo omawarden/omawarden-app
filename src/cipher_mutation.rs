@@ -134,6 +134,7 @@ fn build_mutation_payload(input: &CipherMutationInput, id: Option<&str>) -> Resu
             "name": name,
             "username": input.username.as_deref(),
             "password": input.password.as_deref(),
+            "totp": input.totp.as_deref(),
             "notes": input.notes.as_deref(),
             "uri": first_uri,
             "folder_id": input.folder_id.as_deref(),
@@ -151,6 +152,9 @@ fn build_mutation_payload(input: &CipherMutationInput, id: Option<&str>) -> Resu
             "favorite": input.favorite,
         });
         if is_login {
+            if let Some(totp) = input.totp.as_deref().filter(|value| !value.is_empty()) {
+                create["totp"] = json!(totp);
+            }
             if let Some(uris) = input.uris.as_deref() {
                 // The form always keeps one row, so a blank row means "no URL"
                 // rather than an empty URI entry.
@@ -178,6 +182,9 @@ fn build_mutation_payload(input: &CipherMutationInput, id: Option<&str>) -> Resu
         if input.password.is_none() {
             payload.as_object_mut().unwrap().remove("password");
         }
+        if input.totp.is_none() {
+            payload.as_object_mut().unwrap().remove("totp");
+        }
         if input.notes.is_none() {
             payload.as_object_mut().unwrap().remove("notes");
         }
@@ -193,13 +200,18 @@ fn build_mutation_payload(input: &CipherMutationInput, id: Option<&str>) -> Resu
     }
 
     if !is_login {
-        if input.username.is_some() || input.password.is_some() || input.uris.is_some() {
+        if input.username.is_some()
+            || input.password.is_some()
+            || input.totp.is_some()
+            || input.uris.is_some()
+        {
             return Err(
-                "Username, password, and URIs can only be set on login ciphers.".to_string(),
+                "Username, password, TOTP, and URIs can only be set on login ciphers.".to_string(),
             );
         }
         payload.as_object_mut().unwrap().remove("username");
         payload.as_object_mut().unwrap().remove("password");
+        payload.as_object_mut().unwrap().remove("totp");
         payload.as_object_mut().unwrap().remove("uri");
         payload.as_object_mut().unwrap().remove("login");
     }
@@ -499,6 +511,10 @@ fn mock_mutate(input: CipherMutationInput, id: Option<String>) -> CipherMutation
         .get("password")
         .and_then(|value| value.as_str())
         .map(str::to_string);
+    let totp = payload
+        .get("totp")
+        .and_then(|value| value.as_str())
+        .map(str::to_string);
     let notes = payload
         .get("notes")
         .and_then(|value| value.as_str())
@@ -536,6 +552,21 @@ fn mock_mutate(input: CipherMutationInput, id: Option<String>) -> CipherMutation
         "cipher_update" => "saved",
         _ => "saved",
     };
+
+    // The daemon validates non-empty TOTP seeds before writing, so the mock
+    // delegates to the same validator and surfaces its refusal verbatim.
+    if let Some(raw) = totp.as_deref().filter(|value| !value.is_empty()) {
+        if let Err(error) = omawarden::totp::validate_totp_seed(raw) {
+            return CipherMutationOutcomeView {
+                ok: false,
+                outcome: "rejected".to_string(),
+                id,
+                name: None,
+                revision_date: None,
+                error: Some(error),
+            };
+        }
+    }
 
     // A trashed cipher is read-only. The daemon refuses the edit until the item
     // is restored, so the mock must refuse it too; otherwise a UI path that
@@ -576,6 +607,9 @@ fn mock_mutate(input: CipherMutationInput, id: Option<String>) -> CipherMutation
                 if let Some(value) = password {
                     item.password = Some(value);
                 }
+                if let Some(value) = totp {
+                    item.totp = if value.is_empty() { None } else { Some(value) };
+                }
                 if let Some(value) = notes {
                     item.notes = Some(value);
                 }
@@ -607,6 +641,7 @@ fn mock_mutate(input: CipherMutationInput, id: Option<String>) -> CipherMutation
             };
             item.username = username;
             item.password = password;
+            item.totp = totp.filter(|value| !value.is_empty());
             item.notes = notes;
             item.uris = uris;
             item.folder = folder;
@@ -833,6 +868,7 @@ mod tests {
             name: Some("GitHub".to_string()),
             username: Some("octocat".to_string()),
             password: Some("s3cret".to_string()),
+            totp: None,
             notes: Some("work account".to_string()),
             uris: Some(vec!["https://github.com".to_string()]),
             folder_id: Some("folder-1".to_string()),
@@ -874,6 +910,7 @@ mod tests {
             name: Some("Recovery codes".to_string()),
             username: None,
             password: None,
+            totp: None,
             notes: Some("keep these safe".to_string()),
             uris: None,
             folder_id: None,
@@ -926,6 +963,7 @@ mod tests {
                 name: Some("Travel Card".to_string()),
                 username: None,
                 password: None,
+                totp: None,
                 notes: None,
                 uris: None,
                 folder_id: None,
@@ -949,6 +987,7 @@ mod tests {
             name: Some("Renamed".to_string()),
             username: None,
             password: None,
+            totp: None,
             notes: None,
             uris: None,
             folder_id: None,
@@ -1069,6 +1108,7 @@ mod tests {
             name: Some("GitHub".to_string()),
             username: None,
             password: None,
+            totp: None,
             notes: None,
             uris: None,
             folder_id: None,
@@ -1127,5 +1167,104 @@ mod tests {
             outcome.error.as_deref(),
             Some("Unlock the vault before restoring a cipher.")
         );
+    }
+
+    #[test]
+    fn create_payload_carries_totp_verbatim_and_omits_blank() {
+        let mut with_seed = login_input();
+        with_seed.totp = Some("JBSWY3DPEHPK3PXP".to_string());
+        let payload = build_mutation_payload(&with_seed, None).expect("valid");
+        assert_eq!(payload["totp"], "JBSWY3DPEHPK3PXP");
+
+        let mut with_uri = login_input();
+        let uri = "otpauth://totp/Example:user@example.com?secret=JBSWY3DPEHPK3PXP&issuer=Example";
+        with_uri.totp = Some(uri.to_string());
+        let uri_payload = build_mutation_payload(&with_uri, None).expect("valid");
+        assert_eq!(uri_payload["totp"], uri);
+
+        let mut blank = login_input();
+        blank.totp = Some(String::new());
+        let blank_payload = build_mutation_payload(&blank, None).expect("valid");
+        assert!(blank_payload.get("totp").is_none());
+    }
+
+    #[test]
+    fn note_create_rejects_totp() {
+        let input = CipherMutationInput {
+            cipher_type: "note".to_string(),
+            name: Some("Recovery codes".to_string()),
+            username: None,
+            password: None,
+            totp: Some("JBSWY3DPEHPK3PXP".to_string()),
+            notes: None,
+            uris: None,
+            folder_id: None,
+            favorite: None,
+        };
+        let error = build_mutation_payload(&input, None).expect_err("rejected");
+        assert!(error.contains("login"));
+    }
+
+    #[test]
+    fn update_payload_handles_totp_keep_replace_and_clear() {
+        let mut keep = login_input();
+        keep.totp = None;
+        let keep_payload = build_mutation_payload(&keep, Some("id-1")).expect("valid");
+        assert!(keep_payload.get("totp").is_none());
+
+        let mut replace = login_input();
+        replace.totp = Some("JBSWY3DPEHPK3PXP".to_string());
+        let replace_payload = build_mutation_payload(&replace, Some("id-1")).expect("valid");
+        assert_eq!(replace_payload["totp"], "JBSWY3DPEHPK3PXP");
+
+        let mut clear = login_input();
+        clear.totp = Some(String::new());
+        let clear_payload = build_mutation_payload(&clear, Some("id-1")).expect("valid");
+        assert_eq!(clear_payload["totp"], "");
+    }
+
+    #[test]
+    fn mock_mutate_validates_replaces_keeps_and_clears_totp() {
+        let _guard = crate::test_state::lock();
+        crate::with_mock(|state| {
+            state.items.clear();
+        });
+
+        let mut bad = login_input();
+        bad.totp = Some("otpauth-migration://offline?data=abc".to_string());
+        let rejected = mock_mutate(bad, None);
+        assert!(!rejected.ok);
+        let expected_err =
+            omawarden::totp::validate_totp_seed("otpauth-migration://offline?data=abc")
+                .expect_err("daemon rejects migration uri");
+        assert_eq!(rejected.error.as_deref(), Some(expected_err.as_str()));
+
+        let mut created_input = login_input();
+        created_input.totp = Some("JBSWY3DPEHPK3PXP".to_string());
+        let created = mock_mutate(created_input, None);
+        assert!(created.ok);
+        let id = created.id.expect("id");
+        crate::with_mock(|state| {
+            let item = state.items.iter().find(|i| i.id == id).expect("stored");
+            assert_eq!(item.totp.as_deref(), Some("JBSWY3DPEHPK3PXP"));
+        });
+
+        // Blank/None update keeps stored seed.
+        let mut keep_input = login_input();
+        keep_input.totp = None;
+        assert!(mock_mutate(keep_input, Some(id.clone())).ok);
+        crate::with_mock(|state| {
+            let item = state.items.iter().find(|i| i.id == id).expect("stored");
+            assert_eq!(item.totp.as_deref(), Some("JBSWY3DPEHPK3PXP"));
+        });
+
+        // Empty string update clears stored seed.
+        let mut clear_input = login_input();
+        clear_input.totp = Some(String::new());
+        assert!(mock_mutate(clear_input, Some(id.clone())).ok);
+        crate::with_mock(|state| {
+            let item = state.items.iter().find(|i| i.id == id).expect("stored");
+            assert!(item.totp.is_none());
+        });
     }
 }

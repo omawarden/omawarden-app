@@ -3556,9 +3556,10 @@ test("Tab reaches the form's buttons and Enter runs the focused one", async () =
   await app.press("id:category-login");
   await app.press("id:create-login");
 
-  // Name holds the keyboard when the form opens, so five tabs walk the rest of
-  // the fields and land on the first button, Generate….
-  for (let index = 0; index < 5; index += 1) {
+  // Name holds the keyboard when the form opens, so six tabs walk the rest of
+  // the fields (Username, Password, TOTP Seed, Website, Notes) and land on the
+  // first button, Generate….
+  for (let index = 0; index < 6; index += 1) {
     await app.keyboard.press("tab");
   }
   await app.keyboard.press("enter");
@@ -3720,6 +3721,158 @@ test("cards and identities offer delete but no edit", async () => {
   await app.press("id:cipher-delete-confirm");
   await app.waitFor("id:cipher-delete-modal", { state: "gone" });
   expect(app.shows("id:cipher-row-card1")).toBe(false);
+});
+
+test("TOTP seed field sits between Password and Websites in visual and Tab order, and is absent on Secure Notes", async () => {
+  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
+
+  await app.press("id:category-login");
+  await app.press("id:create-login");
+
+  const texts = app.texts();
+  const passwordIdx = texts.indexOf("Password");
+  const totpIdx = texts.indexOf("TOTP Seed");
+  const websitesIdx = texts.indexOf("Websites");
+  expect(passwordIdx).toBeGreaterThan(-1);
+  expect(totpIdx).toBeGreaterThan(passwordIdx);
+  expect(websitesIdx).toBeGreaterThan(totpIdx);
+
+  // Name -> Username -> Password -> TOTP Seed (3 Tabs) -> Website (1 more Tab).
+  await app.keyboard.press("tab");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("j");
+  expect(app.value("id:inspector-form-totp")).toBe("j");
+
+  await app.keyboard.press("tab");
+  await app.keyboard.press("h");
+  expect(app.value("id:inspector-form-uri-0")).toBe("h");
+
+  // Secure Note form has no TOTP seed field.
+  await app.press("id:inspector-form-cancel");
+  await app.press("id:inspector-form-discard");
+  await app.press("id:category-secureNote");
+  await app.press("id:create-secure-note");
+  expect(app.shows("id:inspector-form-totp")).toBe(false);
+  expect(app.shows("id:inspector-form-totp-reveal")).toBe(false);
+});
+
+test("TOTP seed reveal is form-local and works regardless of re-prompt", async () => {
+  const app = await openMock({ phase: "unlocked", items: [REPROMPT_ITEM] });
+
+  await app.press("id:cipher-row-secure1");
+  await app.press("id:edit-cipher");
+
+  expect(app.texts()).toContain("Reveal");
+  await app.press("id:inspector-form-totp-reveal");
+  expect(app.shows("id:reprompt-modal")).toBe(false);
+  expect(app.texts()).toContain("Hide");
+
+  await app.press("id:inspector-form-totp-reveal");
+  expect(app.texts()).toContain("Reveal");
+});
+
+test("creating a login with a raw seed or otpauth URI shows the TOTP badge and live code immediately", async () => {
+  const app = await openMock({ phase: "unlocked", items: [], staleListCache: true });
+
+  await app.press("id:category-login");
+  await app.press("id:create-login");
+  await app.type("id:inspector-form-name", "Raw Seed Login");
+  await app.type("id:inspector-form-totp", "JBSWY3DPEHPK3PXP");
+  await app.press("id:inspector-form-submit");
+
+  await app.waitFor("id:inspector-form", { state: "gone" });
+  expect(app.shows("id:inspector-totp")).toBe(true);
+  expect(app.texts()).toContain("TOTP");
+
+  await app.press("id:create-login");
+  await app.type("id:inspector-form-name", "URI Seed Login");
+  await app.type(
+    "id:inspector-form-totp",
+    "otpauth://totp/Example:user@example.com?secret=JBSWY3DPEHPK3PXP&issuer=Example",
+  );
+  await app.press("id:inspector-form-submit");
+
+  await app.waitFor("id:inspector-form", { state: "gone" });
+  expect(app.shows("id:inspector-totp")).toBe(true);
+});
+
+test("editing a login with a stored seed opens blank with hint and Remove, and blank keeps the seed", async () => {
+  const noTotpLogin = { ...LOGIN_ITEM, id: "login-no-totp", title: "No TOTP", totp: null };
+  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM, noTotpLogin] });
+
+  // Login without stored seed: no hint, no Remove.
+  await app.press("id:cipher-row-login-no-totp");
+  await app.press("id:edit-cipher");
+  expect(app.value("id:inspector-form-totp") ?? "").toBe("");
+  expect(app.shows("id:inspector-form-totp-hint")).toBe(false);
+  expect(app.shows("id:inspector-form-totp-remove")).toBe(false);
+  await app.press("id:inspector-form-cancel");
+
+  // Login with stored seed: blank field, stored hint, Remove offered.
+  await app.press("id:cipher-row-login1");
+  await app.press("id:edit-cipher");
+  expect(app.value("id:inspector-form-totp") ?? "").toBe("");
+  expect(app.shows("id:inspector-form-totp-hint")).toBe(true);
+  expect(app.shows("id:inspector-form-totp-remove")).toBe(true);
+
+  // Saving with the field blank leaves the stored seed alone.
+  await app.clear("id:inspector-form-name");
+  await app.type("id:inspector-form-name", "GitHub Kept Seed");
+  await app.press("id:inspector-form-submit");
+
+  await app.waitFor("id:inspector-form", { state: "gone" });
+  expect(app.shows("id:inspector-totp")).toBe(true);
+  expect(app.texts()).toContain("TOTP");
+});
+
+test("typing replaces a seed, typing after Remove withdraws removal, and Remove clears seed and badge", async () => {
+  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
+
+  // Remove then type withdraws removal and saves the new seed.
+  await app.press("id:cipher-row-login1");
+  await app.press("id:edit-cipher");
+  await app.press("id:inspector-form-totp-remove");
+  expect(app.shows("id:inspector-form-totp-remove")).toBe(false);
+  await app.type("id:inspector-form-totp", "GEZDGNBVGY3TQOJQ");
+  expect(app.shows("id:inspector-form-totp-remove")).toBe(true);
+  await app.press("id:inspector-form-submit");
+
+  await app.waitFor("id:inspector-form", { state: "gone" });
+  expect(app.shows("id:inspector-totp")).toBe(true);
+  expect(app.texts()).toContain("TOTP");
+
+  // Remove then save clears the seed: TOTP block and list badge both disappear.
+  await app.press("id:edit-cipher");
+  await app.press("id:inspector-form-totp-remove");
+  await app.press("id:inspector-form-submit");
+
+  await app.waitFor("id:inspector-form", { state: "gone" });
+  expect(app.shows("id:inspector-totp")).toBe(false);
+  expect(app.texts()).not.toContain("TOTP");
+});
+
+test("invalid TOTP seeds and otpauth-migration URIs show the daemon refusal verbatim", async () => {
+  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
+
+  await app.press("id:category-login");
+  await app.press("id:create-login");
+  await app.type("id:inspector-form-name", "Bad Seed");
+  await app.type("id:inspector-form-totp", "!!!not-base32!!!");
+  await app.press("id:inspector-form-submit");
+
+  await app.waitFor("id:inspector-form-error");
+  expect(app.shows("id:inspector-form")).toBe(true);
+  const badErr = app.texts().join(" ");
+  expect(badErr.length).toBeGreaterThan(0);
+
+  await app.clear("id:inspector-form-totp");
+  await app.type("id:inspector-form-totp", "otpauth-migration://offline?data=abc");
+  await app.press("id:inspector-form-submit");
+
+  await app.waitFor("id:inspector-form-error");
+  expect(app.shows("id:inspector-form")).toBe(true);
+  expect(app.texts()).toContain("Invalid TOTP seed: missing secret parameter.");
 });
 
 // ---------------------------------------------------------------------------
