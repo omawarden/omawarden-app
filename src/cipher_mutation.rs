@@ -1234,10 +1234,9 @@ mod tests {
         bad.totp = Some("otpauth-migration://offline?data=abc".to_string());
         let rejected = mock_mutate(bad, None);
         assert!(!rejected.ok);
-        let expected_err = omawarden::totp::validate_totp_seed(
-            "otpauth-migration://offline?data=abc",
-        )
-        .expect_err("daemon rejects migration uri");
+        let expected_err =
+            omawarden::totp::validate_totp_seed("otpauth-migration://offline?data=abc")
+                .expect_err("daemon rejects migration uri");
         assert_eq!(rejected.error.as_deref(), Some(expected_err.as_str()));
 
         let mut created_input = login_input();
