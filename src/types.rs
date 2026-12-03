@@ -336,6 +336,18 @@ pub struct UriView {
     /// The row's display form: `scheme://host` for a website, `scheme:host` for
     /// an app scheme, so every URL reads the way it opens.
     pub display: String,
+    /// The stored URI match rule (`None` = Default, `0..=5` = Base Domain / Host /
+    /// Starts With / Exact / Regex / Never).
+    pub match_rule: Option<u32>,
+}
+
+/// A website row submitted by the login create/edit form.
+#[derive(Clone, Debug, PartialEq, Eq, JsObject)]
+pub struct LoginUriInput {
+    /// The raw URI string.
+    pub uri: String,
+    /// The match rule (`None` = Default, `0..=5` = engine wire values).
+    pub match_rule: Option<u32>,
 }
 
 /// A payment card's fields.
@@ -595,9 +607,10 @@ pub struct CipherMutationInput {
     /// The login TOTP seed or `otpauth://` URI. On an edit, `None` leaves the
     /// stored seed alone, `Some("")` clears it, and a non-empty value replaces it.
     pub totp: Option<String>,
-    /// The login URIs. A blank entry is dropped on a create. An update only
-    /// carries the first entry, which replaces the stored first URL.
-    pub uris: Option<Vec<String>>,
+    /// The login URIs with their per-row match rules. Blank rows are dropped;
+    /// on an update, `Some(list)` replaces the entire list (`Some(vec![])`
+    /// clears it) and `None` leaves the stored URIs untouched.
+    pub uris: Option<Vec<LoginUriInput>>,
     /// The cipher notes.
     pub notes: Option<String>,
     /// The folder id, or an empty string to clear it.

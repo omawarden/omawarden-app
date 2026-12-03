@@ -2334,7 +2334,7 @@ function folderNameFor(folderId: string | null | undefined): string | null {
 function rowFromForm(id: string, input: CipherMutationInput): CipherRowView {
   const isNote = input.cipherType === "note" || input.cipherType === "secureNote";
   const uris = (input.uris ?? [])
-    .map((uri) => uri.trim())
+    .map((entry) => entry.uri.trim())
     .filter((uri) => uri.length > 0);
   return {
     id,
@@ -2376,15 +2376,9 @@ function patchRowFromMutation(
     next.hasTotp = payload.totp.length > 0;
   }
   if (Array.isArray(payload.uris)) {
-    // An update only replaces the stored first URL; the rest are kept.
-    const first = payload.uris[0] ?? "";
-    if (row.uris.length === 0) {
-      next.uris = first ? [first] : [];
-    } else {
-      const merged = [...row.uris];
-      merged[0] = first;
-      next.uris = merged;
-    }
+    next.uris = payload.uris
+      .map((entry) => entry.uri.trim())
+      .filter((uri) => uri.length > 0);
   }
   return next;
 }
@@ -2400,13 +2394,27 @@ function sameFormValue(left: unknown, right: unknown): boolean {
   if (Array.isArray(left) || Array.isArray(right)) {
     const clean = (value: unknown) =>
       (Array.isArray(value) ? value : [])
-        .map((entry) => (typeof entry === "string" ? entry.trim() : ""))
-        .filter((entry) => entry !== "");
+        .map((entry) => {
+          if (typeof entry === "string") {
+            return { uri: entry.trim(), matchRule: null as number | null };
+          }
+          if (entry && typeof entry === "object" && "uri" in entry) {
+            const row = entry as { uri?: unknown; matchRule?: unknown };
+            const uri = typeof row.uri === "string" ? row.uri.trim() : "";
+            const matchRule = typeof row.matchRule === "number" ? row.matchRule : null;
+            return { uri, matchRule };
+          }
+          return { uri: "", matchRule: null as number | null };
+        })
+        .filter((entry) => entry.uri !== "");
     const leftUris = clean(left);
     const rightUris = clean(right);
     return (
       leftUris.length === rightUris.length &&
-      leftUris.every((uri, index) => uri === rightUris[index])
+      leftUris.every(
+        (row, index) =>
+          row.uri === rightUris[index].uri && row.matchRule === rightUris[index].matchRule,
+      )
     );
   }
   return (left ?? "") === (right ?? "");
@@ -2451,7 +2459,7 @@ function openCipherEditor(
   cipherForm.set(draft);
   cipherFormBaseline.set({
     ...draft,
-    uris: draft.uris ? [...draft.uris] : null,
+    uris: draft.uris ? draft.uris.map((entry) => ({ ...entry })) : null,
   });
   cipherFormId.set(id);
   cipherFormOutcome.set(null);
@@ -2481,7 +2489,7 @@ export function openCipherForm(cipherType: "login" | "note" = "login"): void {
       password: null,
       totp: null,
       notes: null,
-      uris: cipherType === "login" ? [""] : null,
+      uris: cipherType === "login" ? [{ uri: "", matchRule: null }] : null,
       folderId: null,
       favorite: null,
     },
@@ -2549,8 +2557,6 @@ export function openCipherEdit(): void {
     return;
   }
   const detail = inspector();
-  // An update can only replace the first URL, so the form carries the whole
-  // list and only the first row is editable; the rest are preserved.
   openCipherEditor(
     {
       cipherType: cipher.category === "secureNote" ? "note" : "login",
@@ -2559,7 +2565,10 @@ export function openCipherEdit(): void {
       password: null,
       totp: null,
       notes: detail?.notes ?? null,
-      uris: (detail?.uris ?? []).map((uri) => uri.uri),
+      uris: (detail?.uris ?? []).map((uri) => ({
+        uri: uri.uri,
+        matchRule: uri.matchRule ?? null,
+      })),
       folderId: cipher.folder ?? null,
       favorite: cipher.favorite,
     },

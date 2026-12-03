@@ -192,6 +192,12 @@ struct MockField {
 ///
 /// `pub(crate)` so the mutation seam can push items back into the mock vault
 /// during headless tests without reaching for the daemon socket.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MockUri {
+    pub(crate) uri: String,
+    pub(crate) match_rule: Option<u32>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MockItem {
     pub(crate) id: String,
@@ -201,7 +207,7 @@ pub(crate) struct MockItem {
     pub(crate) password: Option<String>,
     pub(crate) totp: Option<String>,
     pub(crate) notes: Option<String>,
-    pub(crate) uris: Vec<String>,
+    pub(crate) uris: Vec<MockUri>,
     pub(crate) favorite: bool,
     pub(crate) folder: Option<String>,
     pub(crate) organization: Option<String>,
@@ -484,10 +490,20 @@ impl MockItem {
                     array
                         .iter()
                         .filter_map(|entry| {
-                            entry
-                                .as_str()
-                                .map(str::to_string)
-                                .or_else(|| json_string(entry, "uri"))
+                            if let Some(raw) = entry.as_str() {
+                                Some(MockUri {
+                                    uri: raw.to_string(),
+                                    match_rule: None,
+                                })
+                            } else {
+                                let uri = json_string(entry, "uri")?;
+                                let match_rule = entry
+                                    .get("match")
+                                    .or_else(|| entry.get("matchRule"))
+                                    .and_then(Value::as_u64)
+                                    .map(|value| value as u32);
+                                Some(MockUri { uri, match_rule })
+                            }
                         })
                         .collect()
                 })
@@ -619,7 +635,7 @@ impl MockItem {
             folder: self.folder.clone(),
             has_totp: self.totp.as_deref().is_some_and(|seed| !seed.is_empty()),
             has_password_history: !self.password_history.is_empty(),
-            uris: self.uris.clone(),
+            uris: self.uris.iter().map(|entry| entry.uri.clone()).collect(),
             reprompt: self.reprompt,
             card_brand: self.card.as_ref().map(|card| card.brand.clone()),
             card_mask: self
@@ -2070,7 +2086,10 @@ mod tests {
                 password: Some("hunter2".to_string()),
                 totp: None,
                 notes: None,
-                uris: Some(vec!["https://gitlab.example.com".to_string()]),
+                uris: Some(vec![LoginUriInput {
+                    uri: "https://gitlab.example.com".to_string(),
+                    match_rule: None,
+                }]),
                 folder_id: None,
                 favorite: Some(false),
             },

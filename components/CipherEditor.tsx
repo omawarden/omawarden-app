@@ -1,6 +1,6 @@
-import { effect, Scroll, Text, View } from "nsh";
+import { effect, Scroll, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
-import type { CipherMutationInput } from "omawarden-app/native";
+import type { CipherMutationInput, LoginUriInput } from "omawarden-app/native";
 import * as store from "../store/appStore";
 import {
   markCipherFieldFocus,
@@ -10,6 +10,21 @@ import {
 import { tint } from "../theme/palette";
 import { inputStyle } from "./AuthView";
 import { ActionButton, actionID, Panel, SectionTitle, SmallButton } from "./ui";
+
+export const URI_MATCH_RULES: ReadonlyArray<{ value: number | null; label: string }> = [
+  { value: null, label: "Default" },
+  { value: 0, label: "Base Domain" },
+  { value: 1, label: "Host" },
+  { value: 2, label: "Starts With" },
+  { value: 3, label: "Exact" },
+  { value: 4, label: "Regex" },
+  { value: 5, label: "Never" },
+];
+
+function matchRuleLabel(rule: number | null | undefined): string {
+  const found = URI_MATCH_RULES.find((entry) => entry.value === (rule ?? null));
+  return found ? found.label : `Rule ${rule}`;
+}
 
 function isLoginDraft(draft: CipherMutationInput | null): boolean {
   const type = (draft?.cipherType ?? "login").toLowerCase();
@@ -21,7 +36,7 @@ function textOf(draft: CipherMutationInput | null, key: keyof CipherMutationInpu
   return typeof value === "string" ? value : "";
 }
 
-function uriList(draft: CipherMutationInput | null): string[] {
+function uriList(draft: CipherMutationInput | null): LoginUriInput[] {
   const uris = draft?.uris;
   return Array.isArray(uris) ? uris : [];
 }
@@ -42,12 +57,8 @@ export function CipherEditor() {
   const canRemoveTotp = () =>
     editing() && store.cipherFormHasStoredTotp() && !store.cipherFormTotpRemoved();
   const outcome = store.cipherFormOutcome;
-  // An item without a URL still gets one editable row, so the first URL can be
-  // added on an edit; an item with URLs shows its first row as the only input.
-  const uriRows = () => {
-    const list = uriList(draft());
-    return editing() && list.length === 0 ? [""] : list;
-  };
+  const openRuleRow = signal<number | null>(null);
+  const uriRows = () => uriList(draft());
 
   // The form's buttons in the order they read, top to bottom. The platform
   // reports the controls in the order it mounted them, which is breadth first
@@ -55,6 +66,7 @@ export function CipherEditor() {
   // Tab follows this list instead.
   effect(() => {
     if (draft() === null) {
+      openRuleRow.set(null);
       return;
     }
     const ids: string[] = [];
@@ -64,11 +76,10 @@ export function CipherEditor() {
       if (canRemoveTotp()) {
         ids.push(actionID("inspector-form-totp-remove"));
       }
-      if (!editing()) {
-        ids.push(actionID("inspector-form-uri-add"));
-        for (let index = 0; index < uriList(draft()).length; index += 1) {
-          ids.push(actionID(`inspector-form-uri-remove-${index}`));
-        }
+      ids.push(actionID("inspector-form-uri-add"));
+      for (let index = 0; index < uriList(draft()).length; index += 1) {
+        ids.push(actionID(`inspector-form-uri-match-${index}`));
+        ids.push(actionID(`inspector-form-uri-remove-${index}`));
       }
     }
     if (store.cipherFormDiscardConfirm()) {
@@ -222,71 +233,92 @@ export function CipherEditor() {
                   }}
                 >
                   <Text style={{ color: palette().muted, fontSize: store.type().base }}>Websites</Text>
-                  <If when={!editing()}>
-                    <SmallButton
-                      label="Add URL"
-                      testID="inspector-form-uri-add"
-                      disabled={busy()}
-                      onPress={() => {
-                        store.updateCipherDraft({ uris: [...uriList(draft()), ""] });
-                      }}
-                    />
-                  </If>
+                  <SmallButton
+                    label="Add URL"
+                    testID="inspector-form-uri-add"
+                    disabled={busy()}
+                    onPress={() => {
+                      store.updateCipherDraft({
+                        uris: [...uriList(draft()), { uri: "", matchRule: null }],
+                      });
+                    }}
+                  />
                 </View>
                 <Each of={uriRows()} key="index">
-                  {(uri, index) => (
-                    <View style={{ flexDirection: "row", gap: 6, alignItems: "center" }}>
-                      <If
-                        when={!editing() || index() === 0}
-                        else={
-                          <Text
-                            testID={`inspector-form-uri-${index()}`}
-                            style={{
-                              flex: 1,
-                              color: palette().muted,
-                              fontSize: store.type().base,
-                              numberOfLines: 1,
-                            }}
-                          >
-                            {uri()}
-                          </Text>
-                        }
-                      >
+                  {(row, index) => (
+                    <View style={{ gap: 4 }}>
+                      <View style={{ flexDirection: "row", gap: 6, alignItems: "center" }}>
                         <Input
                           testID={`inspector-form-uri-${index()}`}
                           ref={(ref) => registerCipherField(`uri-${index()}`, ref)}
                           onFocus={() => markCipherFieldFocus(`uri-${index()}`, true)}
                           onBlur={() => markCipherFieldFocus(`uri-${index()}`, false)}
-                          value={uri()}
+                          value={row().uri}
                           readonly={busy()}
                           autoCapitalize="none"
                           autoCorrect={false}
                           onChange={({ value }) => {
-                            const list = [...uriList(draft())];
-                            list[index()] = value;
+                            const list = uriList(draft()).map((entry) => ({ ...entry }));
+                            list[index()] = {
+                              uri: value,
+                              matchRule: list[index()]?.matchRule ?? null,
+                            };
                             store.updateCipherDraft({ uris: list });
                           }}
                           style={{ ...inputStyle(), flex: 1 }}
                         />
-                      </If>
-                      <If when={!editing()}>
+                        <SmallButton
+                          label={matchRuleLabel(row().matchRule)}
+                          testID={`inspector-form-uri-match-${index()}`}
+                          disabled={busy()}
+                          onPress={() => {
+                            openRuleRow.set(openRuleRow() === index() ? null : index());
+                          }}
+                        />
                         <SmallButton
                           label="Remove"
                           testID={`inspector-form-uri-remove-${index()}`}
                           disabled={busy()}
                           onPress={() => {
                             const list = uriList(draft()).filter((_, i) => i !== index());
+                            openRuleRow.set(null);
                             store.updateCipherDraft({ uris: list });
                           }}
                         />
+                      </View>
+                      <If when={openRuleRow() === index()}>
+                        <View
+                          testID={`inspector-form-uri-match-menu-${index()}`}
+                          style={{
+                            flexDirection: "row",
+                            flexWrap: "wrap",
+                            gap: 4,
+                            paddingVertical: 4,
+                          }}
+                        >
+                          {URI_MATCH_RULES.map((opt) => (
+                            <SmallButton
+                              label={opt.label}
+                              testID={`inspector-form-uri-match-${index()}-option-${opt.value ?? "default"}`}
+                              disabled={busy()}
+                              onPress={() => {
+                                const list = uriList(draft()).map((entry) => ({ ...entry }));
+                                list[index()] = {
+                                  uri: list[index()]?.uri ?? "",
+                                  matchRule: opt.value,
+                                };
+                                store.updateCipherDraft({ uris: list });
+                                openRuleRow.set(null);
+                              }}
+                            />
+                          ))}
+                        </View>
                       </If>
                     </View>
                   )}
                 </Each>
                 <Text style={{ color: palette().muted, fontSize: store.type().xs }}>
-                  {editing()
-                    ? "Only the first URL can be changed; the rest are kept."
-                    : "Each URL becomes a login URI."}
+                  Each URL becomes a login URI with its chosen match rule.
                 </Text>
               </View>
             </If>

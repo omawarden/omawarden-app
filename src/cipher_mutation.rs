@@ -95,10 +95,10 @@ impl CipherEngine for Mock {
 /// reject a whitespace-only one. On a create, the type is resolved from
 /// `cipher_type` and the name is required.
 ///
-/// URIs are a list, matching the daemon's `login.uris`. A create sends them as
-/// `login.uris`, so every URL lands. An update can only replace the first URL
-/// (`CipherUpdateDraft` has no `uris`), so the rest are preserved and the UI
-/// labels that row accordingly.
+/// URIs are a list of `{uri, match}` objects, matching the daemon's `login.uris`
+/// on create and top-level `uris` on update. Blank rows are dropped. An update
+/// with `Some(rows)` replaces the whole list (`Some(vec![])` clears it); `None`
+/// omits `uris` so stored websites stay untouched.
 fn build_mutation_payload(input: &CipherMutationInput, id: Option<&str>) -> Result<Value, String> {
     let cipher_type = input.cipher_type.trim().to_lowercase();
     let is_login = cipher_type == "login";
@@ -122,13 +122,24 @@ fn build_mutation_payload(input: &CipherMutationInput, id: Option<&str>) -> Resu
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "Cipher name is required.".to_string())?;
 
-    let first_uri = input
-        .uris
-        .as_deref()
-        .and_then(|uris| uris.first().map(String::as_str));
+    let serialize_uris = |rows: &[crate::LoginUriInput]| -> Vec<Value> {
+        rows.iter()
+            .filter_map(|row| {
+                let uri = row.uri.trim();
+                if uri.is_empty() {
+                    None
+                } else {
+                    Some(json!({
+                        "uri": uri,
+                        "match": row.match_rule,
+                    }))
+                }
+            })
+            .collect()
+    };
 
     let mut payload = if let Some(id) = id {
-        json!({
+        let mut update = json!({
             "action": "cipher_update",
             "id": id,
             "name": name,
@@ -136,10 +147,13 @@ fn build_mutation_payload(input: &CipherMutationInput, id: Option<&str>) -> Resu
             "password": input.password.as_deref(),
             "totp": input.totp.as_deref(),
             "notes": input.notes.as_deref(),
-            "uri": first_uri,
             "folder_id": input.folder_id.as_deref(),
             "favorite": input.favorite,
-        })
+        });
+        if let Some(uris) = input.uris.as_deref() {
+            update["uris"] = Value::Array(serialize_uris(uris));
+        }
+        update
     } else {
         let mut create = json!({
             "action": "cipher_create",
@@ -158,12 +172,7 @@ fn build_mutation_payload(input: &CipherMutationInput, id: Option<&str>) -> Resu
             if let Some(uris) = input.uris.as_deref() {
                 // The form always keeps one row, so a blank row means "no URL"
                 // rather than an empty URI entry.
-                let list: Vec<Value> = uris
-                    .iter()
-                    .map(|uri| uri.trim())
-                    .filter(|uri| !uri.is_empty())
-                    .map(|uri| json!({"uri": uri, "match": Value::Null}))
-                    .collect();
+                let list = serialize_uris(uris);
                 if !list.is_empty() {
                     create["login"] = json!({"uris": list});
                 }
@@ -188,9 +197,6 @@ fn build_mutation_payload(input: &CipherMutationInput, id: Option<&str>) -> Resu
         if input.notes.is_none() {
             payload.as_object_mut().unwrap().remove("notes");
         }
-        if input.uris.is_none() {
-            payload.as_object_mut().unwrap().remove("uri");
-        }
         if input.folder_id.is_none() {
             payload.as_object_mut().unwrap().remove("folder_id");
         }
@@ -212,7 +218,7 @@ fn build_mutation_payload(input: &CipherMutationInput, id: Option<&str>) -> Resu
         payload.as_object_mut().unwrap().remove("username");
         payload.as_object_mut().unwrap().remove("password");
         payload.as_object_mut().unwrap().remove("totp");
-        payload.as_object_mut().unwrap().remove("uri");
+        payload.as_object_mut().unwrap().remove("uris");
         payload.as_object_mut().unwrap().remove("login");
     }
 
@@ -519,23 +525,31 @@ fn mock_mutate(input: CipherMutationInput, id: Option<String>) -> CipherMutation
         .get("notes")
         .and_then(|value| value.as_str())
         .map(str::to_string);
-    let uri = payload
-        .get("uri")
-        .and_then(|value| value.as_str())
-        .map(str::to_string);
-    // A create sends `login.uris` (the full list); an update only carries the
-    // first URL in `uri`. Read both shapes so the mock reflects what the daemon
-    // would store.
-    let uris: Vec<String> = payload
-        .get("login")
-        .and_then(|login| login.get("uris"))
+    let parse_uri_entries = |array: &[Value]| -> Vec<crate::MockUri> {
+        array
+            .iter()
+            .filter_map(|entry| {
+                let uri = entry.get("uri").and_then(Value::as_str)?.to_string();
+                let match_rule = entry
+                    .get("match")
+                    .and_then(Value::as_u64)
+                    .map(|value| value as u32);
+                Some(crate::MockUri { uri, match_rule })
+            })
+            .collect()
+    };
+    // A create sends `login.uris`; an update sends top-level `uris` (full replacement).
+    let uris_replacement: Option<Vec<crate::MockUri>> = payload
+        .get("uris")
         .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .filter_map(|entry| entry.get("uri").and_then(Value::as_str).map(String::from))
-                .collect()
-        })
-        .unwrap_or_else(|| uri.clone().into_iter().collect());
+        .map(|list| parse_uri_entries(list))
+        .or_else(|| {
+            payload
+                .get("login")
+                .and_then(|login| login.get("uris"))
+                .and_then(Value::as_array)
+                .map(|list| parse_uri_entries(list))
+        });
     let folder = payload
         .get("folder_id")
         .and_then(|value| value.as_str())
@@ -613,15 +627,8 @@ fn mock_mutate(input: CipherMutationInput, id: Option<String>) -> CipherMutation
                 if let Some(value) = notes {
                     item.notes = Some(value);
                 }
-                // An update can only replace the first URL, so keep the rest.
-                if !uris.is_empty() {
-                    let mut merged = item.uris.clone();
-                    if merged.is_empty() {
-                        merged = uris.clone();
-                    } else {
-                        merged[0] = uris[0].clone();
-                    }
-                    item.uris = merged;
+                if let Some(next_uris) = uris_replacement {
+                    item.uris = next_uris;
                 }
                 if let Some(value) = folder {
                     item.folder = Some(value);
@@ -643,7 +650,7 @@ fn mock_mutate(input: CipherMutationInput, id: Option<String>) -> CipherMutation
             item.password = password;
             item.totp = totp.filter(|value| !value.is_empty());
             item.notes = notes;
-            item.uris = uris;
+            item.uris = uris_replacement.unwrap_or_default();
             item.folder = folder;
             item.favorite = favorite.unwrap_or(false);
             state.items.push(item);
@@ -862,6 +869,13 @@ fn mock_resolve_target(target: String) -> CipherTargetResolvedView {
 mod tests {
     use super::*;
 
+    fn uri_row(uri: &str, match_rule: Option<u32>) -> crate::LoginUriInput {
+        crate::LoginUriInput {
+            uri: uri.to_string(),
+            match_rule,
+        }
+    }
+
     fn login_input() -> CipherMutationInput {
         CipherMutationInput {
             cipher_type: "login".to_string(),
@@ -870,7 +884,7 @@ mod tests {
             password: Some("s3cret".to_string()),
             totp: None,
             notes: Some("work account".to_string()),
-            uris: Some(vec!["https://github.com".to_string()]),
+            uris: Some(vec![uri_row("https://github.com", None)]),
             folder_id: Some("folder-1".to_string()),
             favorite: Some(true),
         }
@@ -890,17 +904,20 @@ mod tests {
     }
 
     #[test]
-    fn create_payload_sends_every_uri() {
+    fn create_payload_sends_every_uri_with_explicit_match_rule() {
         let mut input = login_input();
         input.uris = Some(vec![
-            "https://github.com".to_string(),
-            "https://github.com/notifications".to_string(),
+            uri_row("https://github.com", None),
+            uri_row("https://github.com/notifications", Some(3)),
+            uri_row("   ", Some(1)),
         ]);
         let payload = build_mutation_payload(&input, None).expect("valid");
         let uris = payload["login"]["uris"].as_array().expect("uris array");
         assert_eq!(uris.len(), 2);
         assert_eq!(uris[0]["uri"], "https://github.com");
+        assert!(uris[0]["match"].is_null());
         assert_eq!(uris[1]["uri"], "https://github.com/notifications");
+        assert_eq!(uris[1]["match"], 3);
     }
 
     #[test]
@@ -1012,15 +1029,29 @@ mod tests {
     }
 
     #[test]
-    fn update_replaces_only_the_first_uri() {
+    fn update_replaces_whole_uri_list_with_explicit_match_rules() {
         let mut input = login_input();
         input.uris = Some(vec![
-            "https://github.com".to_string(),
-            "https://github.com/notifications".to_string(),
+            uri_row("https://github.com", None),
+            uri_row("https://github.com/notifications", Some(1)),
         ]);
         let payload = build_mutation_payload(&input, Some("id-1")).expect("valid");
-        assert_eq!(payload["uri"], "https://github.com");
+        assert!(payload.get("uri").is_none());
         assert!(payload.get("login").is_none());
+        let uris = payload["uris"].as_array().expect("uris array");
+        assert_eq!(uris.len(), 2);
+        assert_eq!(uris[0]["uri"], "https://github.com");
+        assert!(uris[0]["match"].is_null());
+        assert_eq!(uris[1]["uri"], "https://github.com/notifications");
+        assert_eq!(uris[1]["match"], 1);
+    }
+
+    #[test]
+    fn update_with_empty_uri_list_sends_empty_array_to_clear_websites() {
+        let mut input = login_input();
+        input.uris = Some(vec![]);
+        let payload = build_mutation_payload(&input, Some("id-1")).expect("valid");
+        assert_eq!(payload["uris"], json!([]));
     }
 
     #[test]

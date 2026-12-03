@@ -3652,7 +3652,7 @@ test("the create form stores every website URL", async () => {
   expect(app.texts()).toContain("https://two.example.com");
 });
 
-test("the edit form only lets the first URL change and keeps the rest", async () => {
+test("the edit form lets every website be edited, added, removed, or cleared with match rules", async () => {
   const app = await openMock({
     phase: "unlocked",
     items: [
@@ -3661,7 +3661,10 @@ test("the edit form only lets the first URL change and keeps the rest", async ()
         title: "Multi URL",
         category: "login",
         username: "octocat",
-        uris: ["https://one.example.com", "https://two.example.com"],
+        uris: [
+          { uri: "https://one.example.com", match: 1 },
+          { uri: "https://two.example.com", match: 3 },
+        ],
       },
     ],
   });
@@ -3669,17 +3672,54 @@ test("the edit form only lets the first URL change and keeps the rest", async ()
   await app.press("id:cipher-row-multi");
   await app.press("id:edit-cipher");
 
-  // Only the first row is an input; the second is read-only text.
+  // Every row is editable, Add URL and Remove are available, and externally-set rules load.
   expect(app.shows("id:inspector-form-uri-0")).toBe(true);
   expect(app.shows("id:inspector-form-uri-1")).toBe(true);
-  expect(app.shows("id:inspector-form-uri-add")).toBe(false);
+  expect(app.shows("id:inspector-form-uri-add")).toBe(true);
+  expect(app.shows("id:inspector-form-uri-remove-1")).toBe(true);
+  expect(app.texts()).toContain("Host");
+  expect(app.texts()).toContain("Exact");
+  expect(app.texts().join(" ")).not.toContain("Only the first URL can be changed");
 
-  await app.clear("id:inspector-form-uri-0");
-  await app.type("id:inspector-form-uri-0", "https://renamed.example.com");
+  // Adding a blank row does not mark the draft dirty.
+  await app.press("id:inspector-form-uri-add");
+  expect(app.shows("id:inspector-form-uri-2")).toBe(true);
+  await app.press("id:inspector-form-cancel");
+  await app.waitFor("id:inspector-form", { state: "gone" });
+
+  // Reopen, edit second URL + rule, add a third URL with Regex, remove first URL, save.
+  await app.press("id:edit-cipher");
+  await app.clear("id:inspector-form-uri-1");
+  await app.type("id:inspector-form-uri-1", "https://updated-two.example.com");
+  await app.press("id:inspector-form-uri-match-1");
+  for (const label of ["Default", "Base Domain", "Host", "Starts With", "Exact", "Regex", "Never"]) {
+    expect(app.texts()).toContain(label);
+  }
+  await app.press("id:inspector-form-uri-match-1-option-2"); // Starts With
+  await app.press("id:inspector-form-uri-add");
+  await app.type("id:inspector-form-uri-2", "https://three.example.com");
+  await app.press("id:inspector-form-uri-match-2");
+  await app.press("id:inspector-form-uri-match-2-option-4"); // Regex
+  await app.press("id:inspector-form-uri-remove-0");
   await app.press("id:inspector-form-submit");
 
-  await app.waitFor(`text:https://renamed.example.com`);
-  expect(app.texts()).toContain("https://two.example.com");
+  await app.waitFor("id:inspector-form", { state: "gone" });
+  await app.waitFor("text:https://updated-two.example.com");
+  expect(app.texts()).toContain("https://three.example.com");
+  expect(app.texts()).not.toContain("https://one.example.com");
+
+  // Reopening preserves the saved rules.
+  await app.press("id:edit-cipher");
+  expect(app.texts()).toContain("Starts With");
+  expect(app.texts()).toContain("Regex");
+
+  // Removing every row clears all websites.
+  await app.press("id:inspector-form-uri-remove-1");
+  await app.press("id:inspector-form-uri-remove-0");
+  await app.press("id:inspector-form-submit");
+  await app.waitFor("id:inspector-form", { state: "gone" });
+  expect(app.texts()).not.toContain("https://updated-two.example.com");
+  expect(app.texts()).not.toContain("https://three.example.com");
 });
 
 test("editing another field leaves the untouched password alone", async () => {

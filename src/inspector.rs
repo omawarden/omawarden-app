@@ -158,7 +158,11 @@ fn mock_item_inspector(item: &MockItem, reveal: &RevealStateInput) -> InspectorV
             }
         })
         .collect();
-    let uris = item.uris.iter().map(|uri| uri_view(uri)).collect();
+    let uris = item
+        .uris
+        .iter()
+        .map(|entry| uri_view(&entry.uri, entry.match_rule))
+        .collect();
     InspectorView {
         id: item.id.clone(),
         title: item.title.clone(),
@@ -403,8 +407,14 @@ fn vault_item_inspector(
         .map(|array| {
             array
                 .iter()
-                .filter_map(|entry| entry.get("uri").and_then(|value| value.as_str()))
-                .map(uri_view)
+                .filter_map(|entry| {
+                    let uri = entry.get("uri").and_then(|value| value.as_str())?;
+                    let match_rule = entry
+                        .get("match")
+                        .and_then(|value| value.as_u64())
+                        .map(|value| value as u32);
+                    Some(uri_view(uri, match_rule))
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -598,7 +608,7 @@ fn vault_item_inspector(
 /// The row shows the URI the way the plugin does, not the bare hostname, so a
 /// website reads `https://github.com` and an app scheme reads `otpauth://totp`.
 /// The raw URI stays on the view for copying and opening.
-fn uri_view(uri: &str) -> UriView {
+fn uri_view(uri: &str, match_rule: Option<u32>) -> UriView {
     UriView {
         uri: uri.to_string(),
         host: url::Url::parse(uri)
@@ -606,6 +616,7 @@ fn uri_view(uri: &str) -> UriView {
             .and_then(|parsed| parsed.host_str().map(str::to_string))
             .unwrap_or_else(|| uri.to_string()),
         display: format_scheme_host(uri),
+        match_rule,
     }
 }
 
