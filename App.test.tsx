@@ -4652,3 +4652,35 @@ test("settings removes remember_last_search, checks updates passively on boot, a
   await app.waitFor("id:attachment-preview");
   expect(app.shows("id:attachment-oversize-confirm-box")).toBe(false);
 });
+
+test("Ctrl+D soft-deletes in active vault and opens permanent-delete confirmation in Trash", async () => {
+  const app = await openExpanded({
+    phase: "unlocked",
+    items: [
+      LOGIN_ITEM,
+      {
+        ...SSH_ITEM,
+        deletedAt: "2026-11-10T00:00:00Z",
+      },
+    ],
+  });
+
+  // Active vault: Ctrl+D opens soft-delete modal.
+  await app.press("id:cipher-row-login1");
+  await app.keyboard.press("mod+d");
+  await app.waitFor("id:cipher-delete-modal");
+  expect(app.texts().some((t) => t.toLowerCase().includes("trash"))).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitFor("id:cipher-delete-modal", { state: "gone" });
+
+  // Trash: Ctrl+D opens permanent-delete confirmation modal (never immediate purge).
+  await app.press("id:nav-trash");
+  await app.waitFor("id:cipher-row-ssh1");
+  await app.press("id:cipher-row-ssh1");
+  await app.keyboard.press("mod+d");
+  await app.waitFor("id:cipher-delete-modal");
+  expect(app.shows("id:cipher-row-ssh1")).toBe(true);
+  await app.press("id:cipher-delete-confirm");
+  await app.waitFor("id:cipher-delete-modal", { state: "gone" });
+  expect(app.shows("id:cipher-row-ssh1")).toBe(false);
+});

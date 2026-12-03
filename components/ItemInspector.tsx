@@ -420,7 +420,7 @@ function InspectorHeader(props: { item: () => InspectorView; readOnly?: boolean 
             testID="delete-cipher"
             label="Delete item"
             icon="trash"
-            onPress={() => store.openCipherDelete(false)}
+            onPress={store.openCipherDelete}
           />
         </View>
       </If>

@@ -3835,13 +3835,8 @@ export function confirmDeleteTrashCipher(): void {
   });
 }
 
-/** Opens the delete confirmation dialog for the selected cipher. */
-export function openCipherDelete(permanent: boolean): void {
-  if (permanent) {
-    // Permanent delete is only reachable from the Trash via openTrashDelete().
-    // The active vault's delete is always soft.
-    return;
-  }
+/** Opens the soft-delete confirmation dialog for the selected active-vault cipher. */
+export function openCipherDelete(): void {
   if (!mutableCipher()) {
     return;
   }
