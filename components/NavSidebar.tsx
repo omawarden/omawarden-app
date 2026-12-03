@@ -195,8 +195,10 @@ export function NavSidebar() {
         </Text>
       </View>
 
-      {/* Middle: the two groups. Both always render, so a sync cannot move the
-          sidebar's shape under the pointer. */}
+      {/* Middle: VAULTS, FOLDERS, and the conditional COLLECTIONS group below
+          FOLDERS. VAULTS and FOLDERS always render so a sync cannot move the
+          sidebar's shape under the pointer; COLLECTIONS renders only when the
+          active Vault has at least one collection. */}
       <Scroll style={{ flex: 1 }} contentStyle={{ paddingHorizontal: 6, paddingVertical: 4 }}>
         <View style={{ gap: 4 }}>
           <GroupTitle label="VAULTS" />

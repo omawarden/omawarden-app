@@ -732,6 +732,11 @@ function filterRows(
   return scored.map((entry) => entry.row);
 }
 
+/** Extracts the organization id from an `"org:<id>"` scope key, or null otherwise. */
+function parseOrgScopeId(scope: string): string | null {
+  return scope.startsWith("org:") ? scope.slice(4) : null;
+}
+
 /** Whether a row belongs to the active scope, matching the projection's rule. */
 function rowInScope(row: CipherRowView, activeScope: string): boolean {
   if (activeScope === "personal") {
@@ -740,12 +745,12 @@ function rowInScope(row: CipherRowView, activeScope: string): boolean {
   if (activeScope === "all" || activeScope === "") {
     return true;
   }
-  if (activeScope.startsWith("org:")) {
-    const target = activeScope.slice(4);
+  const targetOrgId = parseOrgScopeId(activeScope);
+  if (targetOrgId !== null) {
     if (row.organizationId) {
-      return row.organizationId === target;
+      return row.organizationId === targetOrgId;
     }
-    return row.organization === target;
+    return row.organization === targetOrgId;
   }
   return true;
 }
@@ -867,7 +872,6 @@ export const folderOptions = computed<FolderOptionView[]>(() => {
 
 export interface CollectionOptionView {
   id: string;
-  organizationId: string;
   name: string;
   count: number;
 }
@@ -880,7 +884,7 @@ function collectionsInScope(rows: CipherRowView[], activeScope: string): Collect
   if (activeScope === "personal") {
     return [];
   }
-  const targetOrgId = activeScope.startsWith("org:") ? activeScope.slice(4) : null;
+  const targetOrgId = parseOrgScopeId(activeScope);
   const cols =
     targetOrgId !== null
       ? engineCollections().filter((col) => col.organizationId === targetOrgId)
@@ -895,7 +899,6 @@ function collectionsInScope(rows: CipherRowView[], activeScope: string): Collect
     }
     return {
       id: col.id,
-      organizationId: col.organizationId,
       name: col.name,
       count,
     };
@@ -2866,6 +2869,15 @@ function keepSelectionOn(id: string): void {
   }
 }
 
+/** Resets the search, category, scope, folder, and collection filters. */
+function resetFilters(): void {
+  search.set("");
+  category.set("all");
+  scopeId.set("all");
+  folderId.set(null);
+  collectionId.set(null);
+}
+
 /**
  * Selects a row that was just added locally, clearing the filters that hide it.
  *
@@ -2876,11 +2888,7 @@ function selectLocalRow(id: string): void {
   const find = () => filteredItems().findIndex((row) => row.id === id);
   let index = find();
   if (index < 0) {
-    search.set("");
-    category.set("all");
-    scopeId.set("all");
-    folderId.set(null);
-    collectionId.set(null);
+    resetFilters();
     index = find();
   }
   if (index >= 0) {
@@ -3738,8 +3746,8 @@ export function updateCipherResolveQuery(value: string): void {
 }
 
 /**
- * Selects the row with `id`, clearing the search, category, scope, and folder
- * when one of them hides it. Returns false when no row has that id.
+ * Selects the row with `id`, clearing the search, category, scope, folder, and
+ * collection when one of them hides it. Returns false when no row has that id.
  */
 export function selectCipherById(id: string): boolean {
   // The resolver targets the active vault, so a hit there has to leave the
@@ -3750,11 +3758,7 @@ export function selectCipherById(id: string): boolean {
   const find = () => filteredItems().findIndex((row) => row.id === id);
   let index = find();
   if (index < 0) {
-    search.set("");
-    category.set("all");
-    scopeId.set("all");
-    folderId.set(null);
-    collectionId.set(null);
+    resetFilters();
     query();
     index = find();
   }

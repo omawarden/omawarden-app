@@ -4689,45 +4689,95 @@ test("Ctrl+D soft-deletes in active vault and opens permanent-delete confirmatio
   expect(app.shows("id:cipher-row-ssh1")).toBe(false);
 });
 
-test("sidebar renders COLLECTIONS below FOLDERS with live counts and hides it when empty or in Personal", async () => {
-  const app = await openExpanded({
+function collectionsFixture(
+  options: {
+    includeOpsItem?: boolean;
+    includeGlobex?: boolean;
+    includeWorkFolder?: boolean;
+    includeTrash?: boolean;
+    overrides?: MockState;
+  } = {},
+): MockState {
+  const {
+    includeOpsItem = true,
+    includeGlobex = true,
+    includeWorkFolder = false,
+    includeTrash = false,
+    overrides,
+  } = options;
+  const organizations = [
+    { id: "org-1", name: "Acme" },
+    ...(includeGlobex ? [{ id: "org-2", name: "Globex" }] : []),
+  ];
+  const collections = [
+    { id: "col-1", organizationId: "org-1", name: "Engineering" },
+    { id: "col-2", organizationId: "org-1", name: "Ops" },
+    ...(includeGlobex ? [{ id: "col-3", organizationId: "org-2", name: "Finance" }] : []),
+  ];
+  const items: Array<Record<string, unknown>> = [
+    includeWorkFolder
+      ? {
+          id: "work-item",
+          title: "Work Folder Login",
+          category: "login",
+          username: "me",
+          folder: "Work",
+          folderId: "fid-1",
+        }
+      : {
+          id: "personal-1",
+          title: "Personal Login",
+          category: "login",
+          username: "me",
+          password: "secret",
+        },
+    {
+      id: "org-1-eng",
+      title: "Acme Build Server",
+      category: "login",
+      username: "ci",
+      organization: "Acme",
+      organizationId: "org-1",
+      collectionIds: ["col-1"],
+    },
+    ...(includeOpsItem
+      ? [
+          {
+            id: "org-1-ops",
+            title: "Acme Pager",
+            category: "secureNote",
+            organization: "Acme",
+            organizationId: "org-1",
+            collectionIds: ["col-2"],
+          },
+        ]
+      : []),
+    ...(includeGlobex
+      ? [
+          {
+            id: "org-2-fin",
+            title: "Globex Billing",
+            category: "card",
+            organization: "Globex",
+            organizationId: "org-2",
+            collectionIds: ["col-3"],
+          },
+        ]
+      : []),
+    ...(includeTrash ? [TRASHED_ITEM] : []),
+  ];
+  return {
     phase: "unlocked",
-    organizations: [
-      { id: "org-1", name: "Acme" },
-      { id: "org-2", name: "Globex" },
-    ],
-    collections: [
-      { id: "col-1", organizationId: "org-1", name: "Engineering" },
-      { id: "col-2", organizationId: "org-1", name: "Ops" },
-      { id: "col-3", organizationId: "org-2", name: "Finance" },
-    ],
-    items: [
-      {
-        id: "personal-1",
-        title: "Personal Login",
-        category: "login",
-        username: "me",
-        password: "secret",
-      },
-      {
-        id: "org-1-eng",
-        title: "Acme Build Server",
-        category: "login",
-        username: "ci",
-        organization: "Acme",
-        organizationId: "org-1",
-        collectionIds: ["col-1"],
-      },
-      {
-        id: "org-2-fin",
-        title: "Globex Billing",
-        category: "card",
-        organization: "Globex",
-        organizationId: "org-2",
-        collectionIds: ["col-3"],
-      },
-    ],
-  });
+    organizations,
+    collections,
+    ...(includeWorkFolder ? { folders: [{ id: "fid-1", name: "Work" }] } : {}),
+    items,
+    ...overrides,
+  };
+}
+
+test("sidebar renders COLLECTIONS below FOLDERS with live counts and hides it when empty or in Personal", async () => {
+  const app = await openExpanded(collectionsFixture({ includeOpsItem: false }));
 
   // VAULTS contains only All Vaults, Personal, and organizations — no collection rows.
   expect(app.shows("id:nav-vault-all")).toBe(true);
@@ -4777,51 +4827,7 @@ test("sidebar renders COLLECTIONS below FOLDERS with live counts and hides it wh
 });
 
 test("collections filter items within the active Vault, narrow by organization, and reset on incompatible Vault switch", async () => {
-  const app = await openExpanded({
-    phase: "unlocked",
-    organizations: [
-      { id: "org-1", name: "Acme" },
-      { id: "org-2", name: "Globex" },
-    ],
-    collections: [
-      { id: "col-1", organizationId: "org-1", name: "Engineering" },
-      { id: "col-2", organizationId: "org-1", name: "Ops" },
-      { id: "col-3", organizationId: "org-2", name: "Finance" },
-    ],
-    items: [
-      {
-        id: "personal-1",
-        title: "Personal Login",
-        category: "login",
-        username: "me",
-      },
-      {
-        id: "org-1-eng",
-        title: "Acme Build Server",
-        category: "login",
-        username: "ci",
-        organization: "Acme",
-        organizationId: "org-1",
-        collectionIds: ["col-1"],
-      },
-      {
-        id: "org-1-ops",
-        title: "Acme Pager",
-        category: "secureNote",
-        organization: "Acme",
-        organizationId: "org-1",
-        collectionIds: ["col-2"],
-      },
-      {
-        id: "org-2-fin",
-        title: "Globex Billing",
-        category: "card",
-        organization: "Globex",
-        organizationId: "org-2",
-        collectionIds: ["col-3"],
-      },
-    ],
-  });
+  const app = await openExpanded(collectionsFixture());
 
   // In All Vaults, selecting Engineering filters to its items only.
   await app.press("id:nav-collection-col-1");
@@ -4859,43 +4865,9 @@ test("collections filter items within the active Vault, narrow by organization, 
 });
 
 test("COLLECTIONS is mutually exclusive with FOLDERS, toggles off on re-click/reset, and dims/leaves in Trash", async () => {
-  const app = await openExpanded({
-    phase: "unlocked",
-    organizations: [{ id: "org-1", name: "Acme" }],
-    collections: [
-      { id: "col-1", organizationId: "org-1", name: "Engineering" },
-      { id: "col-2", organizationId: "org-1", name: "Ops" },
-    ],
-    folders: [{ id: "fid-1", name: "Work" }],
-    items: [
-      {
-        id: "work-item",
-        title: "Work Folder Login",
-        category: "login",
-        username: "me",
-        folder: "Work",
-        folderId: "fid-1",
-      },
-      {
-        id: "org-1-eng",
-        title: "Acme Build Server",
-        category: "login",
-        username: "ci",
-        organization: "Acme",
-        organizationId: "org-1",
-        collectionIds: ["col-1"],
-      },
-      {
-        id: "org-1-ops",
-        title: "Acme Pager",
-        category: "secureNote",
-        organization: "Acme",
-        organizationId: "org-1",
-        collectionIds: ["col-2"],
-      },
-      TRASHED_ITEM,
-    ],
-  });
+  const app = await openExpanded(
+    collectionsFixture({ includeGlobex: false, includeWorkFolder: true, includeTrash: true }),
+  );
 
   // Initially All Folders is highlighted.
   expect(app.viewStyle("id:nav-folder-all")?.backgroundColor).toBeTruthy();
@@ -4967,45 +4939,7 @@ test("COLLECTIONS is mutually exclusive with FOLDERS, toggles off on re-click/re
 });
 
 test("collapsed Scope Dropdown displays live Vault Scopes and conditional Collections with live counts", async () => {
-  const app = await openMock({
-    phase: "unlocked",
-    organizations: [
-      { id: "org-1", name: "Acme" },
-      { id: "org-2", name: "Globex" },
-    ],
-    collections: [
-      { id: "col-1", organizationId: "org-1", name: "Engineering" },
-      { id: "col-2", organizationId: "org-1", name: "Ops" },
-      { id: "col-3", organizationId: "org-2", name: "Finance" },
-    ],
-    items: [
-      {
-        id: "personal-1",
-        title: "Personal Login",
-        category: "login",
-        username: "me",
-        password: "secret",
-      },
-      {
-        id: "org-1-eng",
-        title: "Acme Build Server",
-        category: "login",
-        username: "ci",
-        organization: "Acme",
-        organizationId: "org-1",
-        collectionIds: ["col-1"],
-      },
-      {
-        id: "org-2-fin",
-        title: "Globex Billing",
-        category: "card",
-        organization: "Globex",
-        organizationId: "org-2",
-        collectionIds: ["col-3"],
-      },
-      TRASHED_ITEM,
-    ],
-  });
+  const app = await openMock(collectionsFixture({ includeOpsItem: false, includeTrash: true }));
 
   await app.press("id:scope-trigger");
   expect(app.shows("id:scope-dropdown")).toBe(true);
@@ -5065,54 +4999,7 @@ test("collapsed Scope Dropdown displays live Vault Scopes and conditional Collec
 });
 
 test("collapsed Scope Dropdown supports Vault-scoped Collections and Folder/Collection mutual exclusion", async () => {
-  const app = await openMock({
-    phase: "unlocked",
-    organizations: [
-      { id: "org-1", name: "Acme" },
-      { id: "org-2", name: "Globex" },
-    ],
-    collections: [
-      { id: "col-1", organizationId: "org-1", name: "Engineering" },
-      { id: "col-2", organizationId: "org-1", name: "Ops" },
-      { id: "col-3", organizationId: "org-2", name: "Finance" },
-    ],
-    folders: [{ id: "fid-1", name: "Work" }],
-    items: [
-      {
-        id: "work-item",
-        title: "Work Folder Login",
-        category: "login",
-        username: "me",
-        folder: "Work",
-        folderId: "fid-1",
-      },
-      {
-        id: "org-1-eng",
-        title: "Acme Build Server",
-        category: "login",
-        username: "ci",
-        organization: "Acme",
-        organizationId: "org-1",
-        collectionIds: ["col-1"],
-      },
-      {
-        id: "org-1-ops",
-        title: "Acme Pager",
-        category: "secureNote",
-        organization: "Acme",
-        organizationId: "org-1",
-        collectionIds: ["col-2"],
-      },
-      {
-        id: "org-2-fin",
-        title: "Globex Billing",
-        category: "card",
-        organization: "Globex",
-        organizationId: "org-2",
-        collectionIds: ["col-3"],
-      },
-    ],
-  });
+  const app = await openMock(collectionsFixture({ includeWorkFolder: true }));
 
   // Open dropdown and capture active vs inactive row background colors.
   await app.press("id:scope-trigger");
@@ -5202,4 +5089,81 @@ test("collapsed Scope Dropdown supports Vault-scoped Collections and Folder/Coll
   await app.press("id:scope-trigger");
   expect(app.viewStyle("id:scope-collection-col-1")?.backgroundColor).toBe(inactiveBg);
   expect(app.viewStyle("id:scope-folder-all")?.backgroundColor).toBe(activeBg);
+});
+
+test("collections sharing a display name render as distinct rows keyed by engine id", async () => {
+  const app = await openExpanded(
+    collectionsFixture({
+      overrides: {
+        collections: [
+          { id: "col-a", organizationId: "org-1", name: "Shared" },
+          { id: "col-b", organizationId: "org-2", name: "Shared" },
+        ],
+        items: [
+          {
+            id: "org-1-shared",
+            title: "Acme Shared Secret",
+            category: "login",
+            username: "acme",
+            organization: "Acme",
+            organizationId: "org-1",
+            collectionIds: ["col-a"],
+          },
+          {
+            id: "org-2-shared",
+            title: "Globex Shared Secret",
+            category: "login",
+            username: "globex",
+            organization: "Globex",
+            organizationId: "org-2",
+            collectionIds: ["col-b"],
+          },
+        ],
+      },
+    }),
+  );
+
+  // Both rows render distinctly by engine id despite sharing the display name "Shared".
+  expect(app.shows("id:nav-collection-col-a")).toBe(true);
+  expect(app.shows("id:nav-collection-col-b")).toBe(true);
+
+  await app.press("id:nav-collection-col-a");
+  expect(app.shows("id:cipher-row-org-1-shared")).toBe(true);
+  expect(app.shows("id:cipher-row-org-2-shared")).toBe(false);
+  expect(app.viewStyle("id:nav-collection-col-a")?.backgroundColor).toBeTruthy();
+  expect(app.viewStyle("id:nav-collection-col-b")?.backgroundColor).toBeUndefined();
+
+  await app.press("id:nav-collection-col-b");
+  expect(app.shows("id:cipher-row-org-1-shared")).toBe(false);
+  expect(app.shows("id:cipher-row-org-2-shared")).toBe(true);
+  expect(app.viewStyle("id:nav-collection-col-b")?.backgroundColor).toBeTruthy();
+  expect(app.viewStyle("id:nav-collection-col-a")?.backgroundColor).toBeUndefined();
+});
+
+test("clicking a collection row while editing a cipher with unsaved changes triggers the leave guard", async () => {
+  const app = await openExpanded(collectionsFixture());
+
+  await app.press("id:cipher-row-personal-1");
+  await app.keyboard.press("mod+e");
+  expect(app.shows("id:inspector-form")).toBe(true);
+  await app.type("id:inspector-form-name", " edited");
+  expect(app.value("id:inspector-form-name")).toBe("Personal Login edited");
+
+  // Pressing a collection row asks before discarding and keeps the draft on Keep Editing.
+  await app.press("id:nav-collection-col-1");
+  expect(app.shows("id:inspector-form-discard-confirm")).toBe(true);
+  expect(app.shows("id:inspector-form")).toBe(true);
+  await app.press("id:inspector-form-keep");
+  expect(app.shows("id:inspector-form-discard-confirm")).toBe(false);
+  expect(app.value("id:inspector-form-name")).toBe("Personal Login edited");
+  expect(app.viewStyle("id:nav-collection-col-1")?.backgroundColor).toBeUndefined();
+
+  // Pressing again and confirming Discard drops the draft and activates the collection filter.
+  await app.press("id:nav-collection-col-1");
+  expect(app.shows("id:inspector-form-discard-confirm")).toBe(true);
+  await app.press("id:inspector-form-discard");
+  expect(app.shows("id:inspector-form")).toBe(false);
+  expect(app.shows("id:cipher-row-org-1-eng")).toBe(true);
+  expect(app.shows("id:cipher-row-personal-1")).toBe(false);
+  expect(app.viewStyle("id:nav-collection-col-1")?.backgroundColor).toBeTruthy();
 });
