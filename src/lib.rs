@@ -37,7 +37,8 @@ mod ui_prefs;
 mod vault;
 
 pub use daemon_source::{
-    DaemonCandidateView, DaemonSourceMode, DaemonSourceUpdateInput, DaemonSourceView,
+    DaemonCandidateView, DaemonCapabilitiesView, DaemonSourceMode, DaemonSourceUpdateInput,
+    DaemonSourceView,
 };
 pub use settings::{SettingsSnapshotView, SettingsUpdateInput, SettingsView};
 pub use ui_prefs::{UiPrefsUpdateInput, UiPrefsView};
@@ -142,33 +143,37 @@ pub(crate) use format::{
 
 /// A card as seeded by a test.
 #[derive(Clone, Debug, Default)]
-struct MockCard {
-    cardholder_name: String,
-    brand: String,
-    number: String,
-    exp_month: String,
-    exp_year: String,
-    code: String,
+pub(crate) struct MockCard {
+    pub(crate) cardholder_name: String,
+    pub(crate) brand: String,
+    pub(crate) number: String,
+    pub(crate) exp_month: String,
+    pub(crate) exp_year: String,
+    pub(crate) code: String,
 }
 
 /// An identity as seeded by a test.
 #[derive(Clone, Debug, Default)]
-struct MockIdentity {
-    full_name: String,
-    username: String,
-    company: String,
-    email: String,
-    phone: String,
-    ssn: String,
-    passport_number: String,
-    license_number: String,
-    address1: String,
-    address2: String,
-    address3: String,
-    city: String,
-    state: String,
-    postal_code: String,
-    country: String,
+pub(crate) struct MockIdentity {
+    pub(crate) title: String,
+    pub(crate) first_name: String,
+    pub(crate) middle_name: String,
+    pub(crate) last_name: String,
+    pub(crate) full_name: String,
+    pub(crate) username: String,
+    pub(crate) company: String,
+    pub(crate) email: String,
+    pub(crate) phone: String,
+    pub(crate) ssn: String,
+    pub(crate) passport_number: String,
+    pub(crate) license_number: String,
+    pub(crate) address1: String,
+    pub(crate) address2: String,
+    pub(crate) address3: String,
+    pub(crate) city: String,
+    pub(crate) state: String,
+    pub(crate) postal_code: String,
+    pub(crate) country: String,
 }
 
 /// An SSH key as seeded by a test.
@@ -182,16 +187,28 @@ struct MockSsh {
 
 /// A custom field as seeded by a test.
 #[derive(Clone, Debug)]
-struct MockField {
-    name: String,
-    value: String,
-    kind: String,
+pub(crate) struct MockField {
+    pub(crate) name: String,
+    pub(crate) value: String,
+    pub(crate) kind: String,
 }
 
 /// A cipher as seeded by a test.
 ///
 /// `pub(crate)` so the mutation seam can push items back into the mock vault
 /// during headless tests without reaching for the daemon socket.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MockUri {
+    pub(crate) uri: String,
+    pub(crate) match_rule: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MockFolder {
+    pub(crate) id: String,
+    pub(crate) name: String,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MockItem {
     pub(crate) id: String,
@@ -201,16 +218,23 @@ pub(crate) struct MockItem {
     pub(crate) password: Option<String>,
     pub(crate) totp: Option<String>,
     pub(crate) notes: Option<String>,
-    pub(crate) uris: Vec<String>,
+    pub(crate) uris: Vec<MockUri>,
     pub(crate) favorite: bool,
     pub(crate) folder: Option<String>,
+    pub(crate) folder_id: Option<String>,
     pub(crate) organization: Option<String>,
+    pub(crate) organization_id: Option<String>,
+    pub(crate) collection_ids: Vec<String>,
+    pub(crate) can_edit: bool,
+    pub(crate) can_view_password: bool,
+    pub(crate) can_delete: bool,
+    pub(crate) can_restore: bool,
     /// When the cipher was moved to the Trash; `None` while it is active.
     pub(crate) deleted_at: Option<String>,
-    card: Option<MockCard>,
-    identity: Option<MockIdentity>,
+    pub(crate) card: Option<MockCard>,
+    pub(crate) identity: Option<MockIdentity>,
     ssh: Option<MockSsh>,
-    fields: Vec<MockField>,
+    pub(crate) fields: Vec<MockField>,
     attachments: Vec<AttachmentView>,
     password_history: Vec<PasswordHistoryEntryView>,
     reprompt: u32,
@@ -329,6 +353,13 @@ pub(crate) struct MockState {
     list_cache: Option<Vec<MockItem>>,
     /// Whether `configure_mock_state` should seed `list_cache` from the items.
     stale_list_cache: bool,
+    /// Optional reduced daemon capability list for testing older-daemon branches.
+    pub(crate) capabilities: Option<Vec<String>>,
+    /// Real folders seeded by tests (each carrying an engine folder id).
+    pub(crate) folders: Vec<MockFolder>,
+    /// Real organizations and collections seeded by tests.
+    pub(crate) organizations: Vec<OrganizationView>,
+    pub(crate) collections: Vec<CollectionView>,
 }
 
 impl MockState {
@@ -393,6 +424,10 @@ impl Default for MockState {
             logs: Vec::new(),
             list_cache: None,
             stale_list_cache: false,
+            capabilities: None,
+            folders: Vec::new(),
+            organizations: Vec::new(),
+            collections: Vec::new(),
         }
     }
 }
@@ -484,17 +519,52 @@ impl MockItem {
                     array
                         .iter()
                         .filter_map(|entry| {
-                            entry
-                                .as_str()
-                                .map(str::to_string)
-                                .or_else(|| json_string(entry, "uri"))
+                            if let Some(raw) = entry.as_str() {
+                                Some(MockUri {
+                                    uri: raw.to_string(),
+                                    match_rule: None,
+                                })
+                            } else {
+                                let uri = json_string(entry, "uri")?;
+                                let match_rule = entry
+                                    .get("match")
+                                    .or_else(|| entry.get("matchRule"))
+                                    .and_then(Value::as_u64)
+                                    .map(|value| value as u32);
+                                Some(MockUri { uri, match_rule })
+                            }
                         })
                         .collect()
                 })
                 .unwrap_or_default(),
             favorite: json_bool(value, "favorite", false),
             folder: json_string(value, "folder"),
+            folder_id: json_string(value, "folderId").or_else(|| json_string(value, "folder_id")),
             organization: json_string(value, "organization"),
+            organization_id: json_string(value, "organizationId")
+                .or_else(|| json_string(value, "organization_id")),
+            collection_ids: value
+                .get("collectionIds")
+                .or_else(|| value.get("collection_ids"))
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            can_edit: json_bool(value, "edit", json_bool(value, "canEdit", true)),
+            can_view_password: json_bool(
+                value,
+                "viewPassword",
+                json_bool(
+                    value,
+                    "view_password",
+                    json_bool(value, "canViewPassword", true),
+                ),
+            ),
+            can_delete: json_bool(value, "canDelete", json_bool(value, "can_delete", true)),
+            can_restore: json_bool(value, "canRestore", json_bool(value, "can_restore", true)),
             deleted_at: json_string(value, "deletedAt"),
             reprompt: value.get("reprompt").and_then(Value::as_u64).unwrap_or(0) as u32,
             totp_remaining: value
@@ -519,6 +589,10 @@ impl MockItem {
         }
         if let Some(identity) = value.get("identity") {
             item.identity = Some(MockIdentity {
+                title: json_string(identity, "title").unwrap_or_default(),
+                first_name: json_string(identity, "firstName").unwrap_or_default(),
+                middle_name: json_string(identity, "middleName").unwrap_or_default(),
+                last_name: json_string(identity, "lastName").unwrap_or_default(),
                 full_name: json_string(identity, "fullName").unwrap_or_default(),
                 username: json_string(identity, "username").unwrap_or_default(),
                 company: json_string(identity, "company").unwrap_or_default(),
@@ -616,10 +690,17 @@ impl MockItem {
             favorite: self.favorite,
             attachment_count: self.attachments.len() as u32,
             organization: self.organization.clone(),
+            organization_id: self.organization_id.clone(),
+            collection_ids: if self.collection_ids.is_empty() {
+                None
+            } else {
+                Some(self.collection_ids.clone())
+            },
             folder: self.folder.clone(),
+            folder_id: self.folder_id.clone(),
             has_totp: self.totp.as_deref().is_some_and(|seed| !seed.is_empty()),
             has_password_history: !self.password_history.is_empty(),
-            uris: self.uris.clone(),
+            uris: self.uris.iter().map(|entry| entry.uri.clone()).collect(),
             reprompt: self.reprompt,
             card_brand: self.card.as_ref().map(|card| card.brand.clone()),
             card_mask: self
@@ -762,6 +843,50 @@ fn configure_mock_from_json(state: &mut MockState, value: &Value) {
         state.master_password = password;
     }
     state.last_sync = json_string(value, "lastSync").or(state.last_sync.clone());
+    if let Some(caps) = value.get("capabilities").and_then(Value::as_array) {
+        state.capabilities = Some(
+            caps.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect(),
+        );
+    } else if value.get("capabilities").is_some_and(Value::is_null) {
+        state.capabilities = None;
+    }
+    if let Some(folders) = value.get("folders").and_then(Value::as_array) {
+        state.folders = folders
+            .iter()
+            .filter_map(|entry| {
+                let id = json_string(entry, "id")?;
+                let name = json_string(entry, "name")?;
+                Some(MockFolder { id, name })
+            })
+            .collect();
+    }
+    if let Some(orgs) = value.get("organizations").and_then(Value::as_array) {
+        state.organizations = orgs
+            .iter()
+            .filter_map(|entry| {
+                Some(OrganizationView {
+                    id: json_string(entry, "id")?,
+                    name: json_string(entry, "name")?,
+                })
+            })
+            .collect();
+    }
+    if let Some(cols) = value.get("collections").and_then(Value::as_array) {
+        state.collections = cols
+            .iter()
+            .filter_map(|entry| {
+                Some(CollectionView {
+                    id: json_string(entry, "id")?,
+                    organization_id: json_string(entry, "organizationId")
+                        .or_else(|| json_string(entry, "organization_id"))?,
+                    name: json_string(entry, "name")?,
+                })
+            })
+            .collect();
+    }
+    crate::daemon_source::invalidate_capabilities_cache();
     state.error = json_string(value, "error");
     state.sync_error = json_string(value, "syncError");
     state.trash_mutation_error = json_string(value, "trashMutationError");
@@ -1303,6 +1428,793 @@ impl OmawardenBridge {
     /// Update the interface preferences and return the stored snapshot.
     pub fn update_ui_prefs(input: UiPrefsUpdateInput) -> UiPrefsView {
         engine::ui_prefs().update(input)
+    }
+
+    /// Export the personal vault directly to `destination_path` (0600 permissions;
+    /// exported content never crosses into TSX, logs, or diagnostic reports).
+    pub fn export_vault(
+        format: String,
+        destination_path: String,
+        export_password: Option<String>,
+    ) -> VaultExportOutcomeView {
+        let fmt = format.trim().to_ascii_lowercase();
+        if !matches!(
+            fmt.as_str(),
+            "encrypted_json" | "account_encrypted_json" | "json" | "csv"
+        ) {
+            return VaultExportOutcomeView {
+                ok: false,
+                item_count: 0,
+                path: None,
+                error: Some(format!("Unsupported export format: {fmt}")),
+            };
+        }
+        if fmt == "encrypted_json"
+            && export_password
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+        {
+            return VaultExportOutcomeView {
+                ok: false,
+                item_count: 0,
+                path: None,
+                error: Some("An export password is required for encrypted JSON.".to_string()),
+            };
+        }
+        let dest = destination_path.trim().to_string();
+        if dest.is_empty() {
+            return VaultExportOutcomeView {
+                ok: false,
+                item_count: 0,
+                path: None,
+                error: Some("Destination path is required.".to_string()),
+            };
+        }
+        if with_mock(|state| state.enabled) {
+            let count = with_mock(|state| {
+                state
+                    .items
+                    .iter()
+                    .filter(|i| {
+                        i.is_active() && i.organization.is_none() && i.organization_id.is_none()
+                    })
+                    .count() as u32
+            });
+            return VaultExportOutcomeView {
+                ok: true,
+                item_count: count,
+                path: Some(dest),
+                error: None,
+            };
+        }
+        let mut req = serde_json::json!({
+            "action": "vault_export",
+            "format": fmt,
+        });
+        if let Some(pw) = export_password.filter(|p| !p.is_empty()) {
+            req["export_password"] = serde_json::json!(pw);
+        }
+        let Some(resp) = daemon(req) else {
+            return VaultExportOutcomeView {
+                ok: false,
+                item_count: 0,
+                path: None,
+                error: Some("The Omawarden daemon is not running.".to_string()),
+            };
+        };
+        if resp.get("ok").and_then(Value::as_bool) != Some(true) {
+            return VaultExportOutcomeView {
+                ok: false,
+                item_count: 0,
+                path: None,
+                error: resp
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Vault export failed.".to_string())),
+            };
+        }
+        let Some(content) = resp.get("content").and_then(Value::as_str) else {
+            return VaultExportOutcomeView {
+                ok: false,
+                item_count: 0,
+                path: None,
+                error: Some("Daemon returned empty export payload.".to_string()),
+            };
+        };
+        let item_count = resp.get("item_count").and_then(Value::as_u64).unwrap_or(0) as u32;
+        #[cfg(unix)]
+        let write_result = {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&dest)
+                .and_then(|mut f| f.write_all(content.as_bytes()))
+        };
+        #[cfg(not(unix))]
+        let write_result = std::fs::write(&dest, content.as_bytes());
+        if let Err(err) = write_result {
+            return VaultExportOutcomeView {
+                ok: false,
+                item_count: 0,
+                path: None,
+                error: Some(format!("Could not write export file: {err}")),
+            };
+        }
+        VaultExportOutcomeView {
+            ok: true,
+            item_count,
+            path: Some(dest),
+            error: None,
+        }
+    }
+
+    /// Run a vault import dry-run preview or real import via the daemon.
+    pub fn import_vault(
+        file_path: String,
+        dry_run: bool,
+        import_password: Option<String>,
+    ) -> VaultImportOutcomeView {
+        let trimmed = file_path.trim().to_string();
+        if trimmed.is_empty() {
+            return VaultImportOutcomeView {
+                ok: false,
+                dry_run,
+                cipher_count: 0,
+                folders_created: 0,
+                folders_reused: 0,
+                skipped_count: 0,
+                warnings: Vec::new(),
+                error: Some("Import file path is required.".to_string()),
+            };
+        }
+        if with_mock(|state| state.enabled) {
+            return VaultImportOutcomeView {
+                ok: true,
+                dry_run,
+                cipher_count: 3,
+                folders_created: 1,
+                folders_reused: 1,
+                skipped_count: 1,
+                warnings: vec!["1 unsupported item skipped".to_string()],
+                error: None,
+            };
+        }
+        let mut req = serde_json::json!({
+            "action": "vault_import",
+            "format": "auto",
+            "file_path": trimmed,
+            "dry_run": dry_run,
+        });
+        if let Some(pw) = import_password.filter(|p| !p.is_empty()) {
+            req["password"] = serde_json::json!(pw);
+        }
+        let Some(resp) = daemon(req) else {
+            return VaultImportOutcomeView {
+                ok: false,
+                dry_run,
+                cipher_count: 0,
+                folders_created: 0,
+                folders_reused: 0,
+                skipped_count: 0,
+                warnings: Vec::new(),
+                error: Some("The Omawarden daemon is not running.".to_string()),
+            };
+        };
+        if resp.get("ok").and_then(Value::as_bool) != Some(true) {
+            return VaultImportOutcomeView {
+                ok: false,
+                dry_run,
+                cipher_count: 0,
+                folders_created: 0,
+                folders_reused: 0,
+                skipped_count: 0,
+                warnings: Vec::new(),
+                error: resp
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Vault import failed.".to_string())),
+            };
+        }
+        VaultImportOutcomeView {
+            ok: true,
+            dry_run,
+            cipher_count: resp
+                .get("cipher_count")
+                .or_else(|| resp.get("imported"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32,
+            folders_created: resp
+                .get("folders_created")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32,
+            folders_reused: resp
+                .get("folders_reused")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32,
+            skipped_count: resp
+                .get("skipped_count")
+                .or_else(|| resp.get("skipped"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32,
+            warnings: resp
+                .get("warnings")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            error: None,
+        }
+    }
+
+    /// List organizations and collections from the daemon (`org_list`).
+    pub fn list_organizations() -> OrgListView {
+        if with_mock(|state| state.enabled) {
+            return with_mock(|state| OrgListView {
+                organizations: state.organizations.clone(),
+                collections: state.collections.clone(),
+            });
+        }
+        let Some(resp) = daemon(serde_json::json!({ "action": "org_list" })) else {
+            return OrgListView::default();
+        };
+        let organizations = resp
+            .get("organizations")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|entry| {
+                        Some(OrganizationView {
+                            id: entry.get("id").and_then(Value::as_str)?.to_string(),
+                            name: entry.get("name").and_then(Value::as_str)?.to_string(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let collections = resp
+            .get("collections")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|entry| {
+                        Some(CollectionView {
+                            id: entry.get("id").and_then(Value::as_str)?.to_string(),
+                            organization_id: entry
+                                .get("organizationId")
+                                .or_else(|| entry.get("organization_id"))
+                                .and_then(Value::as_str)?
+                                .to_string(),
+                            name: entry.get("name").and_then(Value::as_str)?.to_string(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        OrgListView {
+            organizations,
+            collections,
+        }
+    }
+
+    /// Share a personal cipher into an organization and one or more collections.
+    pub fn share_cipher(
+        cipher_id: String,
+        organization_id: String,
+        collection_ids: Vec<String>,
+    ) -> CipherMutationOutcomeView {
+        if organization_id.trim().is_empty() || collection_ids.is_empty() {
+            return CipherMutationOutcomeView {
+                ok: false,
+                outcome: "rejected".to_string(),
+                id: Some(cipher_id),
+                name: None,
+                revision_date: None,
+                error: Some("Choose an organization and at least one collection.".to_string()),
+            };
+        }
+        if with_mock(|state| state.enabled) {
+            return with_mock(|state| {
+                let org_name = state
+                    .organizations
+                    .iter()
+                    .find(|o| o.id == organization_id)
+                    .map(|o| o.name.clone());
+                let Some(item) = state.items.iter_mut().find(|i| i.id == cipher_id) else {
+                    return CipherMutationOutcomeView {
+                        ok: false,
+                        outcome: "rejected".to_string(),
+                        id: Some(cipher_id),
+                        name: None,
+                        revision_date: None,
+                        error: Some("Cipher not found.".to_string()),
+                    };
+                };
+                item.organization_id = Some(organization_id);
+                item.organization = org_name;
+                item.collection_ids = collection_ids;
+                CipherMutationOutcomeView {
+                    ok: true,
+                    outcome: "shared".to_string(),
+                    id: Some(cipher_id),
+                    name: Some(item.title.clone()),
+                    revision_date: None,
+                    error: None,
+                }
+            });
+        }
+        match daemon(serde_json::json!({
+            "action": "cipher_share",
+            "id": cipher_id,
+            "organization_id": organization_id,
+            "collection_ids": collection_ids,
+        })) {
+            Some(resp) if resp.get("ok").and_then(Value::as_bool) == Some(true) => {
+                CipherMutationOutcomeView {
+                    ok: true,
+                    outcome: "shared".to_string(),
+                    id: Some(cipher_id),
+                    name: None,
+                    revision_date: None,
+                    error: None,
+                }
+            }
+            Some(resp) => CipherMutationOutcomeView {
+                ok: false,
+                outcome: "rejected".to_string(),
+                id: Some(cipher_id),
+                name: None,
+                revision_date: None,
+                error: resp
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Could not share cipher.".to_string())),
+            },
+            None => CipherMutationOutcomeView {
+                ok: false,
+                outcome: "rejected".to_string(),
+                id: Some(cipher_id),
+                name: None,
+                revision_date: None,
+                error: Some("The Omawarden daemon is not running.".to_string()),
+            },
+        }
+    }
+
+    /// Replace collection assignments on an organization cipher.
+    pub fn assign_cipher_collections(
+        cipher_id: String,
+        collection_ids: Vec<String>,
+    ) -> CipherMutationOutcomeView {
+        if collection_ids.is_empty() {
+            return CipherMutationOutcomeView {
+                ok: false,
+                outcome: "rejected".to_string(),
+                id: Some(cipher_id),
+                name: None,
+                revision_date: None,
+                error: Some("Choose at least one collection.".to_string()),
+            };
+        }
+        if with_mock(|state| state.enabled) {
+            return with_mock(|state| {
+                let Some(item) = state.items.iter_mut().find(|i| i.id == cipher_id) else {
+                    return CipherMutationOutcomeView {
+                        ok: false,
+                        outcome: "rejected".to_string(),
+                        id: Some(cipher_id),
+                        name: None,
+                        revision_date: None,
+                        error: Some("Cipher not found.".to_string()),
+                    };
+                };
+                item.collection_ids = collection_ids;
+                CipherMutationOutcomeView {
+                    ok: true,
+                    outcome: "updated".to_string(),
+                    id: Some(cipher_id),
+                    name: Some(item.title.clone()),
+                    revision_date: None,
+                    error: None,
+                }
+            });
+        }
+        match daemon(serde_json::json!({
+            "action": "cipher_collections",
+            "id": cipher_id,
+            "collection_ids": collection_ids,
+        })) {
+            Some(resp) if resp.get("ok").and_then(Value::as_bool) == Some(true) => {
+                CipherMutationOutcomeView {
+                    ok: true,
+                    outcome: "updated".to_string(),
+                    id: Some(cipher_id),
+                    name: None,
+                    revision_date: None,
+                    error: None,
+                }
+            }
+            Some(resp) => CipherMutationOutcomeView {
+                ok: false,
+                outcome: "rejected".to_string(),
+                id: Some(cipher_id),
+                name: None,
+                revision_date: None,
+                error: resp
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Could not update collections.".to_string())),
+            },
+            None => CipherMutationOutcomeView {
+                ok: false,
+                outcome: "rejected".to_string(),
+                id: Some(cipher_id),
+                name: None,
+                revision_date: None,
+                error: Some("The Omawarden daemon is not running.".to_string()),
+            },
+        }
+    }
+
+    /// Upload a local file as an attachment on `cipher_id` (path only, never file bytes).
+    pub fn upload_attachment(cipher_id: String, file_path: String) -> AttachmentOutcomeView {
+        let mk =
+            |ok: bool, filename: Option<String>, error: Option<String>| AttachmentOutcomeView {
+                ok,
+                path: None,
+                filename,
+                is_image: false,
+                is_text: false,
+                text_content: None,
+                preview_data_url: None,
+                size: 0,
+                error,
+            };
+        let trimmed = file_path.trim().to_string();
+        if trimmed.is_empty() {
+            return mk(
+                false,
+                None,
+                Some("Attachment file path is required.".to_string()),
+            );
+        }
+        let filename = std::path::Path::new(&trimmed)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("attachment")
+            .to_string();
+        if with_mock(|state| state.enabled) {
+            return with_mock(|state| {
+                let Some(item) = state.items.iter_mut().find(|item| item.id == cipher_id) else {
+                    return mk(false, Some(filename), Some("Cipher not found.".to_string()));
+                };
+                let att_id = format!("att-{}", item.attachments.len() + 1);
+                item.attachments.push(AttachmentView {
+                    id: att_id,
+                    filename: filename.clone(),
+                    size: 128,
+                    size_label: "128 B".to_string(),
+                });
+                mk(true, Some(filename), None)
+            });
+        }
+        match daemon(serde_json::json!({
+            "action": "attachment_upload",
+            "item_id": cipher_id,
+            "file_path": trimmed,
+        })) {
+            Some(resp) if resp.get("ok").and_then(Value::as_bool) == Some(true) => {
+                mk(true, Some(filename), None)
+            }
+            Some(resp) => mk(
+                false,
+                Some(filename),
+                resp.get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Could not upload attachment.".to_string())),
+            ),
+            None => mk(
+                false,
+                Some(filename),
+                Some("The Omawarden daemon is not running.".to_string()),
+            ),
+        }
+    }
+
+    /// Delete an attachment from `cipher_id`.
+    pub fn delete_attachment(cipher_id: String, attachment_id: String) -> AttachmentOutcomeView {
+        let mk =
+            |ok: bool, filename: Option<String>, error: Option<String>| AttachmentOutcomeView {
+                ok,
+                path: None,
+                filename,
+                is_image: false,
+                is_text: false,
+                text_content: None,
+                preview_data_url: None,
+                size: 0,
+                error,
+            };
+        if with_mock(|state| state.enabled) {
+            return with_mock(|state| {
+                let Some(item) = state.items.iter_mut().find(|item| item.id == cipher_id) else {
+                    return mk(false, None, Some("Cipher not found.".to_string()));
+                };
+                let before = item.attachments.len();
+                let mut removed_name = String::new();
+                item.attachments.retain(|att| {
+                    if att.id == attachment_id {
+                        removed_name = att.filename.clone();
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if item.attachments.len() == before {
+                    return mk(false, None, Some("Attachment not found.".to_string()));
+                }
+                mk(true, Some(removed_name), None)
+            });
+        }
+        match daemon(serde_json::json!({
+            "action": "attachment_delete",
+            "item_id": cipher_id,
+            "attachment_id": attachment_id,
+        })) {
+            Some(resp) if resp.get("ok").and_then(Value::as_bool) == Some(true) => {
+                mk(true, None, None)
+            }
+            Some(resp) => mk(
+                false,
+                None,
+                resp.get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Could not delete attachment.".to_string())),
+            ),
+            None => mk(
+                false,
+                None,
+                Some("The Omawarden daemon is not running.".to_string()),
+            ),
+        }
+    }
+
+    /// List real folders from the engine with their engine IDs.
+    pub fn list_folders() -> Vec<FolderOptionView> {
+        if with_mock(|state| state.enabled) {
+            return with_mock(|state| {
+                state
+                    .folders
+                    .iter()
+                    .map(|folder| {
+                        let count = state
+                            .items
+                            .iter()
+                            .filter(|item| {
+                                item.is_active()
+                                    && (item.folder_id.as_deref() == Some(folder.id.as_str())
+                                        || (item.folder_id.is_none()
+                                            && item.folder.as_deref()
+                                                == Some(folder.name.as_str())))
+                            })
+                            .count() as u32;
+                        FolderOptionView {
+                            id: folder.id.clone(),
+                            name: folder.name.clone(),
+                            count,
+                        }
+                    })
+                    .collect()
+            });
+        }
+        let Some(resp) = daemon(serde_json::json!({ "action": "folder_list" })) else {
+            return Vec::new();
+        };
+        resp.get("folders")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|entry| {
+                        let id = entry.get("id").and_then(Value::as_str)?.to_string();
+                        let name = entry.get("name").and_then(Value::as_str)?.to_string();
+                        let count = entry.get("count").and_then(Value::as_u64).unwrap_or(0) as u32;
+                        Some(FolderOptionView { id, name, count })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Create a new folder via the daemon.
+    pub fn create_folder(name: String) -> FolderMutationOutcomeView {
+        let trimmed = name.trim().to_string();
+        if trimmed.is_empty() {
+            return FolderMutationOutcomeView {
+                ok: false,
+                id: None,
+                name: None,
+                error: Some("Folder name is required.".to_string()),
+            };
+        }
+        if with_mock(|state| state.enabled) {
+            return with_mock(|state| {
+                let id = format!("folder-id-{}", state.folders.len() + 1);
+                state.folders.push(MockFolder {
+                    id: id.clone(),
+                    name: trimmed.clone(),
+                });
+                FolderMutationOutcomeView {
+                    ok: true,
+                    id: Some(id),
+                    name: Some(trimmed),
+                    error: None,
+                }
+            });
+        }
+        match daemon(serde_json::json!({ "action": "folder_create", "name": trimmed })) {
+            Some(resp) if resp.get("ok").and_then(Value::as_bool) == Some(true) => {
+                let folder = resp.get("folder").unwrap_or(&resp);
+                FolderMutationOutcomeView {
+                    ok: true,
+                    id: folder.get("id").and_then(Value::as_str).map(str::to_string),
+                    name: folder
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .or(Some(trimmed)),
+                    error: None,
+                }
+            }
+            Some(resp) => FolderMutationOutcomeView {
+                ok: false,
+                id: None,
+                name: None,
+                error: resp
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Could not create folder.".to_string())),
+            },
+            None => FolderMutationOutcomeView {
+                ok: false,
+                id: None,
+                name: None,
+                error: Some("The Omawarden daemon is not running.".to_string()),
+            },
+        }
+    }
+
+    /// Rename an existing folder by its engine ID.
+    pub fn rename_folder(id: String, name: String) -> FolderMutationOutcomeView {
+        let trimmed = name.trim().to_string();
+        if trimmed.is_empty() {
+            return FolderMutationOutcomeView {
+                ok: false,
+                id: Some(id),
+                name: None,
+                error: Some("Folder name is required.".to_string()),
+            };
+        }
+        if with_mock(|state| state.enabled) {
+            return with_mock(|state| {
+                let Some(folder) = state.folders.iter_mut().find(|f| f.id == id) else {
+                    return FolderMutationOutcomeView {
+                        ok: false,
+                        id: Some(id),
+                        name: None,
+                        error: Some("Folder not found.".to_string()),
+                    };
+                };
+                folder.name = trimmed.clone();
+                for item in &mut state.items {
+                    if item.folder_id.as_deref() == Some(id.as_str()) {
+                        item.folder = Some(trimmed.clone());
+                    }
+                }
+                FolderMutationOutcomeView {
+                    ok: true,
+                    id: Some(id),
+                    name: Some(trimmed),
+                    error: None,
+                }
+            });
+        }
+        match daemon(serde_json::json!({ "action": "folder_update", "id": id, "name": trimmed })) {
+            Some(resp) if resp.get("ok").and_then(Value::as_bool) == Some(true) => {
+                FolderMutationOutcomeView {
+                    ok: true,
+                    id: Some(id),
+                    name: Some(trimmed),
+                    error: None,
+                }
+            }
+            Some(resp) => FolderMutationOutcomeView {
+                ok: false,
+                id: Some(id),
+                name: None,
+                error: resp
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Could not rename folder.".to_string())),
+            },
+            None => FolderMutationOutcomeView {
+                ok: false,
+                id: Some(id),
+                name: None,
+                error: Some("The Omawarden daemon is not running.".to_string()),
+            },
+        }
+    }
+
+    /// Delete a folder by its engine ID (items inside become unfiled).
+    pub fn delete_folder(id: String) -> FolderMutationOutcomeView {
+        if with_mock(|state| state.enabled) {
+            return with_mock(|state| {
+                let before = state.folders.len();
+                state.folders.retain(|f| f.id != id);
+                if state.folders.len() == before {
+                    return FolderMutationOutcomeView {
+                        ok: false,
+                        id: Some(id),
+                        name: None,
+                        error: Some("Folder not found.".to_string()),
+                    };
+                }
+                for item in &mut state.items {
+                    if item.folder_id.as_deref() == Some(id.as_str()) {
+                        item.folder_id = None;
+                        item.folder = None;
+                    }
+                }
+                FolderMutationOutcomeView {
+                    ok: true,
+                    id: Some(id),
+                    name: None,
+                    error: None,
+                }
+            });
+        }
+        match daemon(serde_json::json!({ "action": "folder_delete", "id": id })) {
+            Some(resp) if resp.get("ok").and_then(Value::as_bool) == Some(true) => {
+                FolderMutationOutcomeView {
+                    ok: true,
+                    id: Some(id),
+                    name: None,
+                    error: None,
+                }
+            }
+            Some(resp) => FolderMutationOutcomeView {
+                ok: false,
+                id: Some(id),
+                name: None,
+                error: resp
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Could not delete folder.".to_string())),
+            },
+            None => FolderMutationOutcomeView {
+                ok: false,
+                id: Some(id),
+                name: None,
+                error: Some("The Omawarden daemon is not running.".to_string()),
+            },
+        }
     }
 
     /// The daemon source, and the binary it resolves to right now.
@@ -2070,9 +2982,16 @@ mod tests {
                 password: Some("hunter2".to_string()),
                 totp: None,
                 notes: None,
-                uris: Some(vec!["https://gitlab.example.com".to_string()]),
+                uris: Some(vec![LoginUriInput {
+                    uri: "https://gitlab.example.com".to_string(),
+                    match_rule: None,
+                }]),
                 folder_id: None,
                 favorite: Some(false),
+                card: None,
+                identity: None,
+                fields: None,
+                remove_fields: None,
             },
             None,
         );
@@ -2094,6 +3013,10 @@ mod tests {
                 uris: None,
                 folder_id: None,
                 favorite: Some(true),
+                card: None,
+                identity: None,
+                fields: None,
+                remove_fields: None,
             },
             Some(id.clone()),
         );
@@ -2370,6 +3293,10 @@ mod tests {
                 uris: None,
                 folder_id: None,
                 favorite: None,
+                card: None,
+                identity: None,
+                fields: None,
+                remove_fields: None,
             },
             Some("1".to_string()),
         );
@@ -2408,6 +3335,10 @@ mod tests {
                 uris: None,
                 folder_id: None,
                 favorite: None,
+                card: None,
+                identity: None,
+                fields: None,
+                remove_fields: None,
             },
             None,
         );
@@ -2428,6 +3359,10 @@ mod tests {
                 uris: None,
                 folder_id: None,
                 favorite: Some(false),
+                card: None,
+                identity: None,
+                fields: None,
+                remove_fields: None,
             },
             Some("1".to_string()),
         );
@@ -2468,6 +3403,10 @@ mod tests {
                 uris: None,
                 folder_id: None,
                 favorite: None,
+                card: None,
+                identity: None,
+                fields: None,
+                remove_fields: None,
             },
             None,
         );

@@ -298,8 +298,13 @@ keymap.bind({
     }
   },
   "mod+d": () => {
-    if (canUseVaultShortcuts()) {
-      store.openCipherDelete(false);
+    if (!canUseVaultShortcuts()) {
+      return;
+    }
+    if (store.vaultView() === "trash") {
+      store.openTrashDelete();
+    } else {
+      store.openCipherDelete();
     }
   },
   "mod+g": () => {

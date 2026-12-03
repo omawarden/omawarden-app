@@ -7,14 +7,15 @@ import { Icon, type IconName } from "./Icon";
 import { ModalShell } from "./ui";
 
 interface TypeOption {
-  cipherType: "login" | "note";
+  cipherType: "login" | "note" | "card" | "identity";
   label: string;
   hint: string;
   key: string;
   icon: IconName;
+  requiresCapability?: string;
 }
 
-const OPTIONS: TypeOption[] = [
+const ALL_OPTIONS: TypeOption[] = [
   {
     cipherType: "login",
     label: "Login",
@@ -29,6 +30,22 @@ const OPTIONS: TypeOption[] = [
     key: "N",
     icon: "file-text",
   },
+  {
+    cipherType: "card",
+    label: "Card",
+    hint: "A payment card with cardholder, number, expiry, and security code.",
+    key: "C",
+    icon: "credit-card",
+    requiresCapability: "cipher_mutation_v3",
+  },
+  {
+    cipherType: "identity",
+    label: "Identity",
+    hint: "Personal contact details, identifiers, and address fields.",
+    key: "I",
+    icon: "user",
+    requiresCapability: "cipher_mutation_v3",
+  },
 ];
 
 /**
@@ -38,7 +55,11 @@ const OPTIONS: TypeOption[] = [
 export function TypePickerModal() {
   const palette = store.palette;
   const index = store.typePickerIndex;
-  const selected = () => OPTIONS[index()] ?? OPTIONS[0];
+  const options = () =>
+    ALL_OPTIONS.filter(
+      (opt) => !opt.requiresCapability || store.hasDaemonCapability(opt.requiresCapability),
+    );
+  const selected = () => options()[index()] ?? options()[0];
 
   // The picker owns the keyboard while it is open: a single key chooses, the
   // arrows move, and Enter takes the highlighted row.
@@ -46,16 +67,18 @@ export function TypePickerModal() {
     if (windowTooShortForShell()) {
       return;
     }
-    return keymap.bind(
-      {
-        l: () => store.selectTypePicker("login"),
-        n: () => store.selectTypePicker("note"),
-        up: () => store.moveTypePicker(-1),
-        down: () => store.moveTypePicker(1),
-        enter: () => store.chooseTypePickerSelection(),
-      },
-      { when: "always" },
-    );
+    const bindings: Record<string, () => void> = {
+      l: () => store.selectTypePicker("login"),
+      n: () => store.selectTypePicker("note"),
+      up: () => store.moveTypePicker(-1),
+      down: () => store.moveTypePicker(1),
+      enter: () => store.chooseTypePickerSelection(),
+    };
+    if (store.hasDaemonCapability("cipher_mutation_v3")) {
+      bindings.c = () => store.selectTypePicker("card");
+      bindings.i = () => store.selectTypePicker("identity");
+    }
+    return keymap.bind(bindings, { when: "always" });
   });
 
   return (
@@ -66,7 +89,7 @@ export function TypePickerModal() {
       width={420}
       onClose={store.closeModal}
     >
-      <Each of={OPTIONS} key="index">
+      <Each of={options()} key="index">
         {(option, optionIndex) => (
           <TypeRow
             option={option()}

@@ -10,7 +10,7 @@ import { inspectorIcon, markInspectorIconFailed } from "../store/Icons";
 import { scaleLength } from "../theme/layout";
 import { tint } from "../theme/palette";
 import { noteLineHeight } from "../theme/typeScale";
-import { ActionButton } from "./ui";
+import { ActionButton, SmallButton } from "./ui";
 import { CipherEditor } from "./CipherEditor";
 import { GhostIconButton } from "./GhostIconButton";
 import { EmptyInspector } from "./EmptyInspector";
@@ -355,6 +355,9 @@ function InspectorHeader(props: { item: () => InspectorView; readOnly?: boolean 
           <If when={props.item().metadata.folder !== ""}>
             <Badge label={props.item().metadata.folder} color={palette().info} icon="folder" />
           </If>
+          <If when={!props.item().canEdit}>
+            <Badge label="Read-only" color={palette().muted} icon="lock" />
+          </If>
         </View>
         <Text style={{ color: palette().muted, fontSize: store.type().sm, numberOfLines: 1 }}>
           {categoryLabel(props.item().category)}
@@ -363,7 +366,8 @@ function InspectorHeader(props: { item: () => InspectorView; readOnly?: boolean 
       <If
         when={
           !props.readOnly &&
-          (props.item().category === "login" || props.item().category === "secureNote")
+          props.item().canEdit &&
+          store.canAuthorCategory(props.item().category)
         }
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
@@ -375,13 +379,48 @@ function InspectorHeader(props: { item: () => InspectorView; readOnly?: boolean 
           />
         </View>
       </If>
-      <If when={!props.readOnly}>
+      <If
+        when={
+          !props.readOnly &&
+          props.item().canEdit &&
+          store.hasDaemonCapability("org_write") &&
+          store.engineOrgs().length > 0 &&
+          !props.item().organizationId
+        }
+      >
+        <SmallButton
+          label="Share"
+          testID="share-cipher-btn"
+          onPress={() => store.openShareCipher(props.item().id)}
+        />
+      </If>
+      <If
+        when={
+          !props.readOnly &&
+          props.item().canEdit &&
+          store.hasDaemonCapability("org_write") &&
+          Boolean(props.item().organizationId)
+        }
+      >
+        <SmallButton
+          label="Collections"
+          testID="assign-collections-btn"
+          onPress={() =>
+            store.openAssignCollections(
+              props.item().id,
+              props.item().organizationId ?? "",
+              props.item().collectionIds,
+            )
+          }
+        />
+      </If>
+      <If when={!props.readOnly && props.item().canDelete}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
           <GhostIconButton
             testID="delete-cipher"
             label="Delete item"
             icon="trash"
-            onPress={() => store.openCipherDelete(false)}
+            onPress={store.openCipherDelete}
           />
         </View>
       </If>
@@ -465,9 +504,96 @@ function InspectorSections(props: { item: () => InspectorView; readOnly?: boolea
         </View>
       ) : null}
 
+      {!props.readOnly &&
+      store.sharePanelMode() !== "none" &&
+      store.sharePanelCipherId() === item().id ? (
+        <Section
+          testID={
+            store.sharePanelMode() === "share"
+              ? "cipher-share-panel"
+              : "cipher-collections-panel"
+          }
+        >
+          <SectionLabel>
+            {store.sharePanelMode() === "share"
+              ? "Share to Organization"
+              : "Assign Collections"}
+          </SectionLabel>
+          {store.sharePanelMode() === "share" ? (
+            <View style={{ gap: 6 }}>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                <Each of={store.engineOrgs()} key="index">
+                  {(org) => (
+                    <SmallButton
+                      label={
+                        store.sharePanelOrgId() === org().id ? `● ${org().name}` : org().name
+                      }
+                      testID={`share-org-${org().id}`}
+                      onPress={() => store.selectShareOrg(org().id)}
+                    />
+                  )}
+                </Each>
+              </View>
+              <Text testID="cipher-share-warning" style={{ color: palette().muted, fontSize: store.type().xs }}>
+                {`Sharing to ${
+                  store.engineOrgs().find((o) => o.id === store.sharePanelOrgId())?.name ??
+                  "organization"
+                } (${
+                  store
+                    .engineCollections()
+                    .filter((c) => store.sharePanelCollectionIds().includes(c.id))
+                    .map((c) => c.name)
+                    .join(", ") || "no collection selected"
+                }). This cipher will leave your personal vault.`}
+              </Text>
+            </View>
+          ) : null}
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            <Each
+              of={store
+                .engineCollections()
+                .filter((c) => c.organizationId === store.sharePanelOrgId())}
+              key="index"
+            >
+              {(col) => (
+                <SmallButton
+                  label={
+                    store.sharePanelCollectionIds().includes(col().id)
+                      ? `✓ ${col().name}`
+                      : col().name
+                  }
+                  testID={`share-collection-${col().id}`}
+                  onPress={() => store.toggleShareCollection(col().id)}
+                />
+              )}
+            </Each>
+          </View>
+          <View style={{ flexDirection: "row", gap: 6 }}>
+            <SmallButton
+              label={store.sharePanelMode() === "share" ? "Confirm Share" : "Save Collections"}
+              testID={
+                store.sharePanelMode() === "share"
+                  ? "cipher-share-confirm"
+                  : "cipher-collections-confirm"
+              }
+              onPress={store.confirmSharePanel}
+            />
+            <SmallButton label="Cancel" testID="cipher-share-cancel" onPress={store.closeSharePanel} />
+          </View>
+        </Section>
+      ) : null}
+
       {item().category === "login" ? (
         <Section testID="inspector-login">
           <FieldList fields={loginRows} readOnly={props.readOnly} />
+          {!item().canViewPassword ? (
+            <Text
+              testID="inspector-password-policy-notice"
+              style={{ color: palette().muted, fontSize: store.type().xs }}
+            >
+              Password hidden by organization policy.
+            </Text>
+          ) : null}
 
           {item().totp ? (
             <View testID="inspector-totp" style={{ gap: 8 }}>
@@ -593,12 +719,6 @@ function InspectorSections(props: { item: () => InspectorView; readOnly?: boolea
       {item().fields.length > 0 ? (
         <Section testID="inspector-fields">
           <SectionLabel>Custom Fields</SectionLabel>
-          <Text
-            testID="inspector-fields-read-only"
-            style={{ color: palette().muted, fontSize: store.type().xs }}
-          >
-            Read-only: the vault write API has no custom field support yet.
-          </Text>
           <Each of={item().fields} key="index">
             {(field) => (
               <View style={{ gap: 8 }}>
@@ -666,9 +786,45 @@ function InspectorSections(props: { item: () => InspectorView; readOnly?: boolea
         </Section>
       ) : null}
 
-      {item().attachments.length > 0 ? (
+      {item().attachments.length > 0 ||
+      (!props.readOnly && store.hasDaemonCapability("attachment_upload")) ? (
         <Section testID="inspector-attachments">
-          <SectionLabel>Attachments ({item().attachments.length})</SectionLabel>
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <SectionLabel>Attachments ({item().attachments.length})</SectionLabel>
+            <If when={!props.readOnly && store.hasDaemonCapability("attachment_upload")}>
+              <SmallButton
+                label={store.attachmentBusy() ? "Working…" : "+"}
+                testID="attachment-upload-btn"
+                disabled={store.attachmentBusy()}
+                onPress={() => store.uploadAttachment(item().id)}
+              />
+            </If>
+          </View>
+          <If
+            when={
+              !props.readOnly &&
+              store.pendingAttachmentDelete()?.cipherId === item().id
+            }
+          >
+            <View testID="attachment-delete-confirm-box" style={{ gap: 6, paddingVertical: 4 }}>
+              <Text style={{ color: palette().popups.text, fontSize: store.type().xs }}>
+                {`Delete attachment "${store.pendingAttachmentDelete()?.filename ?? ""}"? This cannot be undone.`}
+              </Text>
+              <View style={{ flexDirection: "row", gap: 6 }}>
+                <SmallButton
+                  label="Delete"
+                  testID="attachment-delete-confirm"
+                  disabled={store.attachmentBusy()}
+                  onPress={store.confirmDeleteAttachment}
+                />
+                <SmallButton
+                  label="Cancel"
+                  testID="attachment-delete-cancel"
+                  onPress={store.cancelDeleteAttachment}
+                />
+              </View>
+            </View>
+          </If>
           <Each of={item().attachments} key="index">
             {(file) => (
               <View style={{ gap: 8 }}>
@@ -705,10 +861,53 @@ function InspectorSections(props: { item: () => InspectorView; readOnly?: boolea
                       onPress={() => store.saveAttachment(item().id, file().id)}
                     />
                   </If>
+                  <If when={!props.readOnly && store.hasDaemonCapability("attachment_delete")}>
+                    <GhostIconButton
+                      testID={`delete-attachment-${file().id}`}
+                      label="Delete attachment"
+                      icon="trash"
+                      onPress={() =>
+                        store.requestDeleteAttachment(item().id, file().id, file().filename)
+                      }
+                    />
+                  </If>
                 </View>
               </View>
             )}
           </Each>
+          <If when={!props.readOnly && store.pendingOversizeAttachment() !== null}>
+            <View
+              testID="attachment-oversize-confirm-box"
+              style={{
+                backgroundColor: tint(palette().warning, palette().popups.background, 0.14),
+                borderColor: palette().warning,
+                borderWidth: 1,
+                borderRadius: 6,
+                padding: 8,
+                gap: 6,
+              }}
+            >
+              <Text style={{ color: palette().popups.text, fontSize: store.type().sm }}>
+                {`${store.pendingOversizeAttachment()?.filename ?? "Attachment"} (${store.pendingOversizeAttachment()?.sizeLabel ?? ""}) exceeds the ${store.pendingOversizeAttachment()?.limitMb ?? 0} MB attachment limit.`}
+              </Text>
+              <View style={{ flexDirection: "row", gap: 6 }}>
+                <SmallButton
+                  label="Cancel"
+                  testID="attachment-oversize-cancel"
+                  onPress={store.cancelOversizeAttachment}
+                />
+                <SmallButton
+                  label={
+                    store.pendingOversizeAttachment()?.action === "preview"
+                      ? "Preview anyway"
+                      : "Download anyway"
+                  }
+                  testID="attachment-oversize-confirm"
+                  onPress={store.confirmOversizeAttachment}
+                />
+              </View>
+            </View>
+          </If>
           {!props.readOnly && attachment() ? (
             <View
               testID="attachment-preview"

@@ -1502,10 +1502,7 @@ test("login inspector reveals, copies TOTP, and shows history", async () => {
   expect(app.shows("id:password-history-modal")).toBe(false);
 
   expect(app.shows("id:inspector-fields")).toBe(true);
-  expect(app.shows("id:inspector-fields-read-only")).toBe(true);
-  expect(app.texts()).toContain(
-    "Read-only: the vault write API has no custom field support yet.",
-  );
+  expect(app.shows("id:inspector-fields-read-only")).toBe(false);
   expect(app.texts()).toContain("••••••••");
   await app.press("id:reveal-field-0");
   expect(app.texts()).toContain("token-abc-123");
@@ -3652,7 +3649,25 @@ test("the create form stores every website URL", async () => {
   expect(app.texts()).toContain("https://two.example.com");
 });
 
-test("the edit form only lets the first URL change and keeps the rest", async () => {
+test("settings engine tab reports missing capabilities when daemon advertises a trimmed set", async () => {
+  const app = await openMock({
+    phase: "unlocked",
+    items: [LOGIN_ITEM],
+    capabilities: ["shared_lock_epoch", "vault_get"],
+  });
+
+  await app.press("id:open-settings");
+  await app.press("id:settings-tab-engine");
+  await app.waitFor("id:daemon-capabilities-missing");
+
+  const joined = app.texts().join(" ");
+  expect(joined).toContain("cipher_mutation_v3");
+  expect(joined).toContain("folder_crud");
+  expect(joined).toContain("vault_export_import");
+  expect(joined).toContain("hidden until the daemon is updated");
+});
+
+test("the edit form lets every website be edited, added, removed, or cleared with match rules", async () => {
   const app = await openMock({
     phase: "unlocked",
     items: [
@@ -3661,7 +3676,10 @@ test("the edit form only lets the first URL change and keeps the rest", async ()
         title: "Multi URL",
         category: "login",
         username: "octocat",
-        uris: ["https://one.example.com", "https://two.example.com"],
+        uris: [
+          { uri: "https://one.example.com", match: 1 },
+          { uri: "https://two.example.com", match: 3 },
+        ],
       },
     ],
   });
@@ -3669,17 +3687,54 @@ test("the edit form only lets the first URL change and keeps the rest", async ()
   await app.press("id:cipher-row-multi");
   await app.press("id:edit-cipher");
 
-  // Only the first row is an input; the second is read-only text.
+  // Every row is editable, Add URL and Remove are available, and externally-set rules load.
   expect(app.shows("id:inspector-form-uri-0")).toBe(true);
   expect(app.shows("id:inspector-form-uri-1")).toBe(true);
-  expect(app.shows("id:inspector-form-uri-add")).toBe(false);
+  expect(app.shows("id:inspector-form-uri-add")).toBe(true);
+  expect(app.shows("id:inspector-form-uri-remove-1")).toBe(true);
+  expect(app.texts()).toContain("Host");
+  expect(app.texts()).toContain("Exact");
+  expect(app.texts().join(" ")).not.toContain("Only the first URL can be changed");
 
-  await app.clear("id:inspector-form-uri-0");
-  await app.type("id:inspector-form-uri-0", "https://renamed.example.com");
+  // Adding a blank row does not mark the draft dirty.
+  await app.press("id:inspector-form-uri-add");
+  expect(app.shows("id:inspector-form-uri-2")).toBe(true);
+  await app.press("id:inspector-form-cancel");
+  await app.waitFor("id:inspector-form", { state: "gone" });
+
+  // Reopen, edit second URL + rule, add a third URL with Regex, remove first URL, save.
+  await app.press("id:edit-cipher");
+  await app.clear("id:inspector-form-uri-1");
+  await app.type("id:inspector-form-uri-1", "https://updated-two.example.com");
+  await app.press("id:inspector-form-uri-match-1");
+  for (const label of ["Default", "Base Domain", "Host", "Starts With", "Exact", "Regex", "Never"]) {
+    expect(app.texts()).toContain(label);
+  }
+  await app.press("id:inspector-form-uri-match-1-option-2"); // Starts With
+  await app.press("id:inspector-form-uri-add");
+  await app.type("id:inspector-form-uri-2", "https://three.example.com");
+  await app.press("id:inspector-form-uri-match-2");
+  await app.press("id:inspector-form-uri-match-2-option-4"); // Regex
+  await app.press("id:inspector-form-uri-remove-0");
   await app.press("id:inspector-form-submit");
 
-  await app.waitFor(`text:https://renamed.example.com`);
-  expect(app.texts()).toContain("https://two.example.com");
+  await app.waitFor("id:inspector-form", { state: "gone" });
+  await app.waitFor("text:https://updated-two.example.com");
+  expect(app.texts()).toContain("https://three.example.com");
+  expect(app.texts()).not.toContain("https://one.example.com");
+
+  // Reopening preserves the saved rules.
+  await app.press("id:edit-cipher");
+  expect(app.texts()).toContain("Starts With");
+  expect(app.texts()).toContain("Regex");
+
+  // Removing every row clears all websites.
+  await app.press("id:inspector-form-uri-remove-1");
+  await app.press("id:inspector-form-uri-remove-0");
+  await app.press("id:inspector-form-submit");
+  await app.waitFor("id:inspector-form", { state: "gone" });
+  expect(app.texts()).not.toContain("https://updated-two.example.com");
+  expect(app.texts()).not.toContain("https://three.example.com");
 });
 
 test("editing another field leaves the untouched password alone", async () => {
@@ -3700,27 +3755,282 @@ test("editing another field leaves the untouched password alone", async () => {
   await app.waitFor(`text:hunter2`);
 });
 
-test("cards and identities offer delete but no edit", async () => {
-  const app = await openMock({ phase: "unlocked", items: [CARD_ITEM, IDENTITY_ITEM] });
+test("vault export requires plaintext confirmation, import runs dry run first, and both hide without capability", async () => {
+  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
+  await app.press("id:open-settings");
+  await app.press("id:settings-tab-security");
+  await app.waitFor("id:settings-vault-export-import");
+
+  // Plaintext JSON requires explicit confirmation before write
+  await app.press("id:vault-export-format-json");
+  await app.press("id:vault-export-btn");
+  await app.waitFor("id:vault-export-plaintext-confirm-box");
+  expect(app.texts().join(" ")).toContain("plaintext");
+  await app.press("id:vault-export-plaintext-confirm");
+  await app.waitFor("id:vault-export-plaintext-confirm-box", { state: "gone" });
+
+  // Import runs dry run first and shows counts + warnings before confirm
+  await app.press("id:vault-import-preview-btn");
+  await app.waitFor("id:vault-import-preview-box");
+  const previewText = app.texts().join(" ");
+  expect(previewText).toContain("3 ciphers");
+  expect(previewText).toContain("1 folders created");
+  expect(previewText).toContain("1 skipped");
+  await app.press("id:vault-import-confirm");
+  await app.waitFor("id:vault-import-preview-box", { state: "gone" });
+
+  // Absent vault_export_import hides export/import area
+  const restricted = await openMock({
+    phase: "unlocked",
+    items: [LOGIN_ITEM],
+    capabilities: ["shared_lock_epoch", "vault_get"],
+  });
+  await restricted.press("id:open-settings");
+  await restricted.press("id:settings-tab-security");
+  expect(restricted.shows("id:settings-vault-export-import")).toBe(false);
+});
+
+test("organization and collection scopes key by id, enforce permission flags, and support share/collections", async () => {
+  const app = await openExpanded({
+    phase: "unlocked",
+    organizations: [
+      { id: "org-1", name: "Acme" },
+      { id: "org-2", name: "Acme" },
+    ],
+    collections: [
+      { id: "col-1", organizationId: "org-1", name: "Engineering" },
+      { id: "col-2", organizationId: "org-1", name: "Ops" },
+      { id: "col-3", organizationId: "org-2", name: "Finance" },
+    ],
+    items: [
+      {
+        id: "personal-1",
+        title: "Personal Login",
+        category: "login",
+        username: "me",
+        password: "secret",
+      },
+      {
+        id: "org-item-1",
+        title: "Org Policy Login",
+        category: "login",
+        username: "svc",
+        organization: "Acme",
+        organizationId: "org-1",
+        collectionIds: ["col-1"],
+        edit: false,
+        viewPassword: false,
+        canDelete: false,
+      },
+    ],
+  });
+
+  // Two orgs with the same display name stay distinct by engine id.
+  expect(app.shows("id:nav-vault-org:org-1")).toBe(true);
+  expect(app.shows("id:nav-vault-org:org-2")).toBe(true);
+  expect(app.shows("id:nav-vault-collection:col-1")).toBe(true);
+
+  // Permission flags on read-only / view_password: false org cipher.
+  await app.press("id:cipher-row-org-item-1");
+  expect(app.texts()).toContain("Read-only");
+  expect(app.shows("id:inspector-password-policy-notice")).toBe(true);
+  expect(app.shows("id:edit-cipher")).toBe(false);
+  expect(app.shows("id:delete-cipher")).toBe(false);
+  expect(app.shows("id:share-cipher-btn")).toBe(false);
+
+  // Share personal cipher into org-1 / col-1 with confirmation naming target & personal vault exit.
+  await app.press("id:cipher-row-personal-1");
+  expect(app.shows("id:share-cipher-btn")).toBe(true);
+  await app.press("id:share-cipher-btn");
+  await app.waitFor("id:cipher-share-panel");
+  const warnText = app.texts().join(" ");
+  expect(warnText).toContain("Acme");
+  expect(warnText).toContain("Engineering");
+  expect(warnText).toContain("leave your personal vault");
+  await app.press("id:cipher-share-confirm");
+  await app.waitFor("id:cipher-share-panel", { state: "gone" });
+
+  // Now personal-1 belongs to org-1 and offers Collections assignment in replace mode.
+  await app.waitFor("id:assign-collections-btn");
+  await app.press("id:assign-collections-btn");
+  await app.waitFor("id:cipher-collections-panel");
+  await app.press("id:share-collection-col-2");
+  await app.press("id:cipher-collections-confirm");
+  await app.waitFor("id:cipher-collections-panel", { state: "gone" });
+
+  // Absent org_write hides Share & Collections entries.
+  const restricted = await openExpanded({
+    phase: "unlocked",
+    organizations: [{ id: "org-1", name: "Acme" }],
+    collections: [{ id: "col-1", organizationId: "org-1", name: "Engineering" }],
+    items: [LOGIN_ITEM],
+    capabilities: ["shared_lock_epoch", "vault_get"],
+  });
+  await restricted.press("id:cipher-row-login1");
+  expect(restricted.shows("id:share-cipher-btn")).toBe(false);
+  expect(restricted.shows("id:assign-collections-btn")).toBe(false);
+});
+
+test("attachments support upload and confirmed delete and hide when capabilities are absent", async () => {
+  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
+  await app.press("id:cipher-row-login1");
+  expect(app.shows("id:attachment-upload-btn")).toBe(true);
+  expect(app.shows("id:delete-attachment-att1")).toBe(true);
+
+  // Upload via mock file picker
+  await app.press("id:attachment-upload-btn");
+  await app.waitFor("text:Attachments (2)");
+
+  // Delete with confirmation
+  await app.press("id:delete-attachment-att1");
+  await app.waitFor("id:attachment-delete-confirm-box");
+  await app.press("id:attachment-delete-confirm");
+  await app.waitFor("text:Attachments (1)");
+
+  // Absent capabilities hide upload and delete entries
+  const restricted = await openMock({
+    phase: "unlocked",
+    items: [LOGIN_ITEM],
+    capabilities: ["shared_lock_epoch", "vault_get"],
+  });
+  await restricted.press("id:cipher-row-login1");
+  expect(restricted.shows("id:attachment-upload-btn")).toBe(false);
+  expect(restricted.shows("id:delete-attachment-att1")).toBe(false);
+});
+
+test("folders are managed by engine id, hidden without folder_crud, and items can move between folders", async () => {
+  const app = await openExpanded({
+    phase: "unlocked",
+    items: [LOGIN_ITEM],
+    folders: [
+      { id: "fid-1", name: "Shared Name" },
+      { id: "fid-2", name: "Shared Name" },
+    ],
+  });
+
+  // Two folders with the same display name stay distinct by engine id.
+  expect(app.shows("id:nav-folder-fid-1")).toBe(true);
+  expect(app.shows("id:nav-folder-fid-2")).toBe(true);
+
+  // Create a folder.
+  await app.press("id:nav-folder-create");
+  await app.waitFor("id:folder-form");
+  await app.type("id:folder-form-name", "Banking");
+  await app.press("id:folder-form-submit");
+  await app.waitFor("id:nav-folder-folder-id-3");
+
+  // Move LOGIN_ITEM into Banking via Inspector Form.
+  await app.press("id:cipher-row-login1");
+  await app.press("id:edit-cipher");
+  await app.waitFor("id:inspector-form-folder-picker");
+  await app.press("id:inspector-form-folder-folder-id-3");
+  await app.press("id:inspector-form-submit");
+  await app.waitFor("id:inspector-form", { state: "gone" });
+
+  // Rename Banking -> Finance.
+  await app.press("id:nav-folder-rename-folder-id-3");
+  await app.waitFor("id:folder-form");
+  await app.clear("id:folder-form-name");
+  await app.type("id:folder-form-name", "Finance");
+  await app.press("id:folder-form-submit");
+  await app.waitFor("text:Finance");
+
+  // Delete Finance asks confirmation naming the folder and unfiling items.
+  await app.press("id:nav-folder-delete-folder-id-3");
+  await app.waitFor("id:folder-delete-confirm-box");
+  const confirmText = app.texts().join(" ");
+  expect(confirmText).toContain("Finance");
+  expect(confirmText).toContain("not deleted and will become unfiled");
+  await app.press("id:folder-delete-confirm");
+  await app.waitFor("id:nav-folder-folder-id-3", { state: "gone" });
+  expect(app.shows("id:cipher-row-login1")).toBe(true);
+});
+
+test("folder write entries are hidden when folder_crud capability is absent", async () => {
+  const app = await openExpanded({
+    phase: "unlocked",
+    items: [LOGIN_ITEM],
+    folders: [{ id: "fid-1", name: "Work" }],
+    capabilities: ["shared_lock_epoch", "vault_get"],
+  });
+
+  expect(app.shows("id:nav-folder-fid-1")).toBe(true);
+  expect(app.shows("id:nav-folder-create")).toBe(false);
+  expect(app.shows("id:nav-folder-rename-fid-1")).toBe(false);
+  expect(app.shows("id:nav-folder-delete-fid-1")).toBe(false);
+});
+
+test("cards and identities hide authoring when cipher_mutation_v3 is absent and remain deletable", async () => {
+  const app = await openMock({
+    phase: "unlocked",
+    items: [CARD_ITEM, IDENTITY_ITEM],
+    capabilities: ["shared_lock_epoch", "vault_get"],
+  });
+
+  await app.keyboard.press("mod+n");
+  await app.waitFor("id:type-picker");
+  expect(app.shows("id:type-picker-option-login")).toBe(true);
+  expect(app.shows("id:type-picker-option-note")).toBe(true);
+  expect(app.shows("id:type-picker-option-card")).toBe(false);
+  expect(app.shows("id:type-picker-option-identity")).toBe(false);
+  await app.keyboard.press("escape");
 
   await app.press("id:cipher-row-card1");
-  // Authoring is login-and-note only, so no edit affordance.
   expect(app.shows("id:edit-cipher")).toBe(false);
-  // Deleting is type-agnostic on the daemon, so the affordance is there.
   expect(app.shows("id:delete-cipher")).toBe(true);
 
-  await app.keyboard.press("mod+e");
-  expect(app.texts().join(" ")).toContain("Only logins and secure notes can be changed.");
-  expect(app.shows("id:inspector-form")).toBe(false);
-
-  // The delete press opens the modal and completes: the authoring message may
-  // still be on screen from the Ctrl+E press above, so what is asserted is the
-  // outcome, not the absence of a string a previous step produced.
   await app.keyboard.press("mod+d");
   expect(app.shows("id:cipher-delete-modal")).toBe(true);
   await app.press("id:cipher-delete-confirm");
   await app.waitFor("id:cipher-delete-modal", { state: "gone" });
   expect(app.shows("id:cipher-row-card1")).toBe(false);
+});
+
+test("type picker and inspector form author cards and identities including address3 and secret clear", async () => {
+  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
+
+  // Create a Card
+  await app.keyboard.press("mod+n");
+  await app.waitFor("id:type-picker");
+  expect(app.shows("id:type-picker-option-card")).toBe(true);
+  expect(app.shows("id:type-picker-option-identity")).toBe(true);
+  await app.press("id:type-picker-option-card");
+  await app.waitFor("id:inspector-form-card-section");
+
+  await app.type("id:inspector-form-name", "Corp Visa");
+  await app.type("id:inspector-form-card-cardholder", "Alex Rivera");
+  await app.type("id:inspector-form-card-brand", "Visa");
+  await app.type("id:inspector-form-card-number", "4111111111114242");
+  await app.type("id:inspector-form-card-exp-month", "12");
+  await app.type("id:inspector-form-card-exp-year", "2030");
+  await app.type("id:inspector-form-card-code", "987");
+  await app.press("id:inspector-form-submit");
+  await app.waitFor("id:inspector-form", { state: "gone" });
+  await app.waitFor("text:Alex Rivera");
+
+  // Edit the Card: masked number/code open blank; leaving number alone keeps it, Clear removes code
+  await app.press("id:edit-cipher");
+  await app.waitFor("id:inspector-form-card-section");
+  expect(app.value("id:inspector-form-card-number")).toBe("");
+  expect(app.value("id:inspector-form-card-code")).toBe("");
+  await app.press("id:inspector-form-card-code-clear");
+  await app.press("id:inspector-form-submit");
+  await app.waitFor("id:inspector-form", { state: "gone" });
+
+  // Create an Identity with address3
+  await app.keyboard.press("mod+n");
+  await app.waitFor("id:type-picker");
+  await app.press("id:type-picker-option-identity");
+  await app.waitFor("id:inspector-form-identity-section");
+  await app.type("id:inspector-form-name", "Work Profile");
+  await app.type("id:inspector-form-identity-title", "Dr");
+  await app.type("id:inspector-form-identity-first-name", "Alex");
+  await app.type("id:inspector-form-identity-last-name", "Rivera");
+  await app.type("id:inspector-form-identity-email", "alex@example.com");
+  await app.type("id:inspector-form-identity-address3", "Suite 400");
+  await app.press("id:inspector-form-submit");
+  await app.waitFor("id:inspector-form", { state: "gone" });
+  await app.waitFor("text:Suite 400");
 });
 
 test("TOTP seed field sits between Password and Websites in visual and Tab order, and is absent on Secure Notes", async () => {
@@ -3871,6 +4181,9 @@ test("invalid TOTP seeds and otpauth-migration URIs show the daemon refusal verb
   await app.press("id:inspector-form-submit");
 
   await app.waitFor("id:inspector-form-error");
+  await app.waitUntil(() =>
+    app.texts().includes("Invalid TOTP seed: missing secret parameter."),
+  );
   expect(app.shows("id:inspector-form")).toBe(true);
   expect(app.texts()).toContain("Invalid TOTP seed: missing secret parameter.");
 });
@@ -4230,4 +4543,147 @@ test("the sidebar's preference survives a relaunch", async () => {
   });
   await reloaded.waitFor("id:nav-sidebar", { state: "gone" });
   expect(reloaded.shows("id:scope-trigger")).toBe(true);
+});
+
+test("custom fields can be created, edited, renamed, and removed in the Inspector Form", async () => {
+  const app = await openMock({
+    phase: "unlocked",
+    items: [
+      {
+        id: "cf-1",
+        title: "Cloud Account",
+        category: "login",
+        username: "admin@example.com",
+        password: "secret",
+        fields: [
+          { name: "Region", value: "us-east-1", kind: "text" },
+          { name: "Linked ID", value: "100", kind: "linked" },
+        ],
+      },
+    ],
+  });
+
+  await app.press("Cloud Account");
+  await app.waitFor("id:inspector-fields");
+  expect(app.shows("id:inspector-fields-read-only")).toBe(false);
+  expect(app.texts()).toContain("us-east-1");
+
+  // Edit existing item: rename Region -> AWS Region, add Hidden + Boolean, remove Linked ID.
+  await app.press("id:edit-cipher");
+  await app.waitFor("id:inspector-form-custom-fields");
+  expect(app.shows("id:inspector-form-field-linked-1")).toBe(true);
+
+  await app.clear("id:inspector-form-field-name-0");
+  await app.type("id:inspector-form-field-name-0", "AWS Region");
+  await app.clear("id:inspector-form-field-value-0");
+  await app.type("id:inspector-form-field-value-0", "ap-northeast-1");
+  await app.press("id:inspector-form-field-remove-1");
+
+  await app.press("id:inspector-form-add-field-hidden");
+  await app.type("id:inspector-form-field-name-1", "API Secret");
+  await app.type("id:inspector-form-field-value-1", "tok-999");
+
+  await app.press("id:inspector-form-add-field-boolean");
+  await app.type("id:inspector-form-field-name-2", "MFA Required");
+  await app.press("id:inspector-form-field-bool-2");
+
+  await app.press("id:inspector-form-submit");
+  await app.waitFor("id:inspector-fields");
+
+  expect(app.texts()).toContain("AWS Region");
+  expect(app.texts()).toContain("ap-northeast-1");
+  expect(app.texts()).toContain("API Secret");
+  expect(app.texts()).toContain("MFA Required");
+  expect(app.texts()).not.toContain("Linked ID");
+});
+
+test("settings removes remember_last_search, checks updates passively on boot, and guards oversize attachments", async () => {
+  const app = await openMock({
+    phase: "unlocked",
+    updateAvailable: true,
+    settings: {
+      rememberLastSearch: true,
+      checkUpdates: true,
+      maxAttachmentSizeMb: 5,
+    },
+    items: [
+      {
+        id: "att-big",
+        title: "Large Archive",
+        category: "login",
+        username: "user@example.com",
+        password: "secret",
+        attachments: [
+          {
+            id: "big-1",
+            filename: "backup.tar.gz",
+            size: 10 * 1024 * 1024,
+            sizeLabel: "10.0 MB",
+          },
+        ],
+      },
+    ],
+  });
+
+  // 1. Passive check_updates on boot populates updateStatus without popping a modal.
+  await app.waitUntil(() => app.texts().includes("Update 0.6.0"));
+  await app.press("id:open-settings");
+  await app.waitFor("id:settings-general");
+
+  // 2. remember_last_search is removed from App UI while engine config.json value stays intact.
+  expect(app.shows("id:settings-remember-last-search")).toBe(false);
+  expect(OmawardenBridge.getSettings().config.rememberLastSearch).toBe(true);
+
+  // Saving another setting must not clobber remember_last_search.
+  await app.press("id:settings-check-updates");
+  await app.press("id:settings-save");
+  await app.waitUntil(() => !OmawardenBridge.getSettings().config.checkUpdates);
+  expect(OmawardenBridge.getSettings().config.rememberLastSearch).toBe(true);
+
+  await app.press("Close");
+  await app.waitFor("id:settings-general", { state: "gone" });
+
+  // 3. Oversize attachment (> 5 MB) prompts with one-time override instead of previewing immediately.
+  await app.press("Large Archive");
+  await app.waitFor("id:preview-attachment-big-1");
+  await app.press("id:preview-attachment-big-1");
+  await app.waitFor("id:attachment-oversize-confirm-box");
+  expect(app.shows("id:attachment-preview")).toBe(false);
+
+  // One-time override proceeds to preview.
+  await app.press("id:attachment-oversize-confirm");
+  await app.waitFor("id:attachment-preview");
+  expect(app.shows("id:attachment-oversize-confirm-box")).toBe(false);
+});
+
+test("Ctrl+D soft-deletes in active vault and opens permanent-delete confirmation in Trash", async () => {
+  const app = await openExpanded({
+    phase: "unlocked",
+    items: [
+      LOGIN_ITEM,
+      {
+        ...SSH_ITEM,
+        deletedAt: "2026-11-10T00:00:00Z",
+      },
+    ],
+  });
+
+  // Active vault: Ctrl+D opens soft-delete modal.
+  await app.press("id:cipher-row-login1");
+  await app.keyboard.press("mod+d");
+  await app.waitFor("id:cipher-delete-modal");
+  expect(app.texts().some((t) => t.toLowerCase().includes("trash"))).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitFor("id:cipher-delete-modal", { state: "gone" });
+
+  // Trash: Ctrl+D opens permanent-delete confirmation modal (never immediate purge).
+  await app.press("id:nav-trash");
+  await app.waitFor("id:cipher-row-ssh1");
+  await app.press("id:cipher-row-ssh1");
+  await app.keyboard.press("mod+d");
+  await app.waitFor("id:cipher-delete-modal");
+  expect(app.shows("id:cipher-row-ssh1")).toBe(true);
+  await app.press("id:cipher-delete-confirm");
+  await app.waitFor("id:cipher-delete-modal", { state: "gone" });
+  expect(app.shows("id:cipher-row-ssh1")).toBe(false);
 });

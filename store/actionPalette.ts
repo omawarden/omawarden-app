@@ -171,7 +171,7 @@ export function contextActions(): PaletteAction[] {
     icon: "trash",
     shortcut: "Ctrl+D",
     keystroke: "mod+d",
-    run: () => store.openCipherDelete(false),
+    run: () => store.openCipherDelete(),
   });
   return actions;
 }

@@ -229,8 +229,17 @@ pub struct CipherRowView {
     pub attachment_count: u32,
     /// The organization name, when it belongs to one.
     pub organization: Option<String>,
+    /// The engine organization id, when it belongs to one.
+    #[prop(skip_none)]
+    pub organization_id: Option<String>,
+    /// The engine collection ids the cipher belongs to.
+    #[prop(skip_none)]
+    pub collection_ids: Option<Vec<String>>,
     /// The folder name, when it is in one.
     pub folder: Option<String>,
+    /// The engine folder id, when it is in one.
+    #[prop(skip_none)]
+    pub folder_id: Option<String>,
     /// Whether the item has a TOTP seed.
     pub has_totp: bool,
     /// Whether the login has previous passwords.
@@ -336,6 +345,18 @@ pub struct UriView {
     /// The row's display form: `scheme://host` for a website, `scheme:host` for
     /// an app scheme, so every URL reads the way it opens.
     pub display: String,
+    /// The stored URI match rule (`None` = Default, `0..=5` = Base Domain / Host /
+    /// Starts With / Exact / Regex / Never).
+    pub match_rule: Option<u32>,
+}
+
+/// A website row submitted by the login create/edit form.
+#[derive(Clone, Debug, PartialEq, Eq, JsObject)]
+pub struct LoginUriInput {
+    /// The raw URI string.
+    pub uri: String,
+    /// The match rule (`None` = Default, `0..=5` = engine wire values).
+    pub match_rule: Option<u32>,
 }
 
 /// A payment card's fields.
@@ -364,6 +385,14 @@ pub struct CardView {
 /// An identity's fields.
 #[derive(Clone, Debug, JsObject)]
 pub struct IdentityView {
+    /// The title (Mr, Ms, Dr, ...).
+    pub title: String,
+    /// The first name.
+    pub first_name: String,
+    /// The middle name.
+    pub middle_name: String,
+    /// The last name.
+    pub last_name: String,
     /// The full name.
     pub full_name: String,
     /// The username.
@@ -517,8 +546,39 @@ pub struct InspectorView {
     pub metadata: MetadataView,
     /// Whether the item requires the master password again (`1`) or not (`0`).
     pub reprompt: u32,
+    /// Per-item organization permission flags (all true for personal items).
+    pub can_edit: bool,
+    pub can_view_password: bool,
+    pub can_delete: bool,
+    pub can_restore: bool,
+    /// The engine organization id, when the cipher belongs to one.
+    pub organization_id: Option<String>,
+    /// The engine collection ids the cipher belongs to.
+    pub collection_ids: Vec<String>,
     /// The error, when the item could not be loaded.
     pub error: Option<String>,
+}
+
+/// An organization returned by `org_list`.
+#[derive(Clone, Debug, JsObject)]
+pub struct OrganizationView {
+    pub id: String,
+    pub name: String,
+}
+
+/// A collection returned by `org_list`.
+#[derive(Clone, Debug, JsObject)]
+pub struct CollectionView {
+    pub id: String,
+    pub organization_id: String,
+    pub name: String,
+}
+
+/// The account's organizations and collections.
+#[derive(Clone, Debug, Default, JsObject)]
+pub struct OrgListView {
+    pub organizations: Vec<OrganizationView>,
+    pub collections: Vec<CollectionView>,
 }
 
 /// The reveal toggles for the inspector.
@@ -559,6 +619,37 @@ pub struct AuthActionInput {
     pub new_device_otp: Option<String>,
 }
 
+/// Outcome of exporting the personal vault (never exposes exported secrets).
+#[derive(Clone, Debug, JsObject)]
+pub struct VaultExportOutcomeView {
+    pub ok: bool,
+    pub item_count: u32,
+    pub path: Option<String>,
+    pub error: Option<String>,
+}
+
+/// Outcome of importing (dry-run preview or committed import).
+#[derive(Clone, Debug, JsObject)]
+pub struct VaultImportOutcomeView {
+    pub ok: bool,
+    pub dry_run: bool,
+    pub cipher_count: u32,
+    pub folders_created: u32,
+    pub folders_reused: u32,
+    pub skipped_count: u32,
+    pub warnings: Vec<String>,
+    pub error: Option<String>,
+}
+
+/// Outcome of creating, renaming, or deleting a folder.
+#[derive(Clone, Debug, JsObject)]
+pub struct FolderMutationOutcomeView {
+    pub ok: bool,
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub error: Option<String>,
+}
+
 /// The outcome of a cipher mutation (create, edit, or delete).
 #[derive(Clone, Debug, JsObject)]
 pub struct CipherMutationOutcomeView {
@@ -576,6 +667,51 @@ pub struct CipherMutationOutcomeView {
     pub error: Option<String>,
 }
 
+/// Card fields submitted by the Inspector Form.
+#[derive(Clone, Debug, Default, PartialEq, Eq, JsObject)]
+pub struct CardMutationInput {
+    pub cardholder_name: Option<String>,
+    pub brand: Option<String>,
+    pub number: Option<String>,
+    pub exp_month: Option<String>,
+    pub exp_year: Option<String>,
+    pub code: Option<String>,
+}
+
+/// Identity fields submitted by the Inspector Form (all 18 Bitwarden fields).
+#[derive(Clone, Debug, Default, PartialEq, Eq, JsObject)]
+pub struct IdentityMutationInput {
+    pub title: Option<String>,
+    pub first_name: Option<String>,
+    pub middle_name: Option<String>,
+    pub last_name: Option<String>,
+    pub address1: Option<String>,
+    pub address2: Option<String>,
+    pub address3: Option<String>,
+    pub city: Option<String>,
+    pub state: Option<String>,
+    pub postal_code: Option<String>,
+    pub country: Option<String>,
+    pub company: Option<String>,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub ssn: Option<String>,
+    pub username: Option<String>,
+    pub passport_number: Option<String>,
+    pub license_number: Option<String>,
+}
+
+/// A custom field submitted by the Inspector Form.
+#[derive(Clone, Debug, PartialEq, Eq, JsObject)]
+pub struct CustomFieldInput {
+    /// The field name.
+    pub name: String,
+    /// The field value (`"true"` or `"false"` for boolean fields).
+    pub value: String,
+    /// The field kind: `text`, `hidden`, `boolean`, or `linked`.
+    pub kind: String,
+}
+
 /// The fields a create or edit form submits.
 ///
 /// Every field is optional so the same payload serves both `create` (where the
@@ -584,7 +720,7 @@ pub struct CipherMutationOutcomeView {
 /// leaves it untouched.
 #[derive(Clone, Debug, JsObject)]
 pub struct CipherMutationInput {
-    /// The cipher type: `login` or `note`.
+    /// The cipher type: `login`, `note`, `card`, or `identity`.
     pub cipher_type: String,
     /// The item name.
     pub name: Option<String>,
@@ -595,15 +731,24 @@ pub struct CipherMutationInput {
     /// The login TOTP seed or `otpauth://` URI. On an edit, `None` leaves the
     /// stored seed alone, `Some("")` clears it, and a non-empty value replaces it.
     pub totp: Option<String>,
-    /// The login URIs. A blank entry is dropped on a create. An update only
-    /// carries the first entry, which replaces the stored first URL.
-    pub uris: Option<Vec<String>>,
+    /// The login URIs with their per-row match rules. Blank rows are dropped;
+    /// on an update, `Some(list)` replaces the entire list (`Some(vec![])`
+    /// clears it) and `None` leaves the stored URIs untouched.
+    pub uris: Option<Vec<LoginUriInput>>,
     /// The cipher notes.
     pub notes: Option<String>,
     /// The folder id, or an empty string to clear it.
     pub folder_id: Option<String>,
     /// The favorite flag.
     pub favorite: Option<bool>,
+    /// Nested Card draft, when authoring or updating a Card.
+    pub card: Option<CardMutationInput>,
+    /// Nested Identity draft, when authoring or updating an Identity.
+    pub identity: Option<IdentityMutationInput>,
+    /// Custom fields to upsert (create or update by name).
+    pub fields: Option<Vec<CustomFieldInput>>,
+    /// Custom field names to remove on update (runs before `fields` upserts).
+    pub remove_fields: Option<Vec<String>>,
 }
 
 /// A candidate cipher returned when a name target matches more than one item.

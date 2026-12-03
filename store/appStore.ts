@@ -9,6 +9,7 @@ import {
   type CipherRowView,
   type CipherTargetCandidateView,
   type CopyOutcomeView,
+  type CustomFieldInput,
   type DaemonCandidateView,
   type DaemonSourceMode,
   type DaemonSourceView,
@@ -16,6 +17,7 @@ import {
   type DependencyStatusView,
   type GeneratedSecretView,
   type FolderOptionView,
+  type ScopeOptionView,
   type HealthSnapshotView,
   type InspectorView,
   type ItemCategory,
@@ -32,6 +34,7 @@ import {
   type UiPrefsView,
   type UpdateStatusView,
   type VaultFilterInput,
+  type VaultImportOutcomeView,
   type VaultSnapshotView,
 } from "omawarden-app/native";
 import {
@@ -236,7 +239,361 @@ export const cipherFormHasStoredTotp = signal(false);
 /** Whether the user chose Remove on the stored TOTP seed (withdrawn on typing). */
 export const cipherFormTotpRemoved = signal(false);
 /** Form-local reveal toggle for the TOTP seed input; never consults re-prompt. */
+export type VaultExportFormat = "encrypted_json" | "account_encrypted_json" | "json" | "csv";
+export const exportFormat = signal<VaultExportFormat>("encrypted_json");
+export const exportPassword = signal("");
+export const exportPlaintextPending = signal(false);
+export const importFilePath = signal<string | null>(null);
+export const importPassword = signal("");
+export const importPreview = signal<VaultImportOutcomeView | null>(null);
+
+export function selectExportFormat(fmt: VaultExportFormat): void {
+  exportFormat.set(fmt);
+  exportPlaintextPending.set(false);
+}
+
+export function requestExportVault(): void {
+  if (!hasDaemonCapability("vault_export_import")) return;
+  const fmt = exportFormat();
+  if ((fmt === "json" || fmt === "csv") && !exportPlaintextPending()) {
+    exportPlaintextPending.set(true);
+    return;
+  }
+  const ext = fmt === "csv" ? "csv" : "json";
+  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+  const dest = OmawardenBridge.saveFile("Export Personal Vault", `omawarden-export-${stamp}.${ext}`);
+  if (!dest) return;
+  const res = OmawardenBridge.exportVault(
+    fmt,
+    dest,
+    fmt === "encrypted_json" ? exportPassword() : null,
+  );
+  exportPlaintextPending.set(false);
+  if (res.ok) {
+    exportPassword.set("");
+    notify(`Exported ${res.itemCount} items.`, "success");
+  } else {
+    notify(res.error ?? "Vault export failed.", "error");
+  }
+}
+
+export function cancelPlaintextExport(): void {
+  exportPlaintextPending.set(false);
+}
+
+export function startImportDryRun(): void {
+  if (!hasDaemonCapability("vault_export_import")) return;
+  const path = pickFile("Import Vault File");
+  if (!path) return;
+  importFilePath.set(path);
+  const res = OmawardenBridge.importVault(path, true, importPassword() || null);
+  if (res.ok) {
+    importPreview.set(res);
+  } else {
+    importPreview.set(null);
+    notify(res.error ?? "Import preview failed.", "error");
+  }
+}
+
+export function cancelImportPreview(): void {
+  importPreview.set(null);
+  importFilePath.set(null);
+}
+
+export function confirmImportVault(): void {
+  const path = importFilePath();
+  if (!path || !importPreview()) return;
+  const res = OmawardenBridge.importVault(path, false, importPassword() || null);
+  importPreview.set(null);
+  importFilePath.set(null);
+  importPassword.set("");
+  if (res.ok) {
+    refreshFolders();
+    notify(`Imported ${res.cipherCount} items.`, "success");
+  } else {
+    notify(res.error ?? "Vault import failed.", "error");
+  }
+}
+
+export const engineOrgs = signal<
+  Array<{ id: string; name: string }>
+>([]);
+export const engineCollections = signal<
+  Array<{ id: string; organizationId: string; name: string }>
+>([]);
+export const sharePanelMode = signal<"none" | "share" | "collections">("none");
+export const sharePanelCipherId = signal<string | null>(null);
+export const sharePanelOrgId = signal<string>("");
+export const sharePanelCollectionIds = signal<string[]>([]);
+
+export function refreshOrganizations(): void {
+  const res = OmawardenBridge.listOrganizations();
+  engineOrgs.set(res.organizations);
+  engineCollections.set(res.collections);
+}
+
+export function openShareCipher(cipherId: string): void {
+  if (!hasDaemonCapability("org_write")) return;
+  const orgs = engineOrgs();
+  const firstOrgId = orgs[0]?.id ?? "";
+  const firstCols = engineCollections().filter((c) => c.organizationId === firstOrgId);
+  sharePanelCipherId.set(cipherId);
+  sharePanelOrgId.set(firstOrgId);
+  sharePanelCollectionIds.set(firstCols[0] ? [firstCols[0].id] : []);
+  sharePanelMode.set("share");
+}
+
+export function openAssignCollections(cipherId: string, orgId: string, existingIds: string[]): void {
+  if (!hasDaemonCapability("org_write")) return;
+  sharePanelCipherId.set(cipherId);
+  sharePanelOrgId.set(orgId);
+  sharePanelCollectionIds.set([...existingIds]);
+  sharePanelMode.set("collections");
+}
+
+export function closeSharePanel(): void {
+  sharePanelMode.set("none");
+  sharePanelCipherId.set(null);
+}
+
+export function selectShareOrg(orgId: string): void {
+  sharePanelOrgId.set(orgId);
+  const cols = engineCollections().filter((c) => c.organizationId === orgId);
+  sharePanelCollectionIds.set(cols[0] ? [cols[0].id] : []);
+}
+
+export function toggleShareCollection(colId: string): void {
+  sharePanelCollectionIds.update((list) =>
+    list.includes(colId) ? list.filter((id) => id !== colId) : [...list, colId],
+  );
+}
+
+export function confirmSharePanel(): void {
+  const cipherId = sharePanelCipherId();
+  const mode = sharePanelMode();
+  if (!cipherId || mode === "none") return;
+  const cols = sharePanelCollectionIds();
+  if (mode === "share") {
+    const orgId = sharePanelOrgId();
+    const res = OmawardenBridge.shareCipher(cipherId, orgId, cols);
+    if (res.ok) {
+      const orgName = engineOrgs().find((o) => o.id === orgId)?.name ?? null;
+      rawItems.update((rows) =>
+        rows.map((r) =>
+          r.id === cipherId
+            ? { ...r, organizationId: orgId, organization: orgName, collectionIds: [...cols] }
+            : r,
+        ),
+      );
+      closeSharePanel();
+      refreshInspector();
+      notify("Cipher shared to organization.", "success");
+    } else {
+      notify(res.error ?? "Could not share cipher.", "error");
+    }
+  } else {
+    const res = OmawardenBridge.assignCipherCollections(cipherId, cols);
+    if (res.ok) {
+      rawItems.update((rows) =>
+        rows.map((r) => (r.id === cipherId ? { ...r, collectionIds: [...cols] } : r)),
+      );
+      closeSharePanel();
+      refreshInspector();
+      notify("Collections updated.", "success");
+    } else {
+      notify(res.error ?? "Could not update collections.", "error");
+    }
+  }
+}
+
+export const attachmentBusy = signal(false);
+export const pendingAttachmentDelete = signal<{
+  cipherId: string;
+  attachmentId: string;
+  filename: string;
+} | null>(null);
+
+export function uploadAttachment(cipherId: string, explicitPath?: string): void {
+  if (!hasDaemonCapability("attachment_upload")) return;
+  if (attachmentBusy()) {
+    notify("An attachment operation is already in progress.", "info");
+    return;
+  }
+  const path = explicitPath ?? pickFile("Attach File");
+  if (!path) return;
+  attachmentBusy.set(true);
+  const res = OmawardenBridge.uploadAttachment(cipherId, path);
+  attachmentBusy.set(false);
+  if (res.ok) {
+    rawItems.update((rows) =>
+      rows.map((r) => (r.id === cipherId ? { ...r, attachmentCount: r.attachmentCount + 1 } : r)),
+    );
+    refreshInspector();
+    notify(`Uploaded ${res.filename}.`, "success");
+  } else {
+    notify(res.error ?? "Could not upload attachment.", "error");
+  }
+}
+
+export function requestDeleteAttachment(
+  cipherId: string,
+  attachmentId: string,
+  filename: string,
+): void {
+  if (!hasDaemonCapability("attachment_delete")) return;
+  if (attachmentBusy()) {
+    notify("An attachment operation is already in progress.", "info");
+    return;
+  }
+  pendingAttachmentDelete.set({ cipherId, attachmentId, filename });
+}
+
+export function cancelDeleteAttachment(): void {
+  pendingAttachmentDelete.set(null);
+}
+
+export function confirmDeleteAttachment(): void {
+  const pending = pendingAttachmentDelete();
+  if (!pending) return;
+  if (attachmentBusy()) {
+    notify("An attachment operation is already in progress.", "info");
+    return;
+  }
+  attachmentBusy.set(true);
+  const res = OmawardenBridge.deleteAttachment(pending.cipherId, pending.attachmentId);
+  attachmentBusy.set(false);
+  pendingAttachmentDelete.set(null);
+  if (res.ok) {
+    rawItems.update((rows) =>
+      rows.map((r) =>
+        r.id === pending.cipherId
+          ? { ...r, attachmentCount: Math.max(0, r.attachmentCount - 1) }
+          : r,
+      ),
+    );
+    refreshInspector();
+    notify(`Deleted ${pending.filename}.`, "success");
+  } else {
+    notify(res.error ?? "Could not delete attachment.", "error");
+  }
+}
+
+export const engineFolders = signal<FolderOptionView[]>([]);
+export const folderFormMode = signal<"none" | "create" | "rename" | "delete">("none");
+export const folderFormTargetId = signal<string | null>(null);
+export const folderFormName = signal("");
+
+export function refreshFolders(): void {
+  engineFolders.set(OmawardenBridge.listFolders());
+}
+
+export function canManageFoldersInScope(): boolean {
+  const s = scopeId();
+  return hasDaemonCapability("folder_crud") && (s === "all" || s === "" || s === "personal");
+}
+
+export function openFolderCreate(): void {
+  if (!canManageFoldersInScope()) return;
+  activeModal.set("none");
+  folderFormTargetId.set(null);
+  folderFormName.set("");
+  folderFormMode.set("create");
+}
+
+export function openFolderRename(id: string, currentName: string): void {
+  if (!hasDaemonCapability("folder_crud")) return;
+  folderFormTargetId.set(id);
+  folderFormName.set(currentName);
+  folderFormMode.set("rename");
+}
+
+export function openFolderDelete(id: string, currentName: string): void {
+  if (!hasDaemonCapability("folder_crud")) return;
+  folderFormTargetId.set(id);
+  folderFormName.set(currentName);
+  folderFormMode.set("delete");
+}
+
+export function closeFolderForm(): void {
+  folderFormMode.set("none");
+  folderFormTargetId.set(null);
+  folderFormName.set("");
+}
+
+export function submitFolderCreate(): void {
+  const name = folderFormName().trim();
+  if (!name) {
+    notify("Enter a folder name.", "error");
+    return;
+  }
+  const res = OmawardenBridge.createFolder(name);
+  if (res.ok) {
+    refreshFolders();
+    closeFolderForm();
+    notify(`Created folder "${res.name ?? name}".`, "success");
+  } else {
+    notify(res.error ?? "Could not create folder.", "error");
+  }
+}
+
+export function submitFolderRename(): void {
+  const id = folderFormTargetId();
+  const name = folderFormName().trim();
+  if (!id || !name) {
+    notify("Enter a folder name.", "error");
+    return;
+  }
+  const res = OmawardenBridge.renameFolder(id, name);
+  if (res.ok) {
+    rawItems.update((rows) =>
+      rows.map((row) => (row.folderId === id ? { ...row, folder: res.name ?? name } : row)),
+    );
+    refreshFolders();
+    closeFolderForm();
+    notify(`Renamed folder to "${res.name ?? name}".`, "success");
+  } else {
+    notify(res.error ?? "Could not rename folder.", "error");
+  }
+}
+
+export function confirmFolderDelete(): void {
+  const id = folderFormTargetId();
+  const name = folderFormName();
+  if (!id) return;
+  const res = OmawardenBridge.deleteFolder(id);
+  if (res.ok) {
+    rawItems.update((rows) =>
+      rows.map((row) =>
+        row.folderId === id ? { ...row, folderId: undefined, folder: null } : row,
+      ),
+    );
+    if (folderId() === id) {
+      folderId.set(null);
+    }
+    refreshFolders();
+    closeFolderForm();
+    notify(`Deleted folder "${name}".`, "success");
+  } else {
+    notify(res.error ?? "Could not delete folder.", "error");
+  }
+}
+
 export const cipherFormTotpRevealed = signal(false);
+export interface CustomFieldDraft {
+  id: string;
+  originalName: string | null;
+  name: string;
+  kind: "text" | "hidden" | "boolean" | "linked";
+  value: string;
+  hasStoredHiddenValue?: boolean;
+  revealed?: boolean;
+  dirty?: boolean;
+}
+
+export const cipherFormClearedSecrets = signal<string[]>([]);
+export const cipherFormCustomFields = signal<CustomFieldDraft[]>([]);
+export const cipherFormRemovedCustomFields = signal<string[]>([]);
+let nextCustomFieldDraftId = 1;
 /**
  * The form's buttons in the order they read, as the form declares them.
  *
@@ -348,7 +705,11 @@ function filterRows(
     if (cat !== "all" && row.category !== cat) continue;
     if (!rowInScope(row, activeScope)) continue;
     if (activeFolder !== null) {
-      if (row.folder !== folderNameOf(activeFolder)) continue;
+      if (row.folderId) {
+        if (row.folderId !== activeFolder && row.folder !== folderNameOf(activeFolder)) continue;
+      } else if (row.folder !== folderNameOf(activeFolder)) {
+        continue;
+      }
     }
     const haystack = `${row.title} ${row.subtitle} ${row.organization ?? ""} ${row.folder ?? ""}`;
     const score = fuzzyScore(queryText, haystack);
@@ -367,16 +728,61 @@ function filterRows(
 /** Whether a row belongs to the active scope, matching the projection's rule. */
 function rowInScope(row: CipherRowView, activeScope: string): boolean {
   if (activeScope === "personal") {
-    return row.organization === null;
+    return row.organization === null && !row.organizationId;
   }
   if (activeScope === "all" || activeScope === "") {
     return true;
   }
   if (activeScope.startsWith("org:")) {
-    return row.organization === activeScope.slice(4);
+    const target = activeScope.slice(4);
+    if (row.organizationId) {
+      return row.organizationId === target;
+    }
+    return row.organization === target;
+  }
+  if (activeScope.startsWith("collection:")) {
+    const target = activeScope.slice(11);
+    return Array.isArray(row.collectionIds) && row.collectionIds.includes(target);
   }
   return true;
 }
+
+export const scopeOptions = computed<ScopeOptionView[]>(() => {
+  const orgs = engineOrgs();
+  const cols = engineCollections();
+  if (orgs.length === 0 && cols.length === 0) {
+    return snapshot().scopes;
+  }
+  const rows = rawItems();
+  const result: ScopeOptionView[] = [
+    { id: "all", name: "All Vaults", kind: "all", count: rows.length },
+    {
+      id: "personal",
+      name: "Personal",
+      kind: "personal",
+      count: rows.filter((r) => rowInScope(r, "personal")).length,
+    },
+  ];
+  for (const org of orgs) {
+    const scopeKey = `org:${org.id}`;
+    result.push({
+      id: scopeKey,
+      name: org.name,
+      kind: "organization",
+      count: rows.filter((r) => rowInScope(r, scopeKey)).length,
+    });
+  }
+  for (const col of cols) {
+    const scopeKey = `collection:${col.id}`;
+    result.push({
+      id: scopeKey,
+      name: col.name,
+      kind: "organization",
+      count: rows.filter((r) => rowInScope(r, scopeKey)).length,
+    });
+  }
+  return result;
+});
 
 /** The folder name an option id carries. */
 function folderNameOf(activeFolder: string): string {
@@ -444,9 +850,27 @@ export const filteredItems = computed<CipherRowView[]>(() =>
  * that draw folders (`NavSidebar`, `ScopeDropdown`) read this, so the sidebar
  * and the dropdown never disagree.
  */
-export const folderOptions = computed<FolderOptionView[]>(() =>
-  foldersInScope(rawItems(), scopeId()),
-);
+export const folderOptions = computed<FolderOptionView[]>(() => {
+  const real = engineFolders();
+  const rows = rawItems();
+  const activeScope = scopeId();
+  if (real.length > 0) {
+    return real.map((folder) => {
+      let count = 0;
+      for (const row of rows) {
+        if (!rowInScope(row, activeScope)) continue;
+        if (
+          row.folderId === folder.id ||
+          (!row.folderId && row.folder === folder.name)
+        ) {
+          count += 1;
+        }
+      }
+      return { id: folder.id, name: folder.name, count };
+    });
+  }
+  return foldersInScope(rows, activeScope);
+});
 
 /**
  * How many items the active vault holds, before the folder and search narrow
@@ -907,12 +1331,20 @@ export function bootApp(): void {
     dependencies.set(OmawardenBridge.checkDependencies());
   }
   if (next.phase === "unlocked") {
+    refreshFolders();
+    refreshOrganizations();
     selectFirstIfNeeded();
   }
   loadUiPrefs();
   loadDaemonSource();
   if (next.phase !== "dependencyCheck") {
     loadSettings();
+    if (settings()?.config.checkUpdates) {
+      defer(() => {
+        const nextStatus = OmawardenBridge.checkUpdates(false);
+        updateStatus.set(nextStatus);
+      });
+    }
   }
 }
 
@@ -1057,6 +1489,14 @@ export function refreshDaemonCandidates(): void {
  * Stores the daemon source. A rejected choice leaves the previous one in
  * place and surfaces the resolver's own message.
  */
+export function hasDaemonCapability(capability: string): boolean {
+  const caps = daemonSource()?.capabilities;
+  if (!caps || !caps.known) {
+    return true;
+  }
+  return caps.capabilities.includes(capability);
+}
+
 export function selectDaemonSource(mode: DaemonSourceMode, path?: string | null): void {
   const next = OmawardenBridge.setDaemonSource({ mode, path: path ?? null });
   daemonSource.set(next);
@@ -1896,7 +2336,74 @@ export function openFirstUrl(): void {
   openUrl(uris[0].uri);
 }
 
-export function openAttachment(cipherId: string, attachmentId: string, mode: string): void {
+export interface OversizeAttachmentRequest {
+  cipherId: string;
+  attachmentId: string;
+  filename: string;
+  sizeLabel: string;
+  limitMb: number;
+  action: "preview" | "download";
+  mode: string;
+}
+
+export const pendingOversizeAttachment = signal<OversizeAttachmentRequest | null>(null);
+
+function checkOversizeAttachment(
+  cipherId: string,
+  attachmentId: string,
+  action: "preview" | "download",
+  mode: string,
+): boolean {
+  const limitMb = settings()?.config.maxAttachmentSizeMb ?? 0;
+  if (limitMb <= 0) {
+    return false;
+  }
+  const file = inspector()?.attachments.find((entry) => entry.id === attachmentId);
+  if (!file) {
+    return false;
+  }
+  const limitBytes = limitMb * 1024 * 1024;
+  if (file.size <= limitBytes) {
+    return false;
+  }
+  pendingOversizeAttachment.set({
+    cipherId,
+    attachmentId,
+    filename: file.filename,
+    sizeLabel: file.sizeLabel,
+    limitMb,
+    action,
+    mode,
+  });
+  return true;
+}
+
+export function cancelOversizeAttachment(): void {
+  pendingOversizeAttachment.set(null);
+}
+
+export function confirmOversizeAttachment(): void {
+  const req = pendingOversizeAttachment();
+  pendingOversizeAttachment.set(null);
+  if (!req) {
+    return;
+  }
+  if (req.action === "preview") {
+    openAttachment(req.cipherId, req.attachmentId, req.mode, true);
+  } else {
+    saveAttachment(req.cipherId, req.attachmentId, true);
+  }
+}
+
+export function openAttachment(
+  cipherId: string,
+  attachmentId: string,
+  mode: string,
+  allowOversize = false,
+): void {
+  if (!allowOversize && checkOversizeAttachment(cipherId, attachmentId, "preview", mode)) {
+    return;
+  }
   const outcome = OmawardenBridge.openAttachment(cipherId, attachmentId, mode);
   if (!outcome.ok) {
     notify(outcome.error ?? "Could not open the attachment.", "error");
@@ -1931,7 +2438,14 @@ export function launchAttachmentPreview(): void {
   }
 }
 
-export function saveAttachment(cipherId: string, attachmentId: string): void {
+export function saveAttachment(
+  cipherId: string,
+  attachmentId: string,
+  allowOversize = false,
+): void {
+  if (!allowOversize && checkOversizeAttachment(cipherId, attachmentId, "download", "download")) {
+    return;
+  }
   const file = inspector()?.attachments.find((entry) => entry.id === attachmentId);
   const destination = OmawardenBridge.saveFile(
     "Save attachment",
@@ -2332,24 +2846,42 @@ function folderNameFor(folderId: string | null | undefined): string | null {
 
 /** Builds the list row a freshly created cipher shows, from the form input. */
 function rowFromForm(id: string, input: CipherMutationInput): CipherRowView {
-  const isNote = input.cipherType === "note" || input.cipherType === "secureNote";
+  const ct = (input.cipherType ?? "login").toLowerCase();
+  const category: ItemCategory =
+    ct === "note" || ct === "securenote"
+      ? "secureNote"
+      : ct === "card"
+        ? "card"
+        : ct === "identity"
+          ? "identity"
+          : "login";
   const uris = (input.uris ?? [])
-    .map((uri) => uri.trim())
+    .map((entry) => entry.uri.trim())
     .filter((uri) => uri.length > 0);
+  const subtitle =
+    category === "secureNote"
+      ? "Secure Note"
+      : category === "card"
+        ? input.card?.cardholderName ?? input.card?.brand ?? ""
+        : category === "identity"
+          ? [input.identity?.firstName, input.identity?.lastName]
+              .filter((p) => typeof p === "string" && p.trim().length > 0)
+              .join(" ") || input.identity?.email || ""
+          : input.username ?? "";
   return {
     id,
     title: (input.name ?? "").trim() || "Untitled",
-    subtitle: isNote ? "Secure Note" : input.username ?? "",
-    category: isNote ? "secureNote" : "login",
+    subtitle,
+    category,
     favorite: input.favorite ?? false,
     attachmentCount: 0,
     organization: null,
     folder: folderNameFor(input.folderId),
-    hasTotp: !isNote && typeof input.totp === "string" && input.totp.length > 0,
+    hasTotp: category === "login" && typeof input.totp === "string" && input.totp.length > 0,
     hasPasswordHistory: false,
     uris,
     reprompt: 0,
-    cardBrand: null,
+    cardBrand: category === "card" ? (input.card?.brand ?? null) : null,
     cardMask: null,
   };
 }
@@ -2367,7 +2899,9 @@ function patchRowFromMutation(
     next.favorite = payload.favorite;
   }
   if ("folderId" in payload) {
-    next.folder = folderNameFor(payload.folderId);
+    const nextFid = payload.folderId ?? null;
+    next.folderId = nextFid && nextFid.length > 0 ? nextFid : undefined;
+    next.folder = nextFid && nextFid.length > 0 ? folderNameFor(nextFid) : null;
   }
   if (row.category === "login" && "username" in payload) {
     next.subtitle = payload.username ?? "";
@@ -2376,15 +2910,9 @@ function patchRowFromMutation(
     next.hasTotp = payload.totp.length > 0;
   }
   if (Array.isArray(payload.uris)) {
-    // An update only replaces the stored first URL; the rest are kept.
-    const first = payload.uris[0] ?? "";
-    if (row.uris.length === 0) {
-      next.uris = first ? [first] : [];
-    } else {
-      const merged = [...row.uris];
-      merged[0] = first;
-      next.uris = merged;
-    }
+    next.uris = payload.uris
+      .map((entry) => entry.uri.trim())
+      .filter((uri) => uri.length > 0);
   }
   return next;
 }
@@ -2400,14 +2928,42 @@ function sameFormValue(left: unknown, right: unknown): boolean {
   if (Array.isArray(left) || Array.isArray(right)) {
     const clean = (value: unknown) =>
       (Array.isArray(value) ? value : [])
-        .map((entry) => (typeof entry === "string" ? entry.trim() : ""))
-        .filter((entry) => entry !== "");
+        .map((entry) => {
+          if (typeof entry === "string") {
+            return { uri: entry.trim(), matchRule: null as number | null };
+          }
+          if (entry && typeof entry === "object" && "uri" in entry) {
+            const row = entry as { uri?: unknown; matchRule?: unknown };
+            const uri = typeof row.uri === "string" ? row.uri.trim() : "";
+            const matchRule = typeof row.matchRule === "number" ? row.matchRule : null;
+            return { uri, matchRule };
+          }
+          return { uri: "", matchRule: null as number | null };
+        })
+        .filter((entry) => entry.uri !== "");
     const leftUris = clean(left);
     const rightUris = clean(right);
     return (
       leftUris.length === rightUris.length &&
-      leftUris.every((uri, index) => uri === rightUris[index])
+      leftUris.every(
+        (row, index) =>
+          row.uri === rightUris[index].uri && row.matchRule === rightUris[index].matchRule,
+      )
     );
+  }
+  if (
+    (left !== null && typeof left === "object" && !Array.isArray(left)) ||
+    (right !== null && typeof right === "object" && !Array.isArray(right))
+  ) {
+    const lObj = (left && typeof left === "object" ? left : {}) as Record<string, unknown>;
+    const rObj = (right && typeof right === "object" ? right : {}) as Record<string, unknown>;
+    const keys = new Set([...Object.keys(lObj), ...Object.keys(rObj)]);
+    for (const k of keys) {
+      if ((lObj[k] ?? "") !== (rObj[k] ?? "")) {
+        return false;
+      }
+    }
+    return true;
   }
   return (left ?? "") === (right ?? "");
 }
@@ -2433,6 +2989,17 @@ export function cipherFormChangedFields(): string[] {
   if (cipherFormTotpRemoved() && !changed.includes("totp")) {
     changed.push("totp");
   }
+  if (cipherFormClearedSecrets().some((k) => k.startsWith("card.")) && !changed.includes("card")) {
+    changed.push("card");
+  }
+  const hasCustomFieldChanges =
+    cipherFormRemovedCustomFields().length > 0 ||
+    cipherFormCustomFields().some(
+      (f) => f.dirty || f.originalName === null || f.name.trim() !== f.originalName,
+    );
+  if (hasCustomFieldChanges && !changed.includes("fields")) {
+    changed.push("fields");
+  }
   return changed;
 }
 
@@ -2451,7 +3018,9 @@ function openCipherEditor(
   cipherForm.set(draft);
   cipherFormBaseline.set({
     ...draft,
-    uris: draft.uris ? [...draft.uris] : null,
+    uris: draft.uris ? draft.uris.map((entry) => ({ ...entry })) : null,
+    card: draft.card ? { ...draft.card } : null,
+    identity: draft.identity ? { ...draft.identity } : null,
   });
   cipherFormId.set(id);
   cipherFormOutcome.set(null);
@@ -2459,6 +3028,9 @@ function openCipherEditor(
   cipherFormHasStoredTotp.set(hasStoredTotp);
   cipherFormTotpRemoved.set(false);
   cipherFormTotpRevealed.set(false);
+  cipherFormClearedSecrets.set([]);
+  cipherFormCustomFields.set([]);
+  cipherFormRemovedCustomFields.set([]);
   cipherCandidates.set(null);
   activeModal.set("none");
   scopeOpen.set(false);
@@ -2468,10 +3040,20 @@ function openCipherEditor(
   markCipherFieldFocus("name", true);
 }
 
-/** Opens the create form in the Inspector for a login or secure note. */
-export function openCipherForm(cipherType: "login" | "note" = "login"): void {
-  // Creating is a vault-wide action and the new row belongs to the active
-  // vault, so a Trash view would hide it as soon as it was saved.
+export type AuthorableCipherType = "login" | "note" | "card" | "identity";
+
+export function canAuthorCategory(category: ItemCategory): boolean {
+  if (category === "login" || category === "secureNote") {
+    return true;
+  }
+  if (category === "card" || category === "identity") {
+    return hasDaemonCapability("cipher_mutation_v3");
+  }
+  return false;
+}
+
+/** Opens the create form in the Inspector for an authorable cipher type. */
+export function openCipherForm(cipherType: AuthorableCipherType = "login"): void {
   closeTrash();
   openCipherEditor(
     {
@@ -2481,9 +3063,45 @@ export function openCipherForm(cipherType: "login" | "note" = "login"): void {
       password: null,
       totp: null,
       notes: null,
-      uris: cipherType === "login" ? [""] : null,
+      uris: cipherType === "login" ? [{ uri: "", matchRule: null }] : null,
       folderId: null,
       favorite: null,
+      card:
+        cipherType === "card"
+          ? {
+              cardholderName: "",
+              brand: "",
+              number: "",
+              expMonth: "",
+              expYear: "",
+              code: "",
+            }
+          : null,
+      identity:
+        cipherType === "identity"
+          ? {
+              title: "",
+              firstName: "",
+              middleName: "",
+              lastName: "",
+              address1: "",
+              address2: "",
+              address3: "",
+              city: "",
+              state: "",
+              postalCode: "",
+              country: "",
+              company: "",
+              email: "",
+              phone: "",
+              ssn: "",
+              username: "",
+              passportNumber: "",
+              licenseNumber: "",
+            }
+          : null,
+      fields: null,
+      removeFields: null,
     },
     null,
   );
@@ -2506,8 +3124,8 @@ function editableCipher(): CipherRowView | null {
     notify("Select an item first.", "error");
     return null;
   }
-  if (cipher.category !== "login" && cipher.category !== "secureNote") {
-    notify("Only logins and secure notes can be changed.", "error");
+  if (!canAuthorCategory(cipher.category)) {
+    notify("This item type cannot be authored in the form.", "error");
     return null;
   }
   return cipher;
@@ -2549,22 +3167,90 @@ export function openCipherEdit(): void {
     return;
   }
   const detail = inspector();
-  // An update can only replace the first URL, so the form carries the whole
-  // list and only the first row is editable; the rest are preserved.
+  const cipherType: AuthorableCipherType =
+    cipher.category === "secureNote"
+      ? "note"
+      : cipher.category === "card"
+        ? "card"
+        : cipher.category === "identity"
+          ? "identity"
+          : "login";
   openCipherEditor(
     {
-      cipherType: cipher.category === "secureNote" ? "note" : "login",
+      cipherType,
       name: cipher.title,
-      username: detail?.username ?? null,
+      username: cipherType === "login" ? (detail?.username ?? null) : null,
       password: null,
       totp: null,
       notes: detail?.notes ?? null,
-      uris: (detail?.uris ?? []).map((uri) => uri.uri),
-      folderId: cipher.folder ?? null,
+      uris:
+        cipherType === "login"
+          ? (detail?.uris ?? []).map((uri) => ({
+              uri: uri.uri,
+              matchRule: uri.matchRule ?? null,
+            }))
+          : null,
+      folderId: cipher.folderId ?? (cipher.folder ? (engineFolders().find((f) => f.name === cipher.folder)?.id ?? cipher.folder) : null),
       favorite: cipher.favorite,
+      card:
+        cipherType === "card"
+          ? {
+              cardholderName: detail?.card?.cardholderName ?? "",
+              brand: detail?.card?.brand ?? "",
+              number: null,
+              expMonth: detail?.card?.expMonth ?? "",
+              expYear: detail?.card?.expYear ?? "",
+              code: null,
+            }
+          : null,
+      identity:
+        cipherType === "identity"
+          ? {
+              title: detail?.identity?.title ?? "",
+              firstName: detail?.identity?.firstName ?? "",
+              middleName: detail?.identity?.middleName ?? "",
+              lastName: detail?.identity?.lastName ?? "",
+              address1: detail?.identity?.address1 ?? "",
+              address2: detail?.identity?.address2 ?? "",
+              address3: detail?.identity?.address3 ?? "",
+              city: detail?.identity?.city ?? "",
+              state: detail?.identity?.state ?? "",
+              postalCode: detail?.identity?.postalCode ?? "",
+              country: detail?.identity?.country ?? "",
+              company: detail?.identity?.company ?? "",
+              email: detail?.identity?.email ?? "",
+              phone: detail?.identity?.phone ?? "",
+              ssn: detail?.identity?.ssn ?? "",
+              username: detail?.identity?.username ?? "",
+              passportNumber: detail?.identity?.passportNumber ?? "",
+              licenseNumber: detail?.identity?.licenseNumber ?? "",
+            }
+          : null,
+      fields: null,
+      removeFields: null,
     },
     cipher.id,
     cipher.category === "login" && Boolean(cipher.hasTotp || detail?.totp),
+  );
+  const revealedIndices = reveal().revealFields;
+  cipherFormCustomFields.set(
+    (detail?.fields ?? []).map((field) => {
+      const kind =
+        field.kind === "hidden" || field.kind === "boolean" || field.kind === "linked"
+          ? field.kind
+          : "text";
+      const isHiddenUnrevealed = kind === "hidden" && !revealedIndices.includes(field.index);
+      return {
+        id: `cf-${nextCustomFieldDraftId++}`,
+        originalName: field.name,
+        name: field.name,
+        kind,
+        value: isHiddenUnrevealed ? "" : field.value,
+        hasStoredHiddenValue: isHiddenUnrevealed,
+        revealed: false,
+        dirty: false,
+      };
+    }),
   );
 }
 
@@ -2574,9 +3260,11 @@ export function submitCipherForm(input: CipherMutationInput, id: string | null):
     return;
   }
   isSubmitting.set(true);
+  cipherFormOutcome.set(null);
   notify(id ? "Saving item…" : "Creating item…", "info");
   defer(() => {
-    const payload = id === null ? input : editPayload(input);
+    const payload =
+      id === null ? attachCreateCustomFields(input) : editPayload(input);
     const outcome: CipherMutationOutcomeView = OmawardenBridge.mutateCipher(payload, id);
     cipherFormOutcome.set(outcome);
     if (outcome.ok) {
@@ -2656,6 +3344,133 @@ export function updateCipherTotp(value: string): void {
   updateCipherDraft({ totp: value.length > 0 ? value : null });
 }
 
+export function clearCipherSecret(key: string): void {
+  cipherFormClearedSecrets.update((list) => (list.includes(key) ? list : [...list, key]));
+  if (key === "card.number") {
+    updateCardField("number", null);
+  } else if (key === "card.code") {
+    updateCardField("code", null);
+  }
+}
+
+export function updateCardField(
+  key: "cardholderName" | "brand" | "number" | "expMonth" | "expYear" | "code",
+  value: string | null,
+): void {
+  if (typeof value === "string" && value.length > 0) {
+    cipherFormClearedSecrets.update((list) => list.filter((entry) => entry !== `card.${key}`));
+  }
+  cipherForm.update((current) =>
+    current
+      ? {
+          ...current,
+          card: {
+            ...(current.card ?? {}),
+            [key]: value,
+          },
+        }
+      : current,
+  );
+}
+
+export function updateIdentityField(key: string, value: string): void {
+  cipherForm.update((current) =>
+    current
+      ? {
+          ...current,
+          identity: {
+            ...(current.identity ?? {}),
+            [key]: value,
+          },
+        }
+      : current,
+  );
+}
+
+export function addCipherCustomField(kind: "text" | "hidden" | "boolean" = "text"): void {
+  cipherFormCustomFields.update((list) => [
+    ...list,
+    {
+      id: `cf-${nextCustomFieldDraftId++}`,
+      originalName: null,
+      name: "",
+      kind,
+      value: kind === "boolean" ? "false" : "",
+      hasStoredHiddenValue: false,
+      revealed: false,
+      dirty: true,
+    },
+  ]);
+}
+
+export function updateCipherCustomField(
+  id: string,
+  patch: Partial<Pick<CustomFieldDraft, "name" | "kind" | "value">>,
+): void {
+  cipherFormCustomFields.update((list) =>
+    list.map((field) => {
+      if (field.id !== id || field.kind === "linked") {
+        return field;
+      }
+      const nextKind = patch.kind ?? field.kind;
+      let nextValue = patch.value !== undefined ? patch.value : field.value;
+      if (patch.kind === "boolean" && nextValue !== "true" && nextValue !== "false") {
+        nextValue = "false";
+      }
+      const clearedStoredHidden =
+        patch.value !== undefined && patch.value.length > 0 ? false : field.hasStoredHiddenValue;
+      return {
+        ...field,
+        ...patch,
+        kind: nextKind,
+        value: nextValue,
+        hasStoredHiddenValue: clearedStoredHidden,
+        dirty: true,
+      };
+    }),
+  );
+}
+
+export function removeCipherCustomField(id: string): void {
+  const existing = cipherFormCustomFields().find((f) => f.id === id);
+  if (existing?.originalName) {
+    const orig = existing.originalName;
+    cipherFormRemovedCustomFields.update((names) =>
+      names.includes(orig) ? names : [...names, orig],
+    );
+  }
+  cipherFormCustomFields.update((list) => list.filter((f) => f.id !== id));
+}
+
+export function toggleCipherCustomFieldReveal(id: string): void {
+  cipherFormCustomFields.update((list) =>
+    list.map((f) => (f.id === id ? { ...f, revealed: !f.revealed } : f)),
+  );
+}
+
+function attachCreateCustomFields(input: CipherMutationInput): CipherMutationInput {
+  const fields: CustomFieldInput[] = [];
+  for (const draft of cipherFormCustomFields()) {
+    if (draft.kind === "linked") {
+      continue;
+    }
+    const name = draft.name.trim();
+    if (!name) {
+      continue;
+    }
+    fields.push({
+      name,
+      value: draft.kind === "boolean" ? (draft.value === "true" ? "true" : "false") : draft.value,
+      kind: draft.kind,
+    });
+  }
+  return {
+    ...input,
+    fields: fields.length > 0 ? fields : null,
+    removeFields: null,
+  };
+}
+
 /**
  * On an edit, sends the name plus only the fields the user changed, so an
  * untouched password or TOTP seed is left alone instead of being cleared.
@@ -2667,12 +3482,88 @@ function editPayload(input: CipherMutationInput): CipherMutationInput {
   };
   const target = payload as unknown as Record<string, unknown>;
   const source = input as unknown as Record<string, unknown>;
+  const baseline = (cipherFormBaseline() ?? {}) as unknown as Record<string, unknown>;
+  const cleared = cipherFormClearedSecrets();
   for (const key of cipherFormChangedFields()) {
     if (key === "name" || key === "cipherType") {
       continue;
     }
     if (key === "totp" && cipherFormTotpRemoved()) {
       target.totp = "";
+      continue;
+    }
+    if (key === "card" && input.card) {
+      const baseCard = (baseline.card ?? {}) as Record<string, unknown>;
+      const curCard = input.card as unknown as Record<string, unknown>;
+      const patch: Record<string, string | null> = {};
+      for (const field of ["cardholderName", "brand", "number", "expMonth", "expYear", "code"]) {
+        if (cleared.includes(`card.${field}`)) {
+          patch[field] = "";
+        } else if ((curCard[field] ?? "") !== (baseCard[field] ?? "")) {
+          patch[field] = typeof curCard[field] === "string" ? (curCard[field] as string) : null;
+        }
+      }
+      if (Object.keys(patch).length > 0) {
+        target.card = patch;
+      }
+      continue;
+    }
+    if (key === "identity" && input.identity) {
+      const baseId = (baseline.identity ?? {}) as Record<string, unknown>;
+      const curId = input.identity as unknown as Record<string, unknown>;
+      const patch: Record<string, string | null> = {};
+      for (const field of Object.keys(curId)) {
+        if ((curId[field] ?? "") !== (baseId[field] ?? "")) {
+          patch[field] = typeof curId[field] === "string" ? (curId[field] as string) : "";
+        }
+      }
+      if (Object.keys(patch).length > 0) {
+        target.identity = patch;
+      }
+      continue;
+    }
+    if (key === "fields") {
+      const removals = [...cipherFormRemovedCustomFields()];
+      const upserts: CustomFieldInput[] = [];
+      for (const draft of cipherFormCustomFields()) {
+        if (draft.kind === "linked") {
+          continue;
+        }
+        const trimmedName = draft.name.trim();
+        if (!trimmedName) {
+          continue;
+        }
+        const renamed =
+          draft.originalName !== null &&
+          draft.originalName.toLowerCase() !== trimmedName.toLowerCase();
+        if (renamed && draft.originalName && !removals.includes(draft.originalName)) {
+          removals.push(draft.originalName);
+        }
+        const changed = draft.originalName === null || renamed || Boolean(draft.dirty);
+        if (!changed) {
+          continue;
+        }
+        // Never overwrite an unrevealed hidden field with an empty string unless the user typed a value.
+        if (draft.kind === "hidden" && draft.hasStoredHiddenValue && draft.value === "") {
+          continue;
+        }
+        upserts.push({
+          name: trimmedName,
+          value:
+            draft.kind === "boolean"
+              ? draft.value === "true"
+                ? "true"
+                : "false"
+              : draft.value,
+          kind: draft.kind,
+        });
+      }
+      if (removals.length > 0) {
+        target.removeFields = removals;
+      }
+      if (upserts.length > 0) {
+        target.fields = upserts;
+      }
       continue;
     }
     target[key] = source[key];
@@ -2690,6 +3581,8 @@ function closeCipherEditor(): void {
   cipherFormHasStoredTotp.set(false);
   cipherFormTotpRemoved.set(false);
   cipherFormTotpRevealed.set(false);
+  cipherFormCustomFields.set([]);
+  cipherFormRemovedCustomFields.set([]);
   cipherCandidates.set(null);
   resetCipherFields();
   clearActionFocus();
@@ -2741,9 +3634,16 @@ export function openTypePicker(): void {
   openModal("typePicker");
 }
 
-/** Moves the highlighted choice, keeping it inside the two options. */
+function typePickerChoices(): AuthorableCipherType[] {
+  return hasDaemonCapability("cipher_mutation_v3")
+    ? ["login", "note", "card", "identity"]
+    : ["login", "note"];
+}
+
+/** Moves the highlighted choice, keeping it inside the available options. */
 export function moveTypePicker(delta: number): void {
-  typePickerIndex.update((current) => (current + delta + 2) % 2);
+  const count = typePickerChoices().length;
+  typePickerIndex.update((current) => (current + delta + count) % count);
 }
 
 /** `Ctrl+N` again while the picker is open toggles the highlighted choice. */
@@ -2753,11 +3653,12 @@ export function cycleTypePicker(): void {
 
 /** Creates the type the picker highlights. */
 export function chooseTypePickerSelection(): void {
-  selectTypePicker(typePickerIndex() === 0 ? "login" : "note");
+  const choices = typePickerChoices();
+  selectTypePicker(choices[typePickerIndex()] ?? choices[0]);
 }
 
 /** Closes the picker and opens the Inspector Form for the chosen type. */
-export function selectTypePicker(cipherType: "login" | "note"): void {
+export function selectTypePicker(cipherType: AuthorableCipherType): void {
   activeModal.set("none");
   clearActionFocus();
   openCipherForm(cipherType);
@@ -2935,13 +3836,8 @@ export function confirmDeleteTrashCipher(): void {
   });
 }
 
-/** Opens the delete confirmation dialog for the selected cipher. */
-export function openCipherDelete(permanent: boolean): void {
-  if (permanent) {
-    // Permanent delete is only reachable from the Trash via openTrashDelete().
-    // The active vault's delete is always soft.
-    return;
-  }
+/** Opens the soft-delete confirmation dialog for the selected active-vault cipher. */
+export function openCipherDelete(): void {
   if (!mutableCipher()) {
     return;
   }

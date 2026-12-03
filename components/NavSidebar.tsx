@@ -1,12 +1,13 @@
 import { Image, Scroll, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { Button, Input } from "nsh/base";
 import * as store from "../store/appStore";
 import { extractHost } from "../store/IconPolicy";
 import { tint } from "../theme/palette";
 import logo from "../assets/icon.png";
+import { inputStyle } from "./AuthView";
 import { GhostIconButton } from "./GhostIconButton";
 import { Icon, type IconName } from "./Icon";
-import { actionID, focusOutline, useAction } from "./ui";
+import { actionID, focusOutline, SmallButton, useAction } from "./ui";
 import { NAV_SIDEBAR_WIDTH, scaleLength } from "../theme/layout";
 
 /** The app's mark in the sidebar's head, before the text scale. */
@@ -199,10 +200,10 @@ export function NavSidebar() {
       <Scroll style={{ flex: 1 }} contentStyle={{ paddingHorizontal: 6, paddingVertical: 4 }}>
         <View style={{ gap: 4 }}>
           <GroupTitle label="VAULTS" />
-          <If when={snap().scopes.length === 0}>
+          <If when={store.scopeOptions().length === 0}>
             <GroupHint hint="No vaults" />
           </If>
-          <Each of={snap().scopes} key="index">
+          <Each of={store.scopeOptions()} key="index">
             {(scope) => (
               <SidebarRow
                 testID={`nav-vault-${scope().id}`}
@@ -218,7 +219,50 @@ export function NavSidebar() {
 
           <View style={{ height: 8 }} />
 
-          <GroupTitle label="FOLDERS" />
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingRight: 4 }}>
+            <GroupTitle label="FOLDERS" />
+            <If when={store.canManageFoldersInScope()}>
+              <SmallButton
+                label="+"
+                testID="nav-folder-create"
+                onPress={store.openFolderCreate}
+              />
+            </If>
+          </View>
+          <If when={store.folderFormMode() === "create" || store.folderFormMode() === "rename"}>
+            <View testID="folder-form" style={{ gap: 4, paddingHorizontal: 4, paddingVertical: 4 }}>
+              <Input
+                testID="folder-form-name"
+                value={store.folderFormName()}
+                placeholder="Folder name"
+                onChange={({ value }) => store.folderFormName.set(value)}
+                style={inputStyle()}
+              />
+              <View style={{ flexDirection: "row", gap: 4 }}>
+                <SmallButton
+                  label={store.folderFormMode() === "create" ? "Create" : "Rename"}
+                  testID="folder-form-submit"
+                  onPress={() =>
+                    store.folderFormMode() === "create"
+                      ? store.submitFolderCreate()
+                      : store.submitFolderRename()
+                  }
+                />
+                <SmallButton label="Cancel" testID="folder-form-cancel" onPress={store.closeFolderForm} />
+              </View>
+            </View>
+          </If>
+          <If when={store.folderFormMode() === "delete"}>
+            <View testID="folder-delete-confirm-box" style={{ gap: 4, paddingHorizontal: 4, paddingVertical: 4 }}>
+              <Text style={{ color: palette().popups.text, fontSize: store.type().xs }}>
+                {`Delete folder "${store.folderFormName()}"? Items inside are not deleted and will become unfiled.`}
+              </Text>
+              <View style={{ flexDirection: "row", gap: 4 }}>
+                <SmallButton label="Delete" testID="folder-delete-confirm" onPress={store.confirmFolderDelete} />
+                <SmallButton label="Cancel" testID="folder-delete-cancel" onPress={store.closeFolderForm} />
+              </View>
+            </View>
+          </If>
           <SidebarRow
             testID="nav-folder-all"
             name="All Folders"
@@ -230,15 +274,31 @@ export function NavSidebar() {
           />
           <Each of={store.folderOptions()} key="index">
             {(folder) => (
-              <SidebarRow
-                testID={`nav-folder-${folder().id}`}
-                name={folder().name}
-                icon="folder"
-                count={folder().count}
-                active={!inTrash() && store.folderId() === folder().id}
-                dimmed={inTrash()}
-                onPress={() => store.setFolder(folder().id)}
-              />
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+                <View style={{ flex: 1 }}>
+                  <SidebarRow
+                    testID={`nav-folder-${folder().id}`}
+                    name={folder().name}
+                    icon="folder"
+                    count={folder().count}
+                    active={!inTrash() && store.folderId() === folder().id}
+                    dimmed={inTrash()}
+                    onPress={() => store.setFolder(folder().id)}
+                  />
+                </View>
+                <If when={store.hasDaemonCapability("folder_crud")}>
+                  <SmallButton
+                    label="✎"
+                    testID={`nav-folder-rename-${folder().id}`}
+                    onPress={() => store.openFolderRename(folder().id, folder().name)}
+                  />
+                  <SmallButton
+                    label="×"
+                    testID={`nav-folder-delete-${folder().id}`}
+                    onPress={() => store.openFolderDelete(folder().id, folder().name)}
+                  />
+                </If>
+              </View>
             )}
           </Each>
         </View>

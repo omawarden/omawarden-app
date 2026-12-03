@@ -109,22 +109,42 @@ fn mock_item_inspector(item: &MockItem, reveal: &RevealStateInput) -> InspectorV
         },
         cvv_masked: mask_secret(&card.code),
     });
-    let identity = item.identity.as_ref().map(|identity| IdentityView {
-        full_name: identity.full_name.clone(),
-        username: identity.username.clone(),
-        company: identity.company.clone(),
-        email: identity.email.clone(),
-        phone: identity.phone.clone(),
-        ssn: identity.ssn.clone(),
-        passport_number: identity.passport_number.clone(),
-        license_number: identity.license_number.clone(),
-        address1: identity.address1.clone(),
-        address2: identity.address2.clone(),
-        address3: identity.address3.clone(),
-        city: identity.city.clone(),
-        state: identity.state.clone(),
-        postal_code: identity.postal_code.clone(),
-        country: identity.country.clone(),
+    let identity = item.identity.as_ref().map(|identity| {
+        let computed_full = [
+            identity.title.trim(),
+            identity.first_name.trim(),
+            identity.middle_name.trim(),
+            identity.last_name.trim(),
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+        IdentityView {
+            title: identity.title.clone(),
+            first_name: identity.first_name.clone(),
+            middle_name: identity.middle_name.clone(),
+            last_name: identity.last_name.clone(),
+            full_name: if identity.full_name.trim().is_empty() {
+                computed_full
+            } else {
+                identity.full_name.clone()
+            },
+            username: identity.username.clone(),
+            company: identity.company.clone(),
+            email: identity.email.clone(),
+            phone: identity.phone.clone(),
+            ssn: identity.ssn.clone(),
+            passport_number: identity.passport_number.clone(),
+            license_number: identity.license_number.clone(),
+            address1: identity.address1.clone(),
+            address2: identity.address2.clone(),
+            address3: identity.address3.clone(),
+            city: identity.city.clone(),
+            state: identity.state.clone(),
+            postal_code: identity.postal_code.clone(),
+            country: identity.country.clone(),
+        }
     });
     let ssh = item.ssh.as_ref().map(|ssh| SshKeyView {
         key_type: ssh.key_type.clone(),
@@ -158,7 +178,11 @@ fn mock_item_inspector(item: &MockItem, reveal: &RevealStateInput) -> InspectorV
             }
         })
         .collect();
-    let uris = item.uris.iter().map(|uri| uri_view(uri)).collect();
+    let uris = item
+        .uris
+        .iter()
+        .map(|entry| uri_view(&entry.uri, entry.match_rule))
+        .collect();
     InspectorView {
         id: item.id.clone(),
         title: item.title.clone(),
@@ -183,6 +207,12 @@ fn mock_item_inspector(item: &MockItem, reveal: &RevealStateInput) -> InspectorV
             updated_at: String::new(),
         },
         reprompt: item.reprompt,
+        can_edit: item.can_edit,
+        can_view_password: item.can_view_password,
+        can_delete: item.can_delete,
+        can_restore: item.can_restore,
+        organization_id: item.organization_id.clone(),
+        collection_ids: item.collection_ids.clone(),
         error: None,
     }
 }
@@ -403,8 +433,14 @@ fn vault_item_inspector(
         .map(|array| {
             array
                 .iter()
-                .filter_map(|entry| entry.get("uri").and_then(|value| value.as_str()))
-                .map(uri_view)
+                .filter_map(|entry| {
+                    let uri = entry.get("uri").and_then(|value| value.as_str())?;
+                    let match_rule = entry
+                        .get("match")
+                        .and_then(|value| value.as_u64())
+                        .map(|value| value as u32);
+                    Some(uri_view(uri, match_rule))
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -467,8 +503,26 @@ fn vault_item_inspector(
                 .unwrap_or_default()
                 .to_string()
         };
+        let title = field("title");
+        let first_name = field("firstName");
+        let middle_name = field("middleName");
+        let last_name = field("lastName");
+        let full_name = [
+            title.trim(),
+            first_name.trim(),
+            middle_name.trim(),
+            last_name.trim(),
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
         IdentityView {
-            full_name: field("firstName").trim().to_string() + " " + field("lastName").trim(),
+            title,
+            first_name,
+            middle_name,
+            last_name,
+            full_name,
             username: field("username"),
             company: field("company"),
             email: field("email"),
@@ -589,6 +643,12 @@ fn vault_item_inspector(
             updated_at: item.updated_at.clone().unwrap_or_default(),
         },
         reprompt,
+        can_edit: item.edit,
+        can_view_password: item.view_password,
+        can_delete: item.can_delete,
+        can_restore: item.can_restore,
+        organization_id: item.organization_id.clone(),
+        collection_ids: item.collection_ids.clone().unwrap_or_default(),
         error: None,
     }
 }
@@ -598,7 +658,7 @@ fn vault_item_inspector(
 /// The row shows the URI the way the plugin does, not the bare hostname, so a
 /// website reads `https://github.com` and an app scheme reads `otpauth://totp`.
 /// The raw URI stays on the view for copying and opening.
-fn uri_view(uri: &str) -> UriView {
+fn uri_view(uri: &str, match_rule: Option<u32>) -> UriView {
     UriView {
         uri: uri.to_string(),
         host: url::Url::parse(uri)
@@ -606,6 +666,7 @@ fn uri_view(uri: &str) -> UriView {
             .and_then(|parsed| parsed.host_str().map(str::to_string))
             .unwrap_or_else(|| uri.to_string()),
         display: format_scheme_host(uri),
+        match_rule,
     }
 }
 
@@ -691,6 +752,12 @@ fn empty_inspector(cipher_id: &str, error: String) -> InspectorView {
             updated_at: String::new(),
         },
         reprompt: 0,
+        can_edit: false,
+        can_view_password: false,
+        can_delete: false,
+        can_restore: false,
+        organization_id: None,
+        collection_ids: Vec::new(),
         error: Some(error),
     }
 }

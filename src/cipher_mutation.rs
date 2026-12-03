@@ -95,22 +95,115 @@ impl CipherEngine for Mock {
 /// reject a whitespace-only one. On a create, the type is resolved from
 /// `cipher_type` and the name is required.
 ///
-/// URIs are a list, matching the daemon's `login.uris`. A create sends them as
-/// `login.uris`, so every URL lands. An update can only replace the first URL
-/// (`CipherUpdateDraft` has no `uris`), so the rest are preserved and the UI
-/// labels that row accordingly.
+fn serialize_card_draft(card: &crate::CardMutationInput, is_create: bool) -> Option<Value> {
+    let mut map = serde_json::Map::new();
+    let pairs: [(&str, &Option<String>); 6] = [
+        ("cardholderName", &card.cardholder_name),
+        ("brand", &card.brand),
+        ("number", &card.number),
+        ("expMonth", &card.exp_month),
+        ("expYear", &card.exp_year),
+        ("code", &card.code),
+    ];
+    for (key, value) in pairs {
+        if let Some(v) = value {
+            map.insert(key.to_string(), json!(v));
+        } else if is_create {
+            map.insert(key.to_string(), json!(""));
+        }
+    }
+    if map.is_empty() {
+        None
+    } else {
+        Some(Value::Object(map))
+    }
+}
+
+fn serialize_identity_draft(
+    identity: &crate::IdentityMutationInput,
+    is_create: bool,
+) -> Option<Value> {
+    let mut map = serde_json::Map::new();
+    let pairs: [(&str, &Option<String>); 18] = [
+        ("title", &identity.title),
+        ("firstName", &identity.first_name),
+        ("middleName", &identity.middle_name),
+        ("lastName", &identity.last_name),
+        ("address1", &identity.address1),
+        ("address2", &identity.address2),
+        ("address3", &identity.address3),
+        ("city", &identity.city),
+        ("state", &identity.state),
+        ("postalCode", &identity.postal_code),
+        ("country", &identity.country),
+        ("company", &identity.company),
+        ("email", &identity.email),
+        ("phone", &identity.phone),
+        ("ssn", &identity.ssn),
+        ("username", &identity.username),
+        ("passportNumber", &identity.passport_number),
+        ("licenseNumber", &identity.license_number),
+    ];
+    for (key, value) in pairs {
+        if let Some(v) = value {
+            map.insert(key.to_string(), json!(v));
+        } else if is_create {
+            map.insert(key.to_string(), json!(""));
+        }
+    }
+    if map.is_empty() {
+        None
+    } else {
+        Some(Value::Object(map))
+    }
+}
+
+fn serialize_custom_fields(rows: &[crate::CustomFieldInput]) -> Vec<Value> {
+    rows.iter()
+        .filter_map(|row| {
+            let name = row.name.trim();
+            if name.is_empty() {
+                return None;
+            }
+            let (field_type, value) = match row.kind.trim().to_ascii_lowercase().as_str() {
+                "hidden" => (1u32, row.value.clone()),
+                "boolean" => {
+                    let normalized = if matches!(
+                        row.value.trim().to_ascii_lowercase().as_str(),
+                        "true" | "1" | "yes"
+                    ) {
+                        "true".to_string()
+                    } else {
+                        "false".to_string()
+                    };
+                    (2u32, normalized)
+                }
+                "linked" => (3u32, row.value.clone()),
+                _ => (0u32, row.value.clone()),
+            };
+            Some(json!({
+                "name": name,
+                "value": value,
+                "type": field_type,
+            }))
+        })
+        .collect()
+}
+
+/// URIs are a list of `{uri, match}` objects, matching the daemon's `login.uris`
+/// on create and top-level `uris` on update. Blank rows are dropped. An update
+/// with `Some(rows)` replaces the whole list (`Some(vec![])` clears it); `None`
+/// omits `uris` so stored websites stay untouched.
 fn build_mutation_payload(input: &CipherMutationInput, id: Option<&str>) -> Result<Value, String> {
     let cipher_type = input.cipher_type.trim().to_lowercase();
     let is_login = cipher_type == "login";
     let is_note =
         cipher_type == "note" || cipher_type == "secure_note" || cipher_type == "securenote";
-    // A create must name a type the form can author. An update carries no type
-    // at all: the daemon resolves it from what is already stored, so a
-    // favorite-only or folder-only change is legal for every type. Rejecting
-    // those here is what kept Card, Identity and SSH-key items unfavoritable.
-    if id.is_none() && !is_login && !is_note {
+    let is_card = cipher_type == "card";
+    let is_identity = cipher_type == "identity";
+    if id.is_none() && !is_login && !is_note && !is_card && !is_identity {
         return Err(
-            "Unsupported cipher type. Only login and secure note ciphers are supported."
+            "Unsupported cipher type. Only login, secure note, card, and identity ciphers are supported."
                 .to_string(),
         );
     }
@@ -122,13 +215,24 @@ fn build_mutation_payload(input: &CipherMutationInput, id: Option<&str>) -> Resu
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "Cipher name is required.".to_string())?;
 
-    let first_uri = input
-        .uris
-        .as_deref()
-        .and_then(|uris| uris.first().map(String::as_str));
+    let serialize_uris = |rows: &[crate::LoginUriInput]| -> Vec<Value> {
+        rows.iter()
+            .filter_map(|row| {
+                let uri = row.uri.trim();
+                if uri.is_empty() {
+                    None
+                } else {
+                    Some(json!({
+                        "uri": uri,
+                        "match": row.match_rule,
+                    }))
+                }
+            })
+            .collect()
+    };
 
     let mut payload = if let Some(id) = id {
-        json!({
+        let mut update = json!({
             "action": "cipher_update",
             "id": id,
             "name": name,
@@ -136,14 +240,57 @@ fn build_mutation_payload(input: &CipherMutationInput, id: Option<&str>) -> Resu
             "password": input.password.as_deref(),
             "totp": input.totp.as_deref(),
             "notes": input.notes.as_deref(),
-            "uri": first_uri,
             "folder_id": input.folder_id.as_deref(),
             "favorite": input.favorite,
-        })
+        });
+        if let Some(uris) = input.uris.as_deref() {
+            update["uris"] = Value::Array(serialize_uris(uris));
+        }
+        if let Some(card) = input
+            .card
+            .as_ref()
+            .and_then(|draft| serialize_card_draft(draft, false))
+        {
+            update["card"] = card;
+        }
+        if let Some(identity) = input
+            .identity
+            .as_ref()
+            .and_then(|draft| serialize_identity_draft(draft, false))
+        {
+            update["identity"] = identity;
+        }
+        if let Some(fields) = input.fields.as_deref() {
+            let list = serialize_custom_fields(fields);
+            if !list.is_empty() {
+                update["fields"] = Value::Array(list);
+            }
+        }
+        if let Some(remove_fields) = input.remove_fields.as_deref() {
+            let names: Vec<Value> = remove_fields
+                .iter()
+                .map(|n| n.trim())
+                .filter(|n| !n.is_empty())
+                .map(|n| json!(n))
+                .collect();
+            if !names.is_empty() {
+                update["remove_fields"] = Value::Array(names);
+            }
+        }
+        update
     } else {
+        let canonical_type = if is_login {
+            "login"
+        } else if is_note {
+            "note"
+        } else if is_card {
+            "card"
+        } else {
+            "identity"
+        };
         let mut create = json!({
             "action": "cipher_create",
-            "cipher_type": if is_login { "login" } else { "note" },
+            "cipher_type": canonical_type,
             "name": name,
             "username": input.username.as_deref(),
             "password": input.password.as_deref(),
@@ -156,25 +303,33 @@ fn build_mutation_payload(input: &CipherMutationInput, id: Option<&str>) -> Resu
                 create["totp"] = json!(totp);
             }
             if let Some(uris) = input.uris.as_deref() {
-                // The form always keeps one row, so a blank row means "no URL"
-                // rather than an empty URI entry.
-                let list: Vec<Value> = uris
-                    .iter()
-                    .map(|uri| uri.trim())
-                    .filter(|uri| !uri.is_empty())
-                    .map(|uri| json!({"uri": uri, "match": Value::Null}))
-                    .collect();
+                let list = serialize_uris(uris);
                 if !list.is_empty() {
                     create["login"] = json!({"uris": list});
                 }
+            }
+        } else if is_card {
+            let empty_card = crate::CardMutationInput::default();
+            let card_draft = input.card.as_ref().unwrap_or(&empty_card);
+            if let Some(card_obj) = serialize_card_draft(card_draft, true) {
+                create["card"] = card_obj;
+            }
+        } else if is_identity {
+            let empty_identity = crate::IdentityMutationInput::default();
+            let id_draft = input.identity.as_ref().unwrap_or(&empty_identity);
+            if let Some(id_obj) = serialize_identity_draft(id_draft, true) {
+                create["identity"] = id_obj;
+            }
+        }
+        if let Some(fields) = input.fields.as_deref() {
+            let list = serialize_custom_fields(fields);
+            if !list.is_empty() {
+                create["fields"] = Value::Array(list);
             }
         }
         create
     };
 
-    // The daemon's `CipherUpdateDraft` treats a JSON `null` as "leave
-    // untouched"; an absent key deserialises to `None` either way, so drop
-    // fields the form did not set instead of writing them as null.
     if id.is_some() {
         if input.username.is_none() {
             payload.as_object_mut().unwrap().remove("username");
@@ -187,9 +342,6 @@ fn build_mutation_payload(input: &CipherMutationInput, id: Option<&str>) -> Resu
         }
         if input.notes.is_none() {
             payload.as_object_mut().unwrap().remove("notes");
-        }
-        if input.uris.is_none() {
-            payload.as_object_mut().unwrap().remove("uri");
         }
         if input.folder_id.is_none() {
             payload.as_object_mut().unwrap().remove("folder_id");
@@ -212,8 +364,15 @@ fn build_mutation_payload(input: &CipherMutationInput, id: Option<&str>) -> Resu
         payload.as_object_mut().unwrap().remove("username");
         payload.as_object_mut().unwrap().remove("password");
         payload.as_object_mut().unwrap().remove("totp");
-        payload.as_object_mut().unwrap().remove("uri");
+        payload.as_object_mut().unwrap().remove("uris");
         payload.as_object_mut().unwrap().remove("login");
+    }
+
+    if !is_card && input.card.is_some() {
+        return Err("Card fields can only be set on card ciphers.".to_string());
+    }
+    if !is_identity && input.identity.is_some() {
+        return Err("Identity fields can only be set on identity ciphers.".to_string());
     }
 
     Ok(payload)
@@ -497,7 +656,22 @@ fn mock_mutate(input: CipherMutationInput, id: Option<String>) -> CipherMutation
         .get("action")
         .and_then(|value| value.as_str())
         .unwrap_or("cipher_create");
-    let item_id = id.clone().unwrap_or_else(|| "mock-cipher".to_string());
+    let item_id = id.clone().unwrap_or_else(|| {
+        crate::with_mock(|state| {
+            if !state.items.iter().any(|item| item.id == "mock-cipher") {
+                "mock-cipher".to_string()
+            } else {
+                let mut n = 2usize;
+                loop {
+                    let candidate = format!("mock-cipher-{n}");
+                    if !state.items.iter().any(|item| item.id == candidate) {
+                        break candidate;
+                    }
+                    n += 1;
+                }
+            }
+        })
+    });
     let name = payload
         .get("name")
         .and_then(|value| value.as_str())
@@ -519,33 +693,77 @@ fn mock_mutate(input: CipherMutationInput, id: Option<String>) -> CipherMutation
         .get("notes")
         .and_then(|value| value.as_str())
         .map(str::to_string);
-    let uri = payload
-        .get("uri")
-        .and_then(|value| value.as_str())
-        .map(str::to_string);
-    // A create sends `login.uris` (the full list); an update only carries the
-    // first URL in `uri`. Read both shapes so the mock reflects what the daemon
-    // would store.
-    let uris: Vec<String> = payload
-        .get("login")
-        .and_then(|login| login.get("uris"))
+    let parse_uri_entries = |array: &[Value]| -> Vec<crate::MockUri> {
+        array
+            .iter()
+            .filter_map(|entry| {
+                let uri = entry.get("uri").and_then(Value::as_str)?.to_string();
+                let match_rule = entry
+                    .get("match")
+                    .and_then(Value::as_u64)
+                    .map(|value| value as u32);
+                Some(crate::MockUri { uri, match_rule })
+            })
+            .collect()
+    };
+    // A create sends `login.uris`; an update sends top-level `uris` (full replacement).
+    let uris_replacement: Option<Vec<crate::MockUri>> = payload
+        .get("uris")
         .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .filter_map(|entry| entry.get("uri").and_then(Value::as_str).map(String::from))
-                .collect()
-        })
-        .unwrap_or_else(|| uri.clone().into_iter().collect());
+        .map(|list| parse_uri_entries(list))
+        .or_else(|| {
+            payload
+                .get("login")
+                .and_then(|login| login.get("uris"))
+                .and_then(Value::as_array)
+                .map(|list| parse_uri_entries(list))
+        });
     let folder = payload
         .get("folder_id")
         .and_then(|value| value.as_str())
         .map(str::to_string);
     let favorite = payload.get("favorite").and_then(|value| value.as_bool());
-    let is_login = payload
+    let cipher_type_str = payload
         .get("cipher_type")
         .and_then(|value| value.as_str())
-        .map(|value| value.eq_ignore_ascii_case("login"))
-        .unwrap_or(true);
+        .unwrap_or("login")
+        .to_ascii_lowercase();
+    let card_patch = payload.get("card").cloned();
+    let identity_patch = payload.get("identity").cloned();
+    let remove_fields: Vec<String> = payload
+        .get("remove_fields")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let upsert_fields: Vec<crate::MockField> = payload
+        .get("fields")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|entry| {
+                    let name = entry.get("name").and_then(Value::as_str)?.to_string();
+                    let value = entry
+                        .get("value")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let kind = match entry.get("type").and_then(Value::as_u64).unwrap_or(0) {
+                        1 => "hidden",
+                        2 => "boolean",
+                        3 => "linked",
+                        _ => "text",
+                    }
+                    .to_string();
+                    Some(crate::MockField { name, value, kind })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
 
     let revision = "2026-11-10T00:00:00Z".to_string();
     let outcome = match action {
@@ -613,39 +831,216 @@ fn mock_mutate(input: CipherMutationInput, id: Option<String>) -> CipherMutation
                 if let Some(value) = notes {
                     item.notes = Some(value);
                 }
-                // An update can only replace the first URL, so keep the rest.
-                if !uris.is_empty() {
-                    let mut merged = item.uris.clone();
-                    if merged.is_empty() {
-                        merged = uris.clone();
-                    } else {
-                        merged[0] = uris[0].clone();
-                    }
-                    item.uris = merged;
+                if let Some(next_uris) = uris_replacement {
+                    item.uris = next_uris;
                 }
                 if let Some(value) = folder {
-                    item.folder = Some(value);
+                    if value.is_empty() {
+                        item.folder_id = None;
+                        item.folder = None;
+                    } else {
+                        let resolved_name = state
+                            .folders
+                            .iter()
+                            .find(|f| f.id == value)
+                            .map(|f| f.name.clone())
+                            .unwrap_or_else(|| value.clone());
+                        item.folder_id = Some(value);
+                        item.folder = Some(resolved_name);
+                    }
                 }
                 if let Some(value) = favorite {
                     item.favorite = value;
                 }
+                if let Some(card_obj) = card_patch.as_ref().and_then(Value::as_object) {
+                    let card = item.card.get_or_insert_with(crate::MockCard::default);
+                    if let Some(v) = card_obj.get("cardholderName").and_then(Value::as_str) {
+                        card.cardholder_name = v.to_string();
+                    }
+                    if let Some(v) = card_obj.get("brand").and_then(Value::as_str) {
+                        card.brand = v.to_string();
+                    }
+                    if let Some(v) = card_obj.get("number").and_then(Value::as_str) {
+                        card.number = v.to_string();
+                    }
+                    if let Some(v) = card_obj.get("expMonth").and_then(Value::as_str) {
+                        card.exp_month = v.to_string();
+                    }
+                    if let Some(v) = card_obj.get("expYear").and_then(Value::as_str) {
+                        card.exp_year = v.to_string();
+                    }
+                    if let Some(v) = card_obj.get("code").and_then(Value::as_str) {
+                        card.code = v.to_string();
+                    }
+                }
+                if let Some(id_obj) = identity_patch.as_ref().and_then(Value::as_object) {
+                    let identity = item
+                        .identity
+                        .get_or_insert_with(crate::MockIdentity::default);
+                    let set_str = |key: &str, slot: &mut String| {
+                        if let Some(v) = id_obj.get(key).and_then(Value::as_str) {
+                            *slot = v.to_string();
+                        }
+                    };
+                    set_str("title", &mut identity.title);
+                    set_str("firstName", &mut identity.first_name);
+                    set_str("middleName", &mut identity.middle_name);
+                    set_str("lastName", &mut identity.last_name);
+                    set_str("address1", &mut identity.address1);
+                    set_str("address2", &mut identity.address2);
+                    set_str("address3", &mut identity.address3);
+                    set_str("city", &mut identity.city);
+                    set_str("state", &mut identity.state);
+                    set_str("postalCode", &mut identity.postal_code);
+                    set_str("country", &mut identity.country);
+                    set_str("company", &mut identity.company);
+                    set_str("email", &mut identity.email);
+                    set_str("phone", &mut identity.phone);
+                    set_str("ssn", &mut identity.ssn);
+                    set_str("username", &mut identity.username);
+                    set_str("passportNumber", &mut identity.passport_number);
+                    set_str("licenseNumber", &mut identity.license_number);
+                    identity.full_name = [
+                        identity.title.trim(),
+                        identity.first_name.trim(),
+                        identity.middle_name.trim(),
+                        identity.last_name.trim(),
+                    ]
+                    .into_iter()
+                    .filter(|p| !p.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                }
+                if !remove_fields.is_empty() {
+                    item.fields.retain(|existing| {
+                        !remove_fields
+                            .iter()
+                            .any(|rm| existing.name.eq_ignore_ascii_case(rm))
+                    });
+                }
+                for field in upsert_fields {
+                    if let Some(existing) = item
+                        .fields
+                        .iter_mut()
+                        .find(|f| f.name.eq_ignore_ascii_case(&field.name))
+                    {
+                        existing.name = field.name;
+                        existing.value = field.value;
+                        existing.kind = field.kind;
+                    } else {
+                        item.fields.push(field);
+                    }
+                }
             }
         } else {
             let mut item = crate::MockItem::default();
+            item.can_edit = true;
+            item.can_view_password = true;
+            item.can_delete = true;
+            item.can_restore = true;
             item.id = item_id_for_state;
             item.title = name_for_state;
-            item.category = if is_login {
-                crate::ItemCategory::Login
-            } else {
-                crate::ItemCategory::SecureNote
+            item.category = match cipher_type_str.as_str() {
+                "note" | "secure_note" | "securenote" => crate::ItemCategory::SecureNote,
+                "card" => crate::ItemCategory::Card,
+                "identity" => crate::ItemCategory::Identity,
+                _ => crate::ItemCategory::Login,
             };
             item.username = username;
             item.password = password;
             item.totp = totp.filter(|value| !value.is_empty());
             item.notes = notes;
-            item.uris = uris;
-            item.folder = folder;
+            item.uris = uris_replacement.unwrap_or_default();
+            if let Some(value) = folder.filter(|v| !v.is_empty()) {
+                let resolved_name = state
+                    .folders
+                    .iter()
+                    .find(|f| f.id == value)
+                    .map(|f| f.name.clone())
+                    .unwrap_or_else(|| value.clone());
+                item.folder_id = Some(value);
+                item.folder = Some(resolved_name);
+            }
             item.favorite = favorite.unwrap_or(false);
+            item.fields = upsert_fields;
+            if let Some(card_obj) = card_patch.as_ref().and_then(Value::as_object) {
+                item.card = Some(crate::MockCard {
+                    cardholder_name: card_obj
+                        .get("cardholderName")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    brand: card_obj
+                        .get("brand")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    number: card_obj
+                        .get("number")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    exp_month: card_obj
+                        .get("expMonth")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    exp_year: card_obj
+                        .get("expYear")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    code: card_obj
+                        .get("code")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                });
+            }
+            if let Some(id_obj) = identity_patch.as_ref().and_then(Value::as_object) {
+                let s = |k: &str| {
+                    id_obj
+                        .get(k)
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string()
+                };
+                let title = s("title");
+                let first_name = s("firstName");
+                let middle_name = s("middleName");
+                let last_name = s("lastName");
+                let full_name = [
+                    title.trim(),
+                    first_name.trim(),
+                    middle_name.trim(),
+                    last_name.trim(),
+                ]
+                .into_iter()
+                .filter(|p| !p.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+                item.identity = Some(crate::MockIdentity {
+                    title,
+                    first_name,
+                    middle_name,
+                    last_name,
+                    full_name,
+                    address1: s("address1"),
+                    address2: s("address2"),
+                    address3: s("address3"),
+                    city: s("city"),
+                    state: s("state"),
+                    postal_code: s("postalCode"),
+                    country: s("country"),
+                    company: s("company"),
+                    email: s("email"),
+                    phone: s("phone"),
+                    ssn: s("ssn"),
+                    username: s("username"),
+                    passport_number: s("passportNumber"),
+                    license_number: s("licenseNumber"),
+                });
+            }
             state.items.push(item);
         }
     });
@@ -862,6 +1257,13 @@ fn mock_resolve_target(target: String) -> CipherTargetResolvedView {
 mod tests {
     use super::*;
 
+    fn uri_row(uri: &str, match_rule: Option<u32>) -> crate::LoginUriInput {
+        crate::LoginUriInput {
+            uri: uri.to_string(),
+            match_rule,
+        }
+    }
+
     fn login_input() -> CipherMutationInput {
         CipherMutationInput {
             cipher_type: "login".to_string(),
@@ -870,9 +1272,13 @@ mod tests {
             password: Some("s3cret".to_string()),
             totp: None,
             notes: Some("work account".to_string()),
-            uris: Some(vec!["https://github.com".to_string()]),
+            uris: Some(vec![uri_row("https://github.com", None)]),
             folder_id: Some("folder-1".to_string()),
             favorite: Some(true),
+            card: None,
+            identity: None,
+            fields: None,
+            remove_fields: None,
         }
     }
 
@@ -890,17 +1296,20 @@ mod tests {
     }
 
     #[test]
-    fn create_payload_sends_every_uri() {
+    fn create_payload_sends_every_uri_with_explicit_match_rule() {
         let mut input = login_input();
         input.uris = Some(vec![
-            "https://github.com".to_string(),
-            "https://github.com/notifications".to_string(),
+            uri_row("https://github.com", None),
+            uri_row("https://github.com/notifications", Some(3)),
+            uri_row("   ", Some(1)),
         ]);
         let payload = build_mutation_payload(&input, None).expect("valid");
         let uris = payload["login"]["uris"].as_array().expect("uris array");
         assert_eq!(uris.len(), 2);
         assert_eq!(uris[0]["uri"], "https://github.com");
+        assert!(uris[0]["match"].is_null());
         assert_eq!(uris[1]["uri"], "https://github.com/notifications");
+        assert_eq!(uris[1]["match"], 3);
     }
 
     #[test]
@@ -915,6 +1324,10 @@ mod tests {
             uris: None,
             folder_id: None,
             favorite: None,
+            card: None,
+            identity: None,
+            fields: None,
+            remove_fields: None,
         };
         let payload = build_mutation_payload(&input, None).expect("valid");
         assert_eq!(payload["cipher_type"], "note");
@@ -945,8 +1358,66 @@ mod tests {
     #[test]
     fn unsupported_type_is_rejected() {
         let mut input = login_input();
-        input.cipher_type = "card".to_string();
+        input.cipher_type = "ssh".to_string();
         assert!(build_mutation_payload(&input, None).is_err());
+    }
+
+    #[test]
+    fn card_and_identity_creates_send_full_nested_objects() {
+        let card_input = CipherMutationInput {
+            cipher_type: "card".to_string(),
+            name: Some("Corp Visa".to_string()),
+            username: None,
+            password: None,
+            totp: None,
+            uris: None,
+            notes: None,
+            folder_id: None,
+            favorite: None,
+            card: Some(crate::CardMutationInput {
+                cardholder_name: Some("Alex Rivera".to_string()),
+                brand: Some("Visa".to_string()),
+                number: Some("4111111111111111".to_string()),
+                exp_month: Some("12".to_string()),
+                exp_year: Some("2030".to_string()),
+                code: Some("123".to_string()),
+            }),
+            identity: None,
+            fields: None,
+            remove_fields: None,
+        };
+        let card_payload = build_mutation_payload(&card_input, None).expect("card valid");
+        assert_eq!(card_payload["cipher_type"], "card");
+        assert_eq!(card_payload["card"]["cardholderName"], "Alex Rivera");
+        assert_eq!(card_payload["card"]["code"], "123");
+        assert!(card_payload.get("identity").is_none());
+
+        let id_input = CipherMutationInput {
+            cipher_type: "identity".to_string(),
+            name: Some("Work Profile".to_string()),
+            username: None,
+            password: None,
+            totp: None,
+            uris: None,
+            notes: None,
+            folder_id: None,
+            favorite: None,
+            card: None,
+            identity: Some(crate::IdentityMutationInput {
+                title: Some("Dr".to_string()),
+                first_name: Some("Alex".to_string()),
+                address3: Some("Suite 400".to_string()),
+                ..Default::default()
+            }),
+            fields: None,
+            remove_fields: None,
+        };
+        let id_payload = build_mutation_payload(&id_input, None).expect("identity valid");
+        assert_eq!(id_payload["cipher_type"], "identity");
+        assert_eq!(id_payload["identity"]["title"], "Dr");
+        assert_eq!(id_payload["identity"]["address3"], "Suite 400");
+        assert_eq!(id_payload["identity"].as_object().unwrap().len(), 18);
+        assert!(id_payload.get("card").is_none());
     }
 
     /// A favorite-only update must reach the daemon for every type.
@@ -968,6 +1439,10 @@ mod tests {
                 uris: None,
                 folder_id: None,
                 favorite: Some(true),
+                card: None,
+                identity: None,
+                fields: None,
+                remove_fields: None,
             };
             let payload = build_mutation_payload(&input, Some("id-1"))
                 .unwrap_or_else(|error| panic!("{cipher_type} must accept a favorite: {error}"));
@@ -992,6 +1467,10 @@ mod tests {
             uris: None,
             folder_id: None,
             favorite: None,
+            card: None,
+            identity: None,
+            fields: None,
+            remove_fields: None,
         };
         let payload = build_mutation_payload(&input, Some("id-1")).expect("valid");
         assert_eq!(payload["action"], "cipher_update");
@@ -1012,15 +1491,29 @@ mod tests {
     }
 
     #[test]
-    fn update_replaces_only_the_first_uri() {
+    fn update_replaces_whole_uri_list_with_explicit_match_rules() {
         let mut input = login_input();
         input.uris = Some(vec![
-            "https://github.com".to_string(),
-            "https://github.com/notifications".to_string(),
+            uri_row("https://github.com", None),
+            uri_row("https://github.com/notifications", Some(1)),
         ]);
         let payload = build_mutation_payload(&input, Some("id-1")).expect("valid");
-        assert_eq!(payload["uri"], "https://github.com");
+        assert!(payload.get("uri").is_none());
         assert!(payload.get("login").is_none());
+        let uris = payload["uris"].as_array().expect("uris array");
+        assert_eq!(uris.len(), 2);
+        assert_eq!(uris[0]["uri"], "https://github.com");
+        assert!(uris[0]["match"].is_null());
+        assert_eq!(uris[1]["uri"], "https://github.com/notifications");
+        assert_eq!(uris[1]["match"], 1);
+    }
+
+    #[test]
+    fn update_with_empty_uri_list_sends_empty_array_to_clear_websites() {
+        let mut input = login_input();
+        input.uris = Some(vec![]);
+        let payload = build_mutation_payload(&input, Some("id-1")).expect("valid");
+        assert_eq!(payload["uris"], json!([]));
     }
 
     #[test]
@@ -1113,6 +1606,10 @@ mod tests {
             uris: None,
             folder_id: None,
             favorite: Some(true),
+            card: None,
+            identity: None,
+            fields: None,
+            remove_fields: None,
         };
         let payload = build_mutation_payload(&input, Some("id-1")).expect("valid");
         assert_eq!(payload["action"], "cipher_update");
@@ -1200,6 +1697,10 @@ mod tests {
             uris: None,
             folder_id: None,
             favorite: None,
+            card: None,
+            identity: None,
+            fields: None,
+            remove_fields: None,
         };
         let error = build_mutation_payload(&input, None).expect_err("rejected");
         assert!(error.contains("login"));
@@ -1265,6 +1766,74 @@ mod tests {
         crate::with_mock(|state| {
             let item = state.items.iter().find(|i| i.id == id).expect("stored");
             assert!(item.totp.is_none());
+        });
+    }
+
+    #[test]
+    fn custom_fields_create_rename_and_remove_round_trip() {
+        let _guard = crate::test_state::lock();
+        crate::with_mock(|state| {
+            state.items.clear();
+        });
+
+        let mut create_input = login_input();
+        create_input.fields = Some(vec![
+            crate::CustomFieldInput {
+                name: "Region".to_string(),
+                value: "us-east-1".to_string(),
+                kind: "text".to_string(),
+            },
+            crate::CustomFieldInput {
+                name: "API Key".to_string(),
+                value: "secret-123".to_string(),
+                kind: "hidden".to_string(),
+            },
+            crate::CustomFieldInput {
+                name: "MFA Enabled".to_string(),
+                value: "true".to_string(),
+                kind: "boolean".to_string(),
+            },
+        ]);
+        let payload = build_mutation_payload(&create_input, None).expect("create payload");
+        assert_eq!(payload["fields"].as_array().unwrap().len(), 3);
+        assert_eq!(payload["fields"][0]["type"], 0);
+        assert_eq!(payload["fields"][1]["type"], 1);
+        assert_eq!(payload["fields"][2]["type"], 2);
+
+        let created = mock_mutate(create_input, None);
+        assert!(created.ok);
+        let id = created.id.expect("id");
+
+        // Seed a linked field on the stored item to confirm untouched linked fields stay intact.
+        crate::with_mock(|state| {
+            let item = state.items.iter_mut().find(|i| i.id == id).unwrap();
+            item.fields.push(crate::MockField {
+                name: "Linked User".to_string(),
+                value: "100".to_string(),
+                kind: "linked".to_string(),
+            });
+        });
+
+        // Rename "Region" -> "AWS Region" and delete "API Key".
+        let mut update_input = login_input();
+        update_input.remove_fields = Some(vec!["Region".to_string(), "API Key".to_string()]);
+        update_input.fields = Some(vec![crate::CustomFieldInput {
+            name: "AWS Region".to_string(),
+            value: "ap-northeast-1".to_string(),
+            kind: "text".to_string(),
+        }]);
+        let update_payload =
+            build_mutation_payload(&update_input, Some(&id)).expect("update payload");
+        assert_eq!(update_payload["remove_fields"].as_array().unwrap().len(), 2);
+        assert_eq!(update_payload["fields"].as_array().unwrap().len(), 1);
+
+        let updated = mock_mutate(update_input, Some(id.clone()));
+        assert!(updated.ok);
+        crate::with_mock(|state| {
+            let item = state.items.iter().find(|i| i.id == id).unwrap();
+            let names: Vec<&str> = item.fields.iter().map(|f| f.name.as_str()).collect();
+            assert_eq!(names, vec!["MFA Enabled", "Linked User", "AWS Region"]);
+            assert_eq!(item.fields[2].value, "ap-northeast-1");
         });
     }
 }
