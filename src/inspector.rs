@@ -109,22 +109,42 @@ fn mock_item_inspector(item: &MockItem, reveal: &RevealStateInput) -> InspectorV
         },
         cvv_masked: mask_secret(&card.code),
     });
-    let identity = item.identity.as_ref().map(|identity| IdentityView {
-        full_name: identity.full_name.clone(),
-        username: identity.username.clone(),
-        company: identity.company.clone(),
-        email: identity.email.clone(),
-        phone: identity.phone.clone(),
-        ssn: identity.ssn.clone(),
-        passport_number: identity.passport_number.clone(),
-        license_number: identity.license_number.clone(),
-        address1: identity.address1.clone(),
-        address2: identity.address2.clone(),
-        address3: identity.address3.clone(),
-        city: identity.city.clone(),
-        state: identity.state.clone(),
-        postal_code: identity.postal_code.clone(),
-        country: identity.country.clone(),
+    let identity = item.identity.as_ref().map(|identity| {
+        let computed_full = [
+            identity.title.trim(),
+            identity.first_name.trim(),
+            identity.middle_name.trim(),
+            identity.last_name.trim(),
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+        IdentityView {
+            title: identity.title.clone(),
+            first_name: identity.first_name.clone(),
+            middle_name: identity.middle_name.clone(),
+            last_name: identity.last_name.clone(),
+            full_name: if identity.full_name.trim().is_empty() {
+                computed_full
+            } else {
+                identity.full_name.clone()
+            },
+            username: identity.username.clone(),
+            company: identity.company.clone(),
+            email: identity.email.clone(),
+            phone: identity.phone.clone(),
+            ssn: identity.ssn.clone(),
+            passport_number: identity.passport_number.clone(),
+            license_number: identity.license_number.clone(),
+            address1: identity.address1.clone(),
+            address2: identity.address2.clone(),
+            address3: identity.address3.clone(),
+            city: identity.city.clone(),
+            state: identity.state.clone(),
+            postal_code: identity.postal_code.clone(),
+            country: identity.country.clone(),
+        }
     });
     let ssh = item.ssh.as_ref().map(|ssh| SshKeyView {
         key_type: ssh.key_type.clone(),
@@ -477,8 +497,26 @@ fn vault_item_inspector(
                 .unwrap_or_default()
                 .to_string()
         };
+        let title = field("title");
+        let first_name = field("firstName");
+        let middle_name = field("middleName");
+        let last_name = field("lastName");
+        let full_name = [
+            title.trim(),
+            first_name.trim(),
+            middle_name.trim(),
+            last_name.trim(),
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
         IdentityView {
-            full_name: field("firstName").trim().to_string() + " " + field("lastName").trim(),
+            title,
+            first_name,
+            middle_name,
+            last_name,
+            full_name,
             username: field("username"),
             company: field("company"),
             email: field("email"),

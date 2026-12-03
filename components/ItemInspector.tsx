@@ -362,8 +362,7 @@ function InspectorHeader(props: { item: () => InspectorView; readOnly?: boolean 
       </View>
       <If
         when={
-          !props.readOnly &&
-          (props.item().category === "login" || props.item().category === "secureNote")
+          !props.readOnly && store.canAuthorCategory(props.item().category)
         }
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>

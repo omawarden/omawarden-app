@@ -376,6 +376,14 @@ pub struct CardView {
 /// An identity's fields.
 #[derive(Clone, Debug, JsObject)]
 pub struct IdentityView {
+    /// The title (Mr, Ms, Dr, ...).
+    pub title: String,
+    /// The first name.
+    pub first_name: String,
+    /// The middle name.
+    pub middle_name: String,
+    /// The last name.
+    pub last_name: String,
     /// The full name.
     pub full_name: String,
     /// The username.
@@ -588,6 +596,40 @@ pub struct CipherMutationOutcomeView {
     pub error: Option<String>,
 }
 
+/// Card fields submitted by the Inspector Form.
+#[derive(Clone, Debug, Default, PartialEq, Eq, JsObject)]
+pub struct CardMutationInput {
+    pub cardholder_name: Option<String>,
+    pub brand: Option<String>,
+    pub number: Option<String>,
+    pub exp_month: Option<String>,
+    pub exp_year: Option<String>,
+    pub code: Option<String>,
+}
+
+/// Identity fields submitted by the Inspector Form (all 18 Bitwarden fields).
+#[derive(Clone, Debug, Default, PartialEq, Eq, JsObject)]
+pub struct IdentityMutationInput {
+    pub title: Option<String>,
+    pub first_name: Option<String>,
+    pub middle_name: Option<String>,
+    pub last_name: Option<String>,
+    pub address1: Option<String>,
+    pub address2: Option<String>,
+    pub address3: Option<String>,
+    pub city: Option<String>,
+    pub state: Option<String>,
+    pub postal_code: Option<String>,
+    pub country: Option<String>,
+    pub company: Option<String>,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub ssn: Option<String>,
+    pub username: Option<String>,
+    pub passport_number: Option<String>,
+    pub license_number: Option<String>,
+}
+
 /// The fields a create or edit form submits.
 ///
 /// Every field is optional so the same payload serves both `create` (where the
@@ -596,7 +638,7 @@ pub struct CipherMutationOutcomeView {
 /// leaves it untouched.
 #[derive(Clone, Debug, JsObject)]
 pub struct CipherMutationInput {
-    /// The cipher type: `login` or `note`.
+    /// The cipher type: `login`, `note`, `card`, or `identity`.
     pub cipher_type: String,
     /// The item name.
     pub name: Option<String>,
@@ -617,6 +659,10 @@ pub struct CipherMutationInput {
     pub folder_id: Option<String>,
     /// The favorite flag.
     pub favorite: Option<bool>,
+    /// Nested Card draft, when authoring or updating a Card.
+    pub card: Option<CardMutationInput>,
+    /// Nested Identity draft, when authoring or updating an Identity.
+    pub identity: Option<IdentityMutationInput>,
 }
 
 /// A candidate cipher returned when a name target matches more than one item.

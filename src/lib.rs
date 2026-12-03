@@ -143,33 +143,37 @@ pub(crate) use format::{
 
 /// A card as seeded by a test.
 #[derive(Clone, Debug, Default)]
-struct MockCard {
-    cardholder_name: String,
-    brand: String,
-    number: String,
-    exp_month: String,
-    exp_year: String,
-    code: String,
+pub(crate) struct MockCard {
+    pub(crate) cardholder_name: String,
+    pub(crate) brand: String,
+    pub(crate) number: String,
+    pub(crate) exp_month: String,
+    pub(crate) exp_year: String,
+    pub(crate) code: String,
 }
 
 /// An identity as seeded by a test.
 #[derive(Clone, Debug, Default)]
-struct MockIdentity {
-    full_name: String,
-    username: String,
-    company: String,
-    email: String,
-    phone: String,
-    ssn: String,
-    passport_number: String,
-    license_number: String,
-    address1: String,
-    address2: String,
-    address3: String,
-    city: String,
-    state: String,
-    postal_code: String,
-    country: String,
+pub(crate) struct MockIdentity {
+    pub(crate) title: String,
+    pub(crate) first_name: String,
+    pub(crate) middle_name: String,
+    pub(crate) last_name: String,
+    pub(crate) full_name: String,
+    pub(crate) username: String,
+    pub(crate) company: String,
+    pub(crate) email: String,
+    pub(crate) phone: String,
+    pub(crate) ssn: String,
+    pub(crate) passport_number: String,
+    pub(crate) license_number: String,
+    pub(crate) address1: String,
+    pub(crate) address2: String,
+    pub(crate) address3: String,
+    pub(crate) city: String,
+    pub(crate) state: String,
+    pub(crate) postal_code: String,
+    pub(crate) country: String,
 }
 
 /// An SSH key as seeded by a test.
@@ -214,8 +218,8 @@ pub(crate) struct MockItem {
     pub(crate) organization: Option<String>,
     /// When the cipher was moved to the Trash; `None` while it is active.
     pub(crate) deleted_at: Option<String>,
-    card: Option<MockCard>,
-    identity: Option<MockIdentity>,
+    pub(crate) card: Option<MockCard>,
+    pub(crate) identity: Option<MockIdentity>,
     ssh: Option<MockSsh>,
     fields: Vec<MockField>,
     attachments: Vec<AttachmentView>,
@@ -539,6 +543,10 @@ impl MockItem {
         }
         if let Some(identity) = value.get("identity") {
             item.identity = Some(MockIdentity {
+                title: json_string(identity, "title").unwrap_or_default(),
+                first_name: json_string(identity, "firstName").unwrap_or_default(),
+                middle_name: json_string(identity, "middleName").unwrap_or_default(),
+                last_name: json_string(identity, "lastName").unwrap_or_default(),
                 full_name: json_string(identity, "fullName").unwrap_or_default(),
                 username: json_string(identity, "username").unwrap_or_default(),
                 company: json_string(identity, "company").unwrap_or_default(),
@@ -2106,6 +2114,8 @@ mod tests {
                 }]),
                 folder_id: None,
                 favorite: Some(false),
+                card: None,
+                identity: None,
             },
             None,
         );
@@ -2127,6 +2137,8 @@ mod tests {
                 uris: None,
                 folder_id: None,
                 favorite: Some(true),
+                card: None,
+                identity: None,
             },
             Some(id.clone()),
         );
@@ -2403,6 +2415,8 @@ mod tests {
                 uris: None,
                 folder_id: None,
                 favorite: None,
+                card: None,
+                identity: None,
             },
             Some("1".to_string()),
         );
@@ -2441,6 +2455,8 @@ mod tests {
                 uris: None,
                 folder_id: None,
                 favorite: None,
+                card: None,
+                identity: None,
             },
             None,
         );
@@ -2461,6 +2477,8 @@ mod tests {
                 uris: None,
                 folder_id: None,
                 favorite: Some(false),
+                card: None,
+                identity: None,
             },
             Some("1".to_string()),
         );
@@ -2501,6 +2519,8 @@ mod tests {
                 uris: None,
                 folder_id: None,
                 favorite: None,
+                card: None,
+                identity: None,
             },
             None,
         );

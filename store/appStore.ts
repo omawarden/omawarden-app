@@ -237,6 +237,7 @@ export const cipherFormHasStoredTotp = signal(false);
 export const cipherFormTotpRemoved = signal(false);
 /** Form-local reveal toggle for the TOTP seed input; never consults re-prompt. */
 export const cipherFormTotpRevealed = signal(false);
+export const cipherFormClearedSecrets = signal<string[]>([]);
 /**
  * The form's buttons in the order they read, as the form declares them.
  *
@@ -2340,24 +2341,42 @@ function folderNameFor(folderId: string | null | undefined): string | null {
 
 /** Builds the list row a freshly created cipher shows, from the form input. */
 function rowFromForm(id: string, input: CipherMutationInput): CipherRowView {
-  const isNote = input.cipherType === "note" || input.cipherType === "secureNote";
+  const ct = (input.cipherType ?? "login").toLowerCase();
+  const category: ItemCategory =
+    ct === "note" || ct === "securenote"
+      ? "secureNote"
+      : ct === "card"
+        ? "card"
+        : ct === "identity"
+          ? "identity"
+          : "login";
   const uris = (input.uris ?? [])
     .map((entry) => entry.uri.trim())
     .filter((uri) => uri.length > 0);
+  const subtitle =
+    category === "secureNote"
+      ? "Secure Note"
+      : category === "card"
+        ? input.card?.cardholderName ?? input.card?.brand ?? ""
+        : category === "identity"
+          ? [input.identity?.firstName, input.identity?.lastName]
+              .filter((p) => typeof p === "string" && p.trim().length > 0)
+              .join(" ") || input.identity?.email || ""
+          : input.username ?? "";
   return {
     id,
     title: (input.name ?? "").trim() || "Untitled",
-    subtitle: isNote ? "Secure Note" : input.username ?? "",
-    category: isNote ? "secureNote" : "login",
+    subtitle,
+    category,
     favorite: input.favorite ?? false,
     attachmentCount: 0,
     organization: null,
     folder: folderNameFor(input.folderId),
-    hasTotp: !isNote && typeof input.totp === "string" && input.totp.length > 0,
+    hasTotp: category === "login" && typeof input.totp === "string" && input.totp.length > 0,
     hasPasswordHistory: false,
     uris,
     reprompt: 0,
-    cardBrand: null,
+    cardBrand: category === "card" ? (input.card?.brand ?? null) : null,
     cardMask: null,
   };
 }
@@ -2425,6 +2444,20 @@ function sameFormValue(left: unknown, right: unknown): boolean {
       )
     );
   }
+  if (
+    (left !== null && typeof left === "object" && !Array.isArray(left)) ||
+    (right !== null && typeof right === "object" && !Array.isArray(right))
+  ) {
+    const lObj = (left && typeof left === "object" ? left : {}) as Record<string, unknown>;
+    const rObj = (right && typeof right === "object" ? right : {}) as Record<string, unknown>;
+    const keys = new Set([...Object.keys(lObj), ...Object.keys(rObj)]);
+    for (const k of keys) {
+      if ((lObj[k] ?? "") !== (rObj[k] ?? "")) {
+        return false;
+      }
+    }
+    return true;
+  }
   return (left ?? "") === (right ?? "");
 }
 
@@ -2449,6 +2482,9 @@ export function cipherFormChangedFields(): string[] {
   if (cipherFormTotpRemoved() && !changed.includes("totp")) {
     changed.push("totp");
   }
+  if (cipherFormClearedSecrets().some((k) => k.startsWith("card.")) && !changed.includes("card")) {
+    changed.push("card");
+  }
   return changed;
 }
 
@@ -2468,6 +2504,8 @@ function openCipherEditor(
   cipherFormBaseline.set({
     ...draft,
     uris: draft.uris ? draft.uris.map((entry) => ({ ...entry })) : null,
+    card: draft.card ? { ...draft.card } : null,
+    identity: draft.identity ? { ...draft.identity } : null,
   });
   cipherFormId.set(id);
   cipherFormOutcome.set(null);
@@ -2475,6 +2513,7 @@ function openCipherEditor(
   cipherFormHasStoredTotp.set(hasStoredTotp);
   cipherFormTotpRemoved.set(false);
   cipherFormTotpRevealed.set(false);
+  cipherFormClearedSecrets.set([]);
   cipherCandidates.set(null);
   activeModal.set("none");
   scopeOpen.set(false);
@@ -2484,10 +2523,20 @@ function openCipherEditor(
   markCipherFieldFocus("name", true);
 }
 
-/** Opens the create form in the Inspector for a login or secure note. */
-export function openCipherForm(cipherType: "login" | "note" = "login"): void {
-  // Creating is a vault-wide action and the new row belongs to the active
-  // vault, so a Trash view would hide it as soon as it was saved.
+export type AuthorableCipherType = "login" | "note" | "card" | "identity";
+
+export function canAuthorCategory(category: ItemCategory): boolean {
+  if (category === "login" || category === "secureNote") {
+    return true;
+  }
+  if (category === "card" || category === "identity") {
+    return hasDaemonCapability("cipher_mutation_v3");
+  }
+  return false;
+}
+
+/** Opens the create form in the Inspector for an authorable cipher type. */
+export function openCipherForm(cipherType: AuthorableCipherType = "login"): void {
   closeTrash();
   openCipherEditor(
     {
@@ -2500,6 +2549,40 @@ export function openCipherForm(cipherType: "login" | "note" = "login"): void {
       uris: cipherType === "login" ? [{ uri: "", matchRule: null }] : null,
       folderId: null,
       favorite: null,
+      card:
+        cipherType === "card"
+          ? {
+              cardholderName: "",
+              brand: "",
+              number: "",
+              expMonth: "",
+              expYear: "",
+              code: "",
+            }
+          : null,
+      identity:
+        cipherType === "identity"
+          ? {
+              title: "",
+              firstName: "",
+              middleName: "",
+              lastName: "",
+              address1: "",
+              address2: "",
+              address3: "",
+              city: "",
+              state: "",
+              postalCode: "",
+              country: "",
+              company: "",
+              email: "",
+              phone: "",
+              ssn: "",
+              username: "",
+              passportNumber: "",
+              licenseNumber: "",
+            }
+          : null,
     },
     null,
   );
@@ -2522,8 +2605,8 @@ function editableCipher(): CipherRowView | null {
     notify("Select an item first.", "error");
     return null;
   }
-  if (cipher.category !== "login" && cipher.category !== "secureNote") {
-    notify("Only logins and secure notes can be changed.", "error");
+  if (!canAuthorCategory(cipher.category)) {
+    notify("This item type cannot be authored in the form.", "error");
     return null;
   }
   return cipher;
@@ -2565,20 +2648,65 @@ export function openCipherEdit(): void {
     return;
   }
   const detail = inspector();
+  const cipherType: AuthorableCipherType =
+    cipher.category === "secureNote"
+      ? "note"
+      : cipher.category === "card"
+        ? "card"
+        : cipher.category === "identity"
+          ? "identity"
+          : "login";
   openCipherEditor(
     {
-      cipherType: cipher.category === "secureNote" ? "note" : "login",
+      cipherType,
       name: cipher.title,
-      username: detail?.username ?? null,
+      username: cipherType === "login" ? (detail?.username ?? null) : null,
       password: null,
       totp: null,
       notes: detail?.notes ?? null,
-      uris: (detail?.uris ?? []).map((uri) => ({
-        uri: uri.uri,
-        matchRule: uri.matchRule ?? null,
-      })),
+      uris:
+        cipherType === "login"
+          ? (detail?.uris ?? []).map((uri) => ({
+              uri: uri.uri,
+              matchRule: uri.matchRule ?? null,
+            }))
+          : null,
       folderId: cipher.folder ?? null,
       favorite: cipher.favorite,
+      card:
+        cipherType === "card"
+          ? {
+              cardholderName: detail?.card?.cardholderName ?? "",
+              brand: detail?.card?.brand ?? "",
+              number: null,
+              expMonth: detail?.card?.expMonth ?? "",
+              expYear: detail?.card?.expYear ?? "",
+              code: null,
+            }
+          : null,
+      identity:
+        cipherType === "identity"
+          ? {
+              title: detail?.identity?.title ?? "",
+              firstName: detail?.identity?.firstName ?? "",
+              middleName: detail?.identity?.middleName ?? "",
+              lastName: detail?.identity?.lastName ?? "",
+              address1: detail?.identity?.address1 ?? "",
+              address2: detail?.identity?.address2 ?? "",
+              address3: detail?.identity?.address3 ?? "",
+              city: detail?.identity?.city ?? "",
+              state: detail?.identity?.state ?? "",
+              postalCode: detail?.identity?.postalCode ?? "",
+              country: detail?.identity?.country ?? "",
+              company: detail?.identity?.company ?? "",
+              email: detail?.identity?.email ?? "",
+              phone: detail?.identity?.phone ?? "",
+              ssn: detail?.identity?.ssn ?? "",
+              username: detail?.identity?.username ?? "",
+              passportNumber: detail?.identity?.passportNumber ?? "",
+              licenseNumber: detail?.identity?.licenseNumber ?? "",
+            }
+          : null,
     },
     cipher.id,
     cipher.category === "login" && Boolean(cipher.hasTotp || detail?.totp),
@@ -2673,6 +2801,49 @@ export function updateCipherTotp(value: string): void {
   updateCipherDraft({ totp: value.length > 0 ? value : null });
 }
 
+export function clearCipherSecret(key: string): void {
+  cipherFormClearedSecrets.update((list) => (list.includes(key) ? list : [...list, key]));
+  if (key === "card.number") {
+    updateCardField("number", null);
+  } else if (key === "card.code") {
+    updateCardField("code", null);
+  }
+}
+
+export function updateCardField(
+  key: "cardholderName" | "brand" | "number" | "expMonth" | "expYear" | "code",
+  value: string | null,
+): void {
+  if (typeof value === "string" && value.length > 0) {
+    cipherFormClearedSecrets.update((list) => list.filter((entry) => entry !== `card.${key}`));
+  }
+  cipherForm.update((current) =>
+    current
+      ? {
+          ...current,
+          card: {
+            ...(current.card ?? {}),
+            [key]: value,
+          },
+        }
+      : current,
+  );
+}
+
+export function updateIdentityField(key: string, value: string): void {
+  cipherForm.update((current) =>
+    current
+      ? {
+          ...current,
+          identity: {
+            ...(current.identity ?? {}),
+            [key]: value,
+          },
+        }
+      : current,
+  );
+}
+
 /**
  * On an edit, sends the name plus only the fields the user changed, so an
  * untouched password or TOTP seed is left alone instead of being cleared.
@@ -2684,12 +2855,44 @@ function editPayload(input: CipherMutationInput): CipherMutationInput {
   };
   const target = payload as unknown as Record<string, unknown>;
   const source = input as unknown as Record<string, unknown>;
+  const baseline = (cipherFormBaseline() ?? {}) as unknown as Record<string, unknown>;
+  const cleared = cipherFormClearedSecrets();
   for (const key of cipherFormChangedFields()) {
     if (key === "name" || key === "cipherType") {
       continue;
     }
     if (key === "totp" && cipherFormTotpRemoved()) {
       target.totp = "";
+      continue;
+    }
+    if (key === "card" && input.card) {
+      const baseCard = (baseline.card ?? {}) as Record<string, unknown>;
+      const curCard = input.card as unknown as Record<string, unknown>;
+      const patch: Record<string, string | null> = {};
+      for (const field of ["cardholderName", "brand", "number", "expMonth", "expYear", "code"]) {
+        if (cleared.includes(`card.${field}`)) {
+          patch[field] = "";
+        } else if ((curCard[field] ?? "") !== (baseCard[field] ?? "")) {
+          patch[field] = typeof curCard[field] === "string" ? (curCard[field] as string) : null;
+        }
+      }
+      if (Object.keys(patch).length > 0) {
+        target.card = patch;
+      }
+      continue;
+    }
+    if (key === "identity" && input.identity) {
+      const baseId = (baseline.identity ?? {}) as Record<string, unknown>;
+      const curId = input.identity as unknown as Record<string, unknown>;
+      const patch: Record<string, string | null> = {};
+      for (const field of Object.keys(curId)) {
+        if ((curId[field] ?? "") !== (baseId[field] ?? "")) {
+          patch[field] = typeof curId[field] === "string" ? (curId[field] as string) : "";
+        }
+      }
+      if (Object.keys(patch).length > 0) {
+        target.identity = patch;
+      }
       continue;
     }
     target[key] = source[key];
@@ -2758,9 +2961,16 @@ export function openTypePicker(): void {
   openModal("typePicker");
 }
 
-/** Moves the highlighted choice, keeping it inside the two options. */
+function typePickerChoices(): AuthorableCipherType[] {
+  return hasDaemonCapability("cipher_mutation_v3")
+    ? ["login", "note", "card", "identity"]
+    : ["login", "note"];
+}
+
+/** Moves the highlighted choice, keeping it inside the available options. */
 export function moveTypePicker(delta: number): void {
-  typePickerIndex.update((current) => (current + delta + 2) % 2);
+  const count = typePickerChoices().length;
+  typePickerIndex.update((current) => (current + delta + count) % count);
 }
 
 /** `Ctrl+N` again while the picker is open toggles the highlighted choice. */
@@ -2770,11 +2980,12 @@ export function cycleTypePicker(): void {
 
 /** Creates the type the picker highlights. */
 export function chooseTypePickerSelection(): void {
-  selectTypePicker(typePickerIndex() === 0 ? "login" : "note");
+  const choices = typePickerChoices();
+  selectTypePicker(choices[typePickerIndex()] ?? choices[0]);
 }
 
 /** Closes the picker and opens the Inspector Form for the chosen type. */
-export function selectTypePicker(cipherType: "login" | "note"): void {
+export function selectTypePicker(cipherType: AuthorableCipherType): void {
   activeModal.set("none");
   clearActionFocus();
   openCipherForm(cipherType);

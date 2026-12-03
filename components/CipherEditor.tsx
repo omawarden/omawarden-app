@@ -26,9 +26,34 @@ function matchRuleLabel(rule: number | null | undefined): string {
   return found ? found.label : `Rule ${rule}`;
 }
 
+function draftType(draft: CipherMutationInput | null): string {
+  return (draft?.cipherType ?? "login").toLowerCase();
+}
+
 function isLoginDraft(draft: CipherMutationInput | null): boolean {
-  const type = (draft?.cipherType ?? "login").toLowerCase();
-  return type === "login";
+  return draftType(draft) === "login";
+}
+
+function isCardDraft(draft: CipherMutationInput | null): boolean {
+  return draftType(draft) === "card";
+}
+
+function isIdentityDraft(draft: CipherMutationInput | null): boolean {
+  return draftType(draft) === "identity";
+}
+
+function cardText(
+  draft: CipherMutationInput | null,
+  key: "cardholderName" | "brand" | "number" | "expMonth" | "expYear" | "code",
+): string {
+  const v = draft?.card?.[key];
+  return typeof v === "string" ? v : "";
+}
+
+function identityText(draft: CipherMutationInput | null, key: string): string {
+  const id = draft?.identity as Record<string, unknown> | null | undefined;
+  const v = id?.[key];
+  return typeof v === "string" ? v : "";
 }
 
 function textOf(draft: CipherMutationInput | null, key: keyof CipherMutationInput): string {
@@ -53,6 +78,8 @@ export function CipherEditor() {
   const draft = store.cipherForm;
   const editing = () => store.cipherFormId() !== null;
   const login = () => isLoginDraft(draft());
+  const card = () => isCardDraft(draft());
+  const identity = () => isIdentityDraft(draft());
   const busy = () => store.isSubmitting();
   const canRemoveTotp = () =>
     editing() && store.cipherFormHasStoredTotp() && !store.cipherFormTotpRemoved();
@@ -81,6 +108,9 @@ export function CipherEditor() {
         ids.push(actionID(`inspector-form-uri-match-${index}`));
         ids.push(actionID(`inspector-form-uri-remove-${index}`));
       }
+    } else if (card() && editing()) {
+      ids.push(actionID("inspector-form-card-number-clear"));
+      ids.push(actionID("inspector-form-card-code-clear"));
     }
     if (store.cipherFormDiscardConfirm()) {
       ids.push(actionID("inspector-form-keep"), actionID("inspector-form-discard"));
@@ -103,14 +133,26 @@ export function CipherEditor() {
                 fontWeight: "bold",
               }}
             >
-              {editing() ? "Edit Item" : login() ? "New Login" : "New Secure Note"}
+              {editing()
+                ? "Edit Item"
+                : login()
+                  ? "New Login"
+                  : card()
+                    ? "New Card"
+                    : identity()
+                      ? "New Identity"
+                      : "New Secure Note"}
             </Text>
             <Text style={{ color: palette().muted, fontSize: store.type().base }}>
               {editing()
                 ? "Update the fields you want to change."
                 : login()
                   ? "Create a login."
-                  : "Create a secure note."}
+                  : card()
+                    ? "Create a payment card."
+                    : identity()
+                      ? "Create an identity profile."
+                      : "Create a secure note."}
             </Text>
           </View>
 
@@ -320,6 +362,120 @@ export function CipherEditor() {
                 <Text style={{ color: palette().muted, fontSize: store.type().xs }}>
                   Each URL becomes a login URI with its chosen match rule.
                 </Text>
+              </View>
+            </If>
+            <If when={card()}>
+              <View testID="inspector-form-card-section" style={{ gap: 8 }}>
+                <FormInput
+                  label="Cardholder Name"
+                  fieldKey="card-cardholder"
+                  testID="inspector-form-card-cardholder"
+                  value={cardText(draft(), "cardholderName")}
+                  readOnly={busy()}
+                  onChange={(value) => store.updateCardField("cardholderName", value)}
+                />
+                <FormInput
+                  label="Brand"
+                  fieldKey="card-brand"
+                  testID="inspector-form-card-brand"
+                  value={cardText(draft(), "brand")}
+                  readOnly={busy()}
+                  onChange={(value) => store.updateCardField("brand", value)}
+                />
+                <View style={{ gap: 4 }}>
+                  <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                    <Text style={{ color: palette().muted, fontSize: store.type().base }}>Card Number</Text>
+                    <If when={editing()}>
+                      <SmallButton
+                        label={store.cipherFormClearedSecrets().includes("card.number") ? "Cleared" : "Clear"}
+                        testID="inspector-form-card-number-clear"
+                        disabled={busy()}
+                        onPress={() => store.clearCipherSecret("card.number")}
+                      />
+                    </If>
+                  </View>
+                  <Input
+                    testID="inspector-form-card-number"
+                    ref={(ref) => registerCipherField("card-number", ref)}
+                    onFocus={() => markCipherFieldFocus("card-number", true)}
+                    onBlur={() => markCipherFieldFocus("card-number", false)}
+                    value={cardText(draft(), "number")}
+                    masked
+                    readonly={busy()}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    onChange={({ value }) => store.updateCardField("number", value)}
+                    style={inputStyle()}
+                  />
+                </View>
+                <FormInput
+                  label="Expiration Month"
+                  fieldKey="card-exp-month"
+                  testID="inspector-form-card-exp-month"
+                  value={cardText(draft(), "expMonth")}
+                  readOnly={busy()}
+                  onChange={(value) => store.updateCardField("expMonth", value)}
+                />
+                <FormInput
+                  label="Expiration Year"
+                  fieldKey="card-exp-year"
+                  testID="inspector-form-card-exp-year"
+                  value={cardText(draft(), "expYear")}
+                  readOnly={busy()}
+                  onChange={(value) => store.updateCardField("expYear", value)}
+                />
+                <View style={{ gap: 4 }}>
+                  <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                    <Text style={{ color: palette().muted, fontSize: store.type().base }}>Security Code</Text>
+                    <If when={editing()}>
+                      <SmallButton
+                        label={store.cipherFormClearedSecrets().includes("card.code") ? "Cleared" : "Clear"}
+                        testID="inspector-form-card-code-clear"
+                        disabled={busy()}
+                        onPress={() => store.clearCipherSecret("card.code")}
+                      />
+                    </If>
+                  </View>
+                  <Input
+                    testID="inspector-form-card-code"
+                    ref={(ref) => registerCipherField("card-code", ref)}
+                    onFocus={() => markCipherFieldFocus("card-code", true)}
+                    onBlur={() => markCipherFieldFocus("card-code", false)}
+                    value={cardText(draft(), "code")}
+                    masked
+                    readonly={busy()}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    onChange={({ value }) => store.updateCardField("code", value)}
+                    style={inputStyle()}
+                  />
+                </View>
+              </View>
+            </If>
+            <If when={identity()}>
+              <View testID="inspector-form-identity-section" style={{ gap: 10 }}>
+                <SectionTitle>Name</SectionTitle>
+                <FormInput label="Title" fieldKey="id-title" testID="inspector-form-identity-title" value={identityText(draft(), "title")} readOnly={busy()} onChange={(v) => store.updateIdentityField("title", v)} />
+                <FormInput label="First Name" fieldKey="id-first" testID="inspector-form-identity-first-name" value={identityText(draft(), "firstName")} readOnly={busy()} onChange={(v) => store.updateIdentityField("firstName", v)} />
+                <FormInput label="Middle Name" fieldKey="id-middle" testID="inspector-form-identity-middle-name" value={identityText(draft(), "middleName")} readOnly={busy()} onChange={(v) => store.updateIdentityField("middleName", v)} />
+                <FormInput label="Last Name" fieldKey="id-last" testID="inspector-form-identity-last-name" value={identityText(draft(), "lastName")} readOnly={busy()} onChange={(v) => store.updateIdentityField("lastName", v)} />
+                <SectionTitle>Work & Contact</SectionTitle>
+                <FormInput label="Company" fieldKey="id-company" testID="inspector-form-identity-company" value={identityText(draft(), "company")} readOnly={busy()} onChange={(v) => store.updateIdentityField("company", v)} />
+                <FormInput label="Username" fieldKey="id-username" testID="inspector-form-identity-username" value={identityText(draft(), "username")} readOnly={busy()} onChange={(v) => store.updateIdentityField("username", v)} />
+                <FormInput label="Email" fieldKey="id-email" testID="inspector-form-identity-email" value={identityText(draft(), "email")} readOnly={busy()} onChange={(v) => store.updateIdentityField("email", v)} />
+                <FormInput label="Phone" fieldKey="id-phone" testID="inspector-form-identity-phone" value={identityText(draft(), "phone")} readOnly={busy()} onChange={(v) => store.updateIdentityField("phone", v)} />
+                <SectionTitle>Identifiers</SectionTitle>
+                <FormInput label="SSN" fieldKey="id-ssn" testID="inspector-form-identity-ssn" value={identityText(draft(), "ssn")} readOnly={busy()} onChange={(v) => store.updateIdentityField("ssn", v)} />
+                <FormInput label="Passport Number" fieldKey="id-passport" testID="inspector-form-identity-passport" value={identityText(draft(), "passportNumber")} readOnly={busy()} onChange={(v) => store.updateIdentityField("passportNumber", v)} />
+                <FormInput label="License Number" fieldKey="id-license" testID="inspector-form-identity-license" value={identityText(draft(), "licenseNumber")} readOnly={busy()} onChange={(v) => store.updateIdentityField("licenseNumber", v)} />
+                <SectionTitle>Address</SectionTitle>
+                <FormInput label="Address 1" fieldKey="id-addr1" testID="inspector-form-identity-address1" value={identityText(draft(), "address1")} readOnly={busy()} onChange={(v) => store.updateIdentityField("address1", v)} />
+                <FormInput label="Address 2" fieldKey="id-addr2" testID="inspector-form-identity-address2" value={identityText(draft(), "address2")} readOnly={busy()} onChange={(v) => store.updateIdentityField("address2", v)} />
+                <FormInput label="Address 3" fieldKey="id-addr3" testID="inspector-form-identity-address3" value={identityText(draft(), "address3")} readOnly={busy()} onChange={(v) => store.updateIdentityField("address3", v)} />
+                <FormInput label="City" fieldKey="id-city" testID="inspector-form-identity-city" value={identityText(draft(), "city")} readOnly={busy()} onChange={(v) => store.updateIdentityField("city", v)} />
+                <FormInput label="State" fieldKey="id-state" testID="inspector-form-identity-state" value={identityText(draft(), "state")} readOnly={busy()} onChange={(v) => store.updateIdentityField("state", v)} />
+                <FormInput label="Postal Code" fieldKey="id-postal" testID="inspector-form-identity-postal-code" value={identityText(draft(), "postalCode")} readOnly={busy()} onChange={(v) => store.updateIdentityField("postalCode", v)} />
+                <FormInput label="Country" fieldKey="id-country" testID="inspector-form-identity-country" value={identityText(draft(), "country")} readOnly={busy()} onChange={(v) => store.updateIdentityField("country", v)} />
               </View>
             </If>
             <View style={{ gap: 4 }}>

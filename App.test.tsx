@@ -3758,27 +3758,77 @@ test("editing another field leaves the untouched password alone", async () => {
   await app.waitFor(`text:hunter2`);
 });
 
-test("cards and identities offer delete but no edit", async () => {
-  const app = await openMock({ phase: "unlocked", items: [CARD_ITEM, IDENTITY_ITEM] });
+test("cards and identities hide authoring when cipher_mutation_v3 is absent and remain deletable", async () => {
+  const app = await openMock({
+    phase: "unlocked",
+    items: [CARD_ITEM, IDENTITY_ITEM],
+    capabilities: ["shared_lock_epoch", "vault_get"],
+  });
+
+  await app.keyboard.press("mod+n");
+  await app.waitFor("id:type-picker");
+  expect(app.shows("id:type-picker-option-login")).toBe(true);
+  expect(app.shows("id:type-picker-option-note")).toBe(true);
+  expect(app.shows("id:type-picker-option-card")).toBe(false);
+  expect(app.shows("id:type-picker-option-identity")).toBe(false);
+  await app.keyboard.press("escape");
 
   await app.press("id:cipher-row-card1");
-  // Authoring is login-and-note only, so no edit affordance.
   expect(app.shows("id:edit-cipher")).toBe(false);
-  // Deleting is type-agnostic on the daemon, so the affordance is there.
   expect(app.shows("id:delete-cipher")).toBe(true);
 
-  await app.keyboard.press("mod+e");
-  expect(app.texts().join(" ")).toContain("Only logins and secure notes can be changed.");
-  expect(app.shows("id:inspector-form")).toBe(false);
-
-  // The delete press opens the modal and completes: the authoring message may
-  // still be on screen from the Ctrl+E press above, so what is asserted is the
-  // outcome, not the absence of a string a previous step produced.
   await app.keyboard.press("mod+d");
   expect(app.shows("id:cipher-delete-modal")).toBe(true);
   await app.press("id:cipher-delete-confirm");
   await app.waitFor("id:cipher-delete-modal", { state: "gone" });
   expect(app.shows("id:cipher-row-card1")).toBe(false);
+});
+
+test("type picker and inspector form author cards and identities including address3 and secret clear", async () => {
+  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
+
+  // Create a Card
+  await app.keyboard.press("mod+n");
+  await app.waitFor("id:type-picker");
+  expect(app.shows("id:type-picker-option-card")).toBe(true);
+  expect(app.shows("id:type-picker-option-identity")).toBe(true);
+  await app.press("id:type-picker-option-card");
+  await app.waitFor("id:inspector-form-card-section");
+
+  await app.type("id:inspector-form-name", "Corp Visa");
+  await app.type("id:inspector-form-card-cardholder", "Alex Rivera");
+  await app.type("id:inspector-form-card-brand", "Visa");
+  await app.type("id:inspector-form-card-number", "4111111111114242");
+  await app.type("id:inspector-form-card-exp-month", "12");
+  await app.type("id:inspector-form-card-exp-year", "2030");
+  await app.type("id:inspector-form-card-code", "987");
+  await app.press("id:inspector-form-submit");
+  await app.waitFor("id:inspector-form", { state: "gone" });
+  await app.waitFor("text:Alex Rivera");
+
+  // Edit the Card: masked number/code open blank; leaving number alone keeps it, Clear removes code
+  await app.press("id:edit-cipher");
+  await app.waitFor("id:inspector-form-card-section");
+  expect(app.value("id:inspector-form-card-number")).toBe("");
+  expect(app.value("id:inspector-form-card-code")).toBe("");
+  await app.press("id:inspector-form-card-code-clear");
+  await app.press("id:inspector-form-submit");
+  await app.waitFor("id:inspector-form", { state: "gone" });
+
+  // Create an Identity with address3
+  await app.keyboard.press("mod+n");
+  await app.waitFor("id:type-picker");
+  await app.press("id:type-picker-option-identity");
+  await app.waitFor("id:inspector-form-identity-section");
+  await app.type("id:inspector-form-name", "Work Profile");
+  await app.type("id:inspector-form-identity-title", "Dr");
+  await app.type("id:inspector-form-identity-first-name", "Alex");
+  await app.type("id:inspector-form-identity-last-name", "Rivera");
+  await app.type("id:inspector-form-identity-email", "alex@example.com");
+  await app.type("id:inspector-form-identity-address3", "Suite 400");
+  await app.press("id:inspector-form-submit");
+  await app.waitFor("id:inspector-form", { state: "gone" });
+  await app.waitFor("text:Suite 400");
 });
 
 test("TOTP seed field sits between Password and Websites in visual and Tab order, and is absent on Secure Notes", async () => {
