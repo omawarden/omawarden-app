@@ -207,6 +207,12 @@ fn mock_item_inspector(item: &MockItem, reveal: &RevealStateInput) -> InspectorV
             updated_at: String::new(),
         },
         reprompt: item.reprompt,
+        can_edit: item.can_edit,
+        can_view_password: item.can_view_password,
+        can_delete: item.can_delete,
+        can_restore: item.can_restore,
+        organization_id: item.organization_id.clone(),
+        collection_ids: item.collection_ids.clone(),
         error: None,
     }
 }
@@ -637,6 +643,12 @@ fn vault_item_inspector(
             updated_at: item.updated_at.clone().unwrap_or_default(),
         },
         reprompt,
+        can_edit: item.edit,
+        can_view_password: item.view_password,
+        can_delete: item.can_delete,
+        can_restore: item.can_restore,
+        organization_id: item.organization_id.clone(),
+        collection_ids: item.collection_ids.clone().unwrap_or_default(),
         error: None,
     }
 }
@@ -740,6 +752,12 @@ fn empty_inspector(cipher_id: &str, error: String) -> InspectorView {
             updated_at: String::new(),
         },
         reprompt: 0,
+        can_edit: false,
+        can_view_password: false,
+        can_delete: false,
+        can_restore: false,
+        organization_id: None,
+        collection_ids: Vec::new(),
         error: Some(error),
     }
 }

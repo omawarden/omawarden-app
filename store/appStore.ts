@@ -16,6 +16,7 @@ import {
   type DependencyStatusView,
   type GeneratedSecretView,
   type FolderOptionView,
+  type ScopeOptionView,
   type HealthSnapshotView,
   type InspectorView,
   type ItemCategory,
@@ -236,6 +237,97 @@ export const cipherFormHasStoredTotp = signal(false);
 /** Whether the user chose Remove on the stored TOTP seed (withdrawn on typing). */
 export const cipherFormTotpRemoved = signal(false);
 /** Form-local reveal toggle for the TOTP seed input; never consults re-prompt. */
+export const engineOrgs = signal<
+  Array<{ id: string; name: string }>
+>([]);
+export const engineCollections = signal<
+  Array<{ id: string; organizationId: string; name: string }>
+>([]);
+export const sharePanelMode = signal<"none" | "share" | "collections">("none");
+export const sharePanelCipherId = signal<string | null>(null);
+export const sharePanelOrgId = signal<string>("");
+export const sharePanelCollectionIds = signal<string[]>([]);
+
+export function refreshOrganizations(): void {
+  const res = OmawardenBridge.listOrganizations();
+  engineOrgs.set(res.organizations);
+  engineCollections.set(res.collections);
+}
+
+export function openShareCipher(cipherId: string): void {
+  if (!hasDaemonCapability("org_write")) return;
+  const orgs = engineOrgs();
+  const firstOrgId = orgs[0]?.id ?? "";
+  const firstCols = engineCollections().filter((c) => c.organizationId === firstOrgId);
+  sharePanelCipherId.set(cipherId);
+  sharePanelOrgId.set(firstOrgId);
+  sharePanelCollectionIds.set(firstCols[0] ? [firstCols[0].id] : []);
+  sharePanelMode.set("share");
+}
+
+export function openAssignCollections(cipherId: string, orgId: string, existingIds: string[]): void {
+  if (!hasDaemonCapability("org_write")) return;
+  sharePanelCipherId.set(cipherId);
+  sharePanelOrgId.set(orgId);
+  sharePanelCollectionIds.set([...existingIds]);
+  sharePanelMode.set("collections");
+}
+
+export function closeSharePanel(): void {
+  sharePanelMode.set("none");
+  sharePanelCipherId.set(null);
+}
+
+export function selectShareOrg(orgId: string): void {
+  sharePanelOrgId.set(orgId);
+  const cols = engineCollections().filter((c) => c.organizationId === orgId);
+  sharePanelCollectionIds.set(cols[0] ? [cols[0].id] : []);
+}
+
+export function toggleShareCollection(colId: string): void {
+  sharePanelCollectionIds.update((list) =>
+    list.includes(colId) ? list.filter((id) => id !== colId) : [...list, colId],
+  );
+}
+
+export function confirmSharePanel(): void {
+  const cipherId = sharePanelCipherId();
+  const mode = sharePanelMode();
+  if (!cipherId || mode === "none") return;
+  const cols = sharePanelCollectionIds();
+  if (mode === "share") {
+    const orgId = sharePanelOrgId();
+    const res = OmawardenBridge.shareCipher(cipherId, orgId, cols);
+    if (res.ok) {
+      const orgName = engineOrgs().find((o) => o.id === orgId)?.name ?? null;
+      rawItems.update((rows) =>
+        rows.map((r) =>
+          r.id === cipherId
+            ? { ...r, organizationId: orgId, organization: orgName, collectionIds: [...cols] }
+            : r,
+        ),
+      );
+      closeSharePanel();
+      refreshInspector();
+      notify("Cipher shared to organization.", "success");
+    } else {
+      notify(res.error ?? "Could not share cipher.", "error");
+    }
+  } else {
+    const res = OmawardenBridge.assignCipherCollections(cipherId, cols);
+    if (res.ok) {
+      rawItems.update((rows) =>
+        rows.map((r) => (r.id === cipherId ? { ...r, collectionIds: [...cols] } : r)),
+      );
+      closeSharePanel();
+      refreshInspector();
+      notify("Collections updated.", "success");
+    } else {
+      notify(res.error ?? "Could not update collections.", "error");
+    }
+  }
+}
+
 export const attachmentBusy = signal(false);
 export const pendingAttachmentDelete = signal<{
   cipherId: string;
@@ -544,16 +636,61 @@ function filterRows(
 /** Whether a row belongs to the active scope, matching the projection's rule. */
 function rowInScope(row: CipherRowView, activeScope: string): boolean {
   if (activeScope === "personal") {
-    return row.organization === null;
+    return row.organization === null && !row.organizationId;
   }
   if (activeScope === "all" || activeScope === "") {
     return true;
   }
   if (activeScope.startsWith("org:")) {
-    return row.organization === activeScope.slice(4);
+    const target = activeScope.slice(4);
+    if (row.organizationId) {
+      return row.organizationId === target;
+    }
+    return row.organization === target;
+  }
+  if (activeScope.startsWith("collection:")) {
+    const target = activeScope.slice(11);
+    return Array.isArray(row.collectionIds) && row.collectionIds.includes(target);
   }
   return true;
 }
+
+export const scopeOptions = computed<ScopeOptionView[]>(() => {
+  const orgs = engineOrgs();
+  const cols = engineCollections();
+  if (orgs.length === 0 && cols.length === 0) {
+    return snapshot().scopes;
+  }
+  const rows = rawItems();
+  const result: ScopeOptionView[] = [
+    { id: "all", name: "All Vaults", kind: "all", count: rows.length },
+    {
+      id: "personal",
+      name: "Personal",
+      kind: "personal",
+      count: rows.filter((r) => rowInScope(r, "personal")).length,
+    },
+  ];
+  for (const org of orgs) {
+    const scopeKey = `org:${org.id}`;
+    result.push({
+      id: scopeKey,
+      name: org.name,
+      kind: "organization",
+      count: rows.filter((r) => rowInScope(r, scopeKey)).length,
+    });
+  }
+  for (const col of cols) {
+    const scopeKey = `collection:${col.id}`;
+    result.push({
+      id: scopeKey,
+      name: col.name,
+      kind: "organization",
+      count: rows.filter((r) => rowInScope(r, scopeKey)).length,
+    });
+  }
+  return result;
+});
 
 /** The folder name an option id carries. */
 function folderNameOf(activeFolder: string): string {
@@ -1103,6 +1240,7 @@ export function bootApp(): void {
   }
   if (next.phase === "unlocked") {
     refreshFolders();
+    refreshOrganizations();
     selectFirstIfNeeded();
   }
   loadUiPrefs();

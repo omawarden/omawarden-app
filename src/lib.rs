@@ -223,6 +223,12 @@ pub(crate) struct MockItem {
     pub(crate) folder: Option<String>,
     pub(crate) folder_id: Option<String>,
     pub(crate) organization: Option<String>,
+    pub(crate) organization_id: Option<String>,
+    pub(crate) collection_ids: Vec<String>,
+    pub(crate) can_edit: bool,
+    pub(crate) can_view_password: bool,
+    pub(crate) can_delete: bool,
+    pub(crate) can_restore: bool,
     /// When the cipher was moved to the Trash; `None` while it is active.
     pub(crate) deleted_at: Option<String>,
     pub(crate) card: Option<MockCard>,
@@ -351,6 +357,9 @@ pub(crate) struct MockState {
     pub(crate) capabilities: Option<Vec<String>>,
     /// Real folders seeded by tests (each carrying an engine folder id).
     pub(crate) folders: Vec<MockFolder>,
+    /// Real organizations and collections seeded by tests.
+    pub(crate) organizations: Vec<OrganizationView>,
+    pub(crate) collections: Vec<CollectionView>,
 }
 
 impl MockState {
@@ -417,6 +426,8 @@ impl Default for MockState {
             stale_list_cache: false,
             capabilities: None,
             folders: Vec::new(),
+            organizations: Vec::new(),
+            collections: Vec::new(),
         }
     }
 }
@@ -530,6 +541,26 @@ impl MockItem {
             folder: json_string(value, "folder"),
             folder_id: json_string(value, "folderId").or_else(|| json_string(value, "folder_id")),
             organization: json_string(value, "organization"),
+            organization_id: json_string(value, "organizationId")
+                .or_else(|| json_string(value, "organization_id")),
+            collection_ids: value
+                .get("collectionIds")
+                .or_else(|| value.get("collection_ids"))
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            can_edit: json_bool(value, "edit", json_bool(value, "canEdit", true)),
+            can_view_password: json_bool(
+                value,
+                "viewPassword",
+                json_bool(value, "view_password", json_bool(value, "canViewPassword", true)),
+            ),
+            can_delete: json_bool(value, "canDelete", json_bool(value, "can_delete", true)),
+            can_restore: json_bool(value, "canRestore", json_bool(value, "can_restore", true)),
             deleted_at: json_string(value, "deletedAt"),
             reprompt: value.get("reprompt").and_then(Value::as_u64).unwrap_or(0) as u32,
             totp_remaining: value
@@ -655,6 +686,12 @@ impl MockItem {
             favorite: self.favorite,
             attachment_count: self.attachments.len() as u32,
             organization: self.organization.clone(),
+            organization_id: self.organization_id.clone(),
+            collection_ids: if self.collection_ids.is_empty() {
+                None
+            } else {
+                Some(self.collection_ids.clone())
+            },
             folder: self.folder.clone(),
             folder_id: self.folder_id.clone(),
             has_totp: self.totp.as_deref().is_some_and(|seed| !seed.is_empty()),
@@ -818,6 +855,30 @@ fn configure_mock_from_json(state: &mut MockState, value: &Value) {
                 let id = json_string(entry, "id")?;
                 let name = json_string(entry, "name")?;
                 Some(MockFolder { id, name })
+            })
+            .collect();
+    }
+    if let Some(orgs) = value.get("organizations").and_then(Value::as_array) {
+        state.organizations = orgs
+            .iter()
+            .filter_map(|entry| {
+                Some(OrganizationView {
+                    id: json_string(entry, "id")?,
+                    name: json_string(entry, "name")?,
+                })
+            })
+            .collect();
+    }
+    if let Some(cols) = value.get("collections").and_then(Value::as_array) {
+        state.collections = cols
+            .iter()
+            .filter_map(|entry| {
+                Some(CollectionView {
+                    id: json_string(entry, "id")?,
+                    organization_id: json_string(entry, "organizationId")
+                        .or_else(|| json_string(entry, "organization_id"))?,
+                    name: json_string(entry, "name")?,
+                })
             })
             .collect();
     }
@@ -1363,6 +1424,217 @@ impl OmawardenBridge {
     /// Update the interface preferences and return the stored snapshot.
     pub fn update_ui_prefs(input: UiPrefsUpdateInput) -> UiPrefsView {
         engine::ui_prefs().update(input)
+    }
+
+    /// List organizations and collections from the daemon (`org_list`).
+    pub fn list_organizations() -> OrgListView {
+        if with_mock(|state| state.enabled) {
+            return with_mock(|state| OrgListView {
+                organizations: state.organizations.clone(),
+                collections: state.collections.clone(),
+            });
+        }
+        let Some(resp) = daemon(serde_json::json!({ "action": "org_list" })) else {
+            return OrgListView::default();
+        };
+        let organizations = resp
+            .get("organizations")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|entry| {
+                        Some(OrganizationView {
+                            id: entry.get("id").and_then(Value::as_str)?.to_string(),
+                            name: entry.get("name").and_then(Value::as_str)?.to_string(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let collections = resp
+            .get("collections")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|entry| {
+                        Some(CollectionView {
+                            id: entry.get("id").and_then(Value::as_str)?.to_string(),
+                            organization_id: entry
+                                .get("organizationId")
+                                .or_else(|| entry.get("organization_id"))
+                                .and_then(Value::as_str)?
+                                .to_string(),
+                            name: entry.get("name").and_then(Value::as_str)?.to_string(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        OrgListView {
+            organizations,
+            collections,
+        }
+    }
+
+    /// Share a personal cipher into an organization and one or more collections.
+    pub fn share_cipher(
+        cipher_id: String,
+        organization_id: String,
+        collection_ids: Vec<String>,
+    ) -> CipherMutationOutcomeView {
+        if organization_id.trim().is_empty() || collection_ids.is_empty() {
+            return CipherMutationOutcomeView {
+                ok: false,
+                outcome: "rejected".to_string(),
+                id: Some(cipher_id),
+                name: None,
+                revision_date: None,
+                error: Some("Choose an organization and at least one collection.".to_string()),
+            };
+        }
+        if with_mock(|state| state.enabled) {
+            return with_mock(|state| {
+                let org_name = state
+                    .organizations
+                    .iter()
+                    .find(|o| o.id == organization_id)
+                    .map(|o| o.name.clone());
+                let Some(item) = state.items.iter_mut().find(|i| i.id == cipher_id) else {
+                    return CipherMutationOutcomeView {
+                        ok: false,
+                        outcome: "rejected".to_string(),
+                        id: Some(cipher_id),
+                        name: None,
+                        revision_date: None,
+                        error: Some("Cipher not found.".to_string()),
+                    };
+                };
+                item.organization_id = Some(organization_id);
+                item.organization = org_name;
+                item.collection_ids = collection_ids;
+                CipherMutationOutcomeView {
+                    ok: true,
+                    outcome: "shared".to_string(),
+                    id: Some(cipher_id),
+                    name: Some(item.title.clone()),
+                    revision_date: None,
+                    error: None,
+                }
+            });
+        }
+        match daemon(serde_json::json!({
+            "action": "cipher_share",
+            "id": cipher_id,
+            "organization_id": organization_id,
+            "collection_ids": collection_ids,
+        })) {
+            Some(resp) if resp.get("ok").and_then(Value::as_bool) == Some(true) => {
+                CipherMutationOutcomeView {
+                    ok: true,
+                    outcome: "shared".to_string(),
+                    id: Some(cipher_id),
+                    name: None,
+                    revision_date: None,
+                    error: None,
+                }
+            }
+            Some(resp) => CipherMutationOutcomeView {
+                ok: false,
+                outcome: "rejected".to_string(),
+                id: Some(cipher_id),
+                name: None,
+                revision_date: None,
+                error: resp
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Could not share cipher.".to_string())),
+            },
+            None => CipherMutationOutcomeView {
+                ok: false,
+                outcome: "rejected".to_string(),
+                id: Some(cipher_id),
+                name: None,
+                revision_date: None,
+                error: Some("The Omawarden daemon is not running.".to_string()),
+            },
+        }
+    }
+
+    /// Replace collection assignments on an organization cipher.
+    pub fn assign_cipher_collections(
+        cipher_id: String,
+        collection_ids: Vec<String>,
+    ) -> CipherMutationOutcomeView {
+        if collection_ids.is_empty() {
+            return CipherMutationOutcomeView {
+                ok: false,
+                outcome: "rejected".to_string(),
+                id: Some(cipher_id),
+                name: None,
+                revision_date: None,
+                error: Some("Choose at least one collection.".to_string()),
+            };
+        }
+        if with_mock(|state| state.enabled) {
+            return with_mock(|state| {
+                let Some(item) = state.items.iter_mut().find(|i| i.id == cipher_id) else {
+                    return CipherMutationOutcomeView {
+                        ok: false,
+                        outcome: "rejected".to_string(),
+                        id: Some(cipher_id),
+                        name: None,
+                        revision_date: None,
+                        error: Some("Cipher not found.".to_string()),
+                    };
+                };
+                item.collection_ids = collection_ids;
+                CipherMutationOutcomeView {
+                    ok: true,
+                    outcome: "updated".to_string(),
+                    id: Some(cipher_id),
+                    name: Some(item.title.clone()),
+                    revision_date: None,
+                    error: None,
+                }
+            });
+        }
+        match daemon(serde_json::json!({
+            "action": "cipher_collections",
+            "id": cipher_id,
+            "collection_ids": collection_ids,
+        })) {
+            Some(resp) if resp.get("ok").and_then(Value::as_bool) == Some(true) => {
+                CipherMutationOutcomeView {
+                    ok: true,
+                    outcome: "updated".to_string(),
+                    id: Some(cipher_id),
+                    name: None,
+                    revision_date: None,
+                    error: None,
+                }
+            }
+            Some(resp) => CipherMutationOutcomeView {
+                ok: false,
+                outcome: "rejected".to_string(),
+                id: Some(cipher_id),
+                name: None,
+                revision_date: None,
+                error: resp
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Could not update collections.".to_string())),
+            },
+            None => CipherMutationOutcomeView {
+                ok: false,
+                outcome: "rejected".to_string(),
+                id: Some(cipher_id),
+                name: None,
+                revision_date: None,
+                error: Some("The Omawarden daemon is not running.".to_string()),
+            },
+        }
     }
 
     /// Upload a local file as an attachment on `cipher_id` (path only, never file bytes).

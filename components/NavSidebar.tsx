@@ -200,10 +200,10 @@ export function NavSidebar() {
       <Scroll style={{ flex: 1 }} contentStyle={{ paddingHorizontal: 6, paddingVertical: 4 }}>
         <View style={{ gap: 4 }}>
           <GroupTitle label="VAULTS" />
-          <If when={snap().scopes.length === 0}>
+          <If when={store.scopeOptions().length === 0}>
             <GroupHint hint="No vaults" />
           </If>
-          <Each of={snap().scopes} key="index">
+          <Each of={store.scopeOptions()} key="index">
             {(scope) => (
               <SidebarRow
                 testID={`nav-vault-${scope().id}`}

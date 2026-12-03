@@ -229,6 +229,12 @@ pub struct CipherRowView {
     pub attachment_count: u32,
     /// The organization name, when it belongs to one.
     pub organization: Option<String>,
+    /// The engine organization id, when it belongs to one.
+    #[prop(skip_none)]
+    pub organization_id: Option<String>,
+    /// The engine collection ids the cipher belongs to.
+    #[prop(skip_none)]
+    pub collection_ids: Option<Vec<String>>,
     /// The folder name, when it is in one.
     pub folder: Option<String>,
     /// The engine folder id, when it is in one.
@@ -540,8 +546,39 @@ pub struct InspectorView {
     pub metadata: MetadataView,
     /// Whether the item requires the master password again (`1`) or not (`0`).
     pub reprompt: u32,
+    /// Per-item organization permission flags (all true for personal items).
+    pub can_edit: bool,
+    pub can_view_password: bool,
+    pub can_delete: bool,
+    pub can_restore: bool,
+    /// The engine organization id, when the cipher belongs to one.
+    pub organization_id: Option<String>,
+    /// The engine collection ids the cipher belongs to.
+    pub collection_ids: Vec<String>,
     /// The error, when the item could not be loaded.
     pub error: Option<String>,
+}
+
+/// An organization returned by `org_list`.
+#[derive(Clone, Debug, JsObject)]
+pub struct OrganizationView {
+    pub id: String,
+    pub name: String,
+}
+
+/// A collection returned by `org_list`.
+#[derive(Clone, Debug, JsObject)]
+pub struct CollectionView {
+    pub id: String,
+    pub organization_id: String,
+    pub name: String,
+}
+
+/// The account's organizations and collections.
+#[derive(Clone, Debug, Default, JsObject)]
+pub struct OrgListView {
+    pub organizations: Vec<OrganizationView>,
+    pub collections: Vec<CollectionView>,
 }
 
 /// The reveal toggles for the inspector.

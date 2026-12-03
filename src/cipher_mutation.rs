@@ -825,6 +825,10 @@ fn mock_mutate(input: CipherMutationInput, id: Option<String>) -> CipherMutation
             }
         } else {
             let mut item = crate::MockItem::default();
+            item.can_edit = true;
+            item.can_view_password = true;
+            item.can_delete = true;
+            item.can_restore = true;
             item.id = item_id_for_state;
             item.title = name_for_state;
             item.category = match cipher_type_str.as_str() {

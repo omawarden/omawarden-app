@@ -3758,6 +3758,87 @@ test("editing another field leaves the untouched password alone", async () => {
   await app.waitFor(`text:hunter2`);
 });
 
+test("organization and collection scopes key by id, enforce permission flags, and support share/collections", async () => {
+  const app = await openExpanded({
+    phase: "unlocked",
+    organizations: [
+      { id: "org-1", name: "Acme" },
+      { id: "org-2", name: "Acme" },
+    ],
+    collections: [
+      { id: "col-1", organizationId: "org-1", name: "Engineering" },
+      { id: "col-2", organizationId: "org-1", name: "Ops" },
+      { id: "col-3", organizationId: "org-2", name: "Finance" },
+    ],
+    items: [
+      {
+        id: "personal-1",
+        title: "Personal Login",
+        category: "login",
+        username: "me",
+        password: "secret",
+      },
+      {
+        id: "org-item-1",
+        title: "Org Policy Login",
+        category: "login",
+        username: "svc",
+        organization: "Acme",
+        organizationId: "org-1",
+        collectionIds: ["col-1"],
+        edit: false,
+        viewPassword: false,
+        canDelete: false,
+      },
+    ],
+  });
+
+  // Two orgs with the same display name stay distinct by engine id.
+  expect(app.shows("id:nav-vault-org:org-1")).toBe(true);
+  expect(app.shows("id:nav-vault-org:org-2")).toBe(true);
+  expect(app.shows("id:nav-vault-collection:col-1")).toBe(true);
+
+  // Permission flags on read-only / view_password: false org cipher.
+  await app.press("id:cipher-row-org-item-1");
+  expect(app.texts()).toContain("Read-only");
+  expect(app.shows("id:inspector-password-policy-notice")).toBe(true);
+  expect(app.shows("id:edit-cipher")).toBe(false);
+  expect(app.shows("id:delete-cipher")).toBe(false);
+  expect(app.shows("id:share-cipher-btn")).toBe(false);
+
+  // Share personal cipher into org-1 / col-1 with confirmation naming target & personal vault exit.
+  await app.press("id:cipher-row-personal-1");
+  expect(app.shows("id:share-cipher-btn")).toBe(true);
+  await app.press("id:share-cipher-btn");
+  await app.waitFor("id:cipher-share-panel");
+  const warnText = app.texts().join(" ");
+  expect(warnText).toContain("Acme");
+  expect(warnText).toContain("Engineering");
+  expect(warnText).toContain("leave your personal vault");
+  await app.press("id:cipher-share-confirm");
+  await app.waitFor("id:cipher-share-panel", { state: "gone" });
+
+  // Now personal-1 belongs to org-1 and offers Collections assignment in replace mode.
+  await app.waitFor("id:assign-collections-btn");
+  await app.press("id:assign-collections-btn");
+  await app.waitFor("id:cipher-collections-panel");
+  await app.press("id:share-collection-col-2");
+  await app.press("id:cipher-collections-confirm");
+  await app.waitFor("id:cipher-collections-panel", { state: "gone" });
+
+  // Absent org_write hides Share & Collections entries.
+  const restricted = await openExpanded({
+    phase: "unlocked",
+    organizations: [{ id: "org-1", name: "Acme" }],
+    collections: [{ id: "col-1", organizationId: "org-1", name: "Engineering" }],
+    items: [LOGIN_ITEM],
+    capabilities: ["shared_lock_epoch", "vault_get"],
+  });
+  await restricted.press("id:cipher-row-login1");
+  expect(restricted.shows("id:share-cipher-btn")).toBe(false);
+  expect(restricted.shows("id:assign-collections-btn")).toBe(false);
+});
+
 test("attachments support upload and confirmed delete and hide when capabilities are absent", async () => {
   const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
   await app.press("id:cipher-row-login1");
