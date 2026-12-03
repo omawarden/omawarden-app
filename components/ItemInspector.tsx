@@ -10,7 +10,7 @@ import { inspectorIcon, markInspectorIconFailed } from "../store/Icons";
 import { scaleLength } from "../theme/layout";
 import { tint } from "../theme/palette";
 import { noteLineHeight } from "../theme/typeScale";
-import { ActionButton } from "./ui";
+import { ActionButton, SmallButton } from "./ui";
 import { CipherEditor } from "./CipherEditor";
 import { GhostIconButton } from "./GhostIconButton";
 import { EmptyInspector } from "./EmptyInspector";
@@ -665,9 +665,45 @@ function InspectorSections(props: { item: () => InspectorView; readOnly?: boolea
         </Section>
       ) : null}
 
-      {item().attachments.length > 0 ? (
+      {item().attachments.length > 0 ||
+      (!props.readOnly && store.hasDaemonCapability("attachment_upload")) ? (
         <Section testID="inspector-attachments">
-          <SectionLabel>Attachments ({item().attachments.length})</SectionLabel>
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <SectionLabel>Attachments ({item().attachments.length})</SectionLabel>
+            <If when={!props.readOnly && store.hasDaemonCapability("attachment_upload")}>
+              <SmallButton
+                label={store.attachmentBusy() ? "Working…" : "+"}
+                testID="attachment-upload-btn"
+                disabled={store.attachmentBusy()}
+                onPress={() => store.uploadAttachment(item().id)}
+              />
+            </If>
+          </View>
+          <If
+            when={
+              !props.readOnly &&
+              store.pendingAttachmentDelete()?.cipherId === item().id
+            }
+          >
+            <View testID="attachment-delete-confirm-box" style={{ gap: 6, paddingVertical: 4 }}>
+              <Text style={{ color: palette().popups.text, fontSize: store.type().xs }}>
+                {`Delete attachment "${store.pendingAttachmentDelete()?.filename ?? ""}"? This cannot be undone.`}
+              </Text>
+              <View style={{ flexDirection: "row", gap: 6 }}>
+                <SmallButton
+                  label="Delete"
+                  testID="attachment-delete-confirm"
+                  disabled={store.attachmentBusy()}
+                  onPress={store.confirmDeleteAttachment}
+                />
+                <SmallButton
+                  label="Cancel"
+                  testID="attachment-delete-cancel"
+                  onPress={store.cancelDeleteAttachment}
+                />
+              </View>
+            </View>
+          </If>
           <Each of={item().attachments} key="index">
             {(file) => (
               <View style={{ gap: 8 }}>
@@ -702,6 +738,16 @@ function InspectorSections(props: { item: () => InspectorView; readOnly?: boolea
                       label="Download attachment"
                       icon="download"
                       onPress={() => store.saveAttachment(item().id, file().id)}
+                    />
+                  </If>
+                  <If when={!props.readOnly && store.hasDaemonCapability("attachment_delete")}>
+                    <GhostIconButton
+                      testID={`delete-attachment-${file().id}`}
+                      label="Delete attachment"
+                      icon="trash"
+                      onPress={() =>
+                        store.requestDeleteAttachment(item().id, file().id, file().filename)
+                      }
                     />
                   </If>
                 </View>

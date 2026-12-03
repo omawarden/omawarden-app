@@ -1365,6 +1365,125 @@ impl OmawardenBridge {
         engine::ui_prefs().update(input)
     }
 
+    /// Upload a local file as an attachment on `cipher_id` (path only, never file bytes).
+    pub fn upload_attachment(cipher_id: String, file_path: String) -> AttachmentOutcomeView {
+        let mk = |ok: bool, filename: Option<String>, error: Option<String>| AttachmentOutcomeView {
+            ok,
+            path: None,
+            filename,
+            is_image: false,
+            is_text: false,
+            text_content: None,
+            preview_data_url: None,
+            size: 0,
+            error,
+        };
+        let trimmed = file_path.trim().to_string();
+        if trimmed.is_empty() {
+            return mk(false, None, Some("Attachment file path is required.".to_string()));
+        }
+        let filename = std::path::Path::new(&trimmed)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("attachment")
+            .to_string();
+        if with_mock(|state| state.enabled) {
+            return with_mock(|state| {
+                let Some(item) = state.items.iter_mut().find(|item| item.id == cipher_id) else {
+                    return mk(false, Some(filename), Some("Cipher not found.".to_string()));
+                };
+                let att_id = format!("att-{}", item.attachments.len() + 1);
+                item.attachments.push(AttachmentView {
+                    id: att_id,
+                    filename: filename.clone(),
+                    size: 128,
+                    size_label: "128 B".to_string(),
+                });
+                mk(true, Some(filename), None)
+            });
+        }
+        match daemon(serde_json::json!({
+            "action": "attachment_upload",
+            "item_id": cipher_id,
+            "file_path": trimmed,
+        })) {
+            Some(resp) if resp.get("ok").and_then(Value::as_bool) == Some(true) => {
+                mk(true, Some(filename), None)
+            }
+            Some(resp) => mk(
+                false,
+                Some(filename),
+                resp.get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Could not upload attachment.".to_string())),
+            ),
+            None => mk(
+                false,
+                Some(filename),
+                Some("The Omawarden daemon is not running.".to_string()),
+            ),
+        }
+    }
+
+    /// Delete an attachment from `cipher_id`.
+    pub fn delete_attachment(cipher_id: String, attachment_id: String) -> AttachmentOutcomeView {
+        let mk = |ok: bool, filename: Option<String>, error: Option<String>| AttachmentOutcomeView {
+            ok,
+            path: None,
+            filename,
+            is_image: false,
+            is_text: false,
+            text_content: None,
+            preview_data_url: None,
+            size: 0,
+            error,
+        };
+        if with_mock(|state| state.enabled) {
+            return with_mock(|state| {
+                let Some(item) = state.items.iter_mut().find(|item| item.id == cipher_id) else {
+                    return mk(false, None, Some("Cipher not found.".to_string()));
+                };
+                let before = item.attachments.len();
+                let mut removed_name = String::new();
+                item.attachments.retain(|att| {
+                    if att.id == attachment_id {
+                        removed_name = att.filename.clone();
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if item.attachments.len() == before {
+                    return mk(false, None, Some("Attachment not found.".to_string()));
+                }
+                mk(true, Some(removed_name), None)
+            });
+        }
+        match daemon(serde_json::json!({
+            "action": "attachment_delete",
+            "item_id": cipher_id,
+            "attachment_id": attachment_id,
+        })) {
+            Some(resp) if resp.get("ok").and_then(Value::as_bool) == Some(true) => {
+                mk(true, None, None)
+            }
+            Some(resp) => mk(
+                false,
+                None,
+                resp.get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Could not delete attachment.".to_string())),
+            ),
+            None => mk(
+                false,
+                None,
+                Some("The Omawarden daemon is not running.".to_string()),
+            ),
+        }
+    }
+
     /// List real folders from the engine with their engine IDs.
     pub fn list_folders() -> Vec<FolderOptionView> {
         if with_mock(|state| state.enabled) {

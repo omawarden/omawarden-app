@@ -3758,6 +3758,33 @@ test("editing another field leaves the untouched password alone", async () => {
   await app.waitFor(`text:hunter2`);
 });
 
+test("attachments support upload and confirmed delete and hide when capabilities are absent", async () => {
+  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
+  await app.press("id:cipher-row-login1");
+  expect(app.shows("id:attachment-upload-btn")).toBe(true);
+  expect(app.shows("id:delete-attachment-att1")).toBe(true);
+
+  // Upload via mock file picker
+  await app.press("id:attachment-upload-btn");
+  await app.waitFor("text:Attachments (2)");
+
+  // Delete with confirmation
+  await app.press("id:delete-attachment-att1");
+  await app.waitFor("id:attachment-delete-confirm-box");
+  await app.press("id:attachment-delete-confirm");
+  await app.waitFor("text:Attachments (1)");
+
+  // Absent capabilities hide upload and delete entries
+  const restricted = await openMock({
+    phase: "unlocked",
+    items: [LOGIN_ITEM],
+    capabilities: ["shared_lock_epoch", "vault_get"],
+  });
+  await restricted.press("id:cipher-row-login1");
+  expect(restricted.shows("id:attachment-upload-btn")).toBe(false);
+  expect(restricted.shows("id:delete-attachment-att1")).toBe(false);
+});
+
 test("folders are managed by engine id, hidden without folder_crud, and items can move between folders", async () => {
   const app = await openExpanded({
     phase: "unlocked",

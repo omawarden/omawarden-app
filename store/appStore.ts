@@ -236,6 +236,78 @@ export const cipherFormHasStoredTotp = signal(false);
 /** Whether the user chose Remove on the stored TOTP seed (withdrawn on typing). */
 export const cipherFormTotpRemoved = signal(false);
 /** Form-local reveal toggle for the TOTP seed input; never consults re-prompt. */
+export const attachmentBusy = signal(false);
+export const pendingAttachmentDelete = signal<{
+  cipherId: string;
+  attachmentId: string;
+  filename: string;
+} | null>(null);
+
+export function uploadAttachment(cipherId: string, explicitPath?: string): void {
+  if (!hasDaemonCapability("attachment_upload")) return;
+  if (attachmentBusy()) {
+    notify("An attachment operation is already in progress.", "info");
+    return;
+  }
+  const path = explicitPath ?? pickFile("Attach File");
+  if (!path) return;
+  attachmentBusy.set(true);
+  const res = OmawardenBridge.uploadAttachment(cipherId, path);
+  attachmentBusy.set(false);
+  if (res.ok) {
+    rawItems.update((rows) =>
+      rows.map((r) => (r.id === cipherId ? { ...r, attachmentCount: r.attachmentCount + 1 } : r)),
+    );
+    refreshInspector();
+    notify(`Uploaded ${res.filename}.`, "success");
+  } else {
+    notify(res.error ?? "Could not upload attachment.", "error");
+  }
+}
+
+export function requestDeleteAttachment(
+  cipherId: string,
+  attachmentId: string,
+  filename: string,
+): void {
+  if (!hasDaemonCapability("attachment_delete")) return;
+  if (attachmentBusy()) {
+    notify("An attachment operation is already in progress.", "info");
+    return;
+  }
+  pendingAttachmentDelete.set({ cipherId, attachmentId, filename });
+}
+
+export function cancelDeleteAttachment(): void {
+  pendingAttachmentDelete.set(null);
+}
+
+export function confirmDeleteAttachment(): void {
+  const pending = pendingAttachmentDelete();
+  if (!pending) return;
+  if (attachmentBusy()) {
+    notify("An attachment operation is already in progress.", "info");
+    return;
+  }
+  attachmentBusy.set(true);
+  const res = OmawardenBridge.deleteAttachment(pending.cipherId, pending.attachmentId);
+  attachmentBusy.set(false);
+  pendingAttachmentDelete.set(null);
+  if (res.ok) {
+    rawItems.update((rows) =>
+      rows.map((r) =>
+        r.id === pending.cipherId
+          ? { ...r, attachmentCount: Math.max(0, r.attachmentCount - 1) }
+          : r,
+      ),
+    );
+    refreshInspector();
+    notify(`Deleted ${pending.filename}.`, "success");
+  } else {
+    notify(res.error ?? "Could not delete attachment.", "error");
+  }
+}
+
 export const engineFolders = signal<FolderOptionView[]>([]);
 export const folderFormMode = signal<"none" | "create" | "rename" | "delete">("none");
 export const folderFormTargetId = signal<string | null>(null);
