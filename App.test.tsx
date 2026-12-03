@@ -3828,7 +3828,8 @@ test("organization and collection scopes key by id, enforce permission flags, an
   // Two orgs with the same display name stay distinct by engine id.
   expect(app.shows("id:nav-vault-org:org-1")).toBe(true);
   expect(app.shows("id:nav-vault-org:org-2")).toBe(true);
-  expect(app.shows("id:nav-vault-collection:col-1")).toBe(true);
+  expect(app.shows("id:nav-vault-collection:col-1")).toBe(false);
+  expect(app.shows("id:nav-collection-col-1")).toBe(true);
 
   // Permission flags on read-only / view_password: false org cipher.
   await app.press("id:cipher-row-org-item-1");
@@ -4686,4 +4687,281 @@ test("Ctrl+D soft-deletes in active vault and opens permanent-delete confirmatio
   await app.press("id:cipher-delete-confirm");
   await app.waitFor("id:cipher-delete-modal", { state: "gone" });
   expect(app.shows("id:cipher-row-ssh1")).toBe(false);
+});
+
+test("sidebar renders COLLECTIONS below FOLDERS with live counts and hides it when empty or in Personal", async () => {
+  const app = await openExpanded({
+    phase: "unlocked",
+    organizations: [
+      { id: "org-1", name: "Acme" },
+      { id: "org-2", name: "Globex" },
+    ],
+    collections: [
+      { id: "col-1", organizationId: "org-1", name: "Engineering" },
+      { id: "col-2", organizationId: "org-1", name: "Ops" },
+      { id: "col-3", organizationId: "org-2", name: "Finance" },
+    ],
+    items: [
+      {
+        id: "personal-1",
+        title: "Personal Login",
+        category: "login",
+        username: "me",
+        password: "secret",
+      },
+      {
+        id: "org-1-eng",
+        title: "Acme Build Server",
+        category: "login",
+        username: "ci",
+        organization: "Acme",
+        organizationId: "org-1",
+        collectionIds: ["col-1"],
+      },
+      {
+        id: "org-2-fin",
+        title: "Globex Billing",
+        category: "card",
+        organization: "Globex",
+        organizationId: "org-2",
+        collectionIds: ["col-3"],
+      },
+    ],
+  });
+
+  // VAULTS contains only All Vaults, Personal, and organizations — no collection rows.
+  expect(app.shows("id:nav-vault-all")).toBe(true);
+  expect(app.shows("id:nav-vault-personal")).toBe(true);
+  expect(app.shows("id:nav-vault-org:org-1")).toBe(true);
+  expect(app.shows("id:nav-vault-org:org-2")).toBe(true);
+  expect(app.shows("id:nav-vault-collection:col-1")).toBe(false);
+  expect(app.shows("id:nav-vault-collection:col-2")).toBe(false);
+  expect(app.shows("id:nav-vault-collection:col-3")).toBe(false);
+
+  // COLLECTIONS renders below FOLDERS with no "All Collections" reset row.
+  const texts = app.texts();
+  const foldersIdx = texts.indexOf("FOLDERS");
+  const collectionsIdx = texts.indexOf("COLLECTIONS");
+  expect(foldersIdx).toBeGreaterThanOrEqual(0);
+  expect(collectionsIdx).toBeGreaterThan(foldersIdx);
+  expect(texts).not.toContain("All Collections");
+
+  // All collections (including 0-item Ops) render keyed by stable engine id with live counts.
+  expect(app.shows("id:nav-collection-col-1")).toBe(true);
+  expect(app.shows("id:nav-collection-col-2")).toBe(true);
+  expect(app.shows("id:nav-collection-col-3")).toBe(true);
+  const trashIdx = texts.indexOf("Trash");
+  expect(texts.slice(collectionsIdx, trashIdx)).toEqual([
+    "COLLECTIONS",
+    "Engineering",
+    "1",
+    "Ops",
+    "0",
+    "Finance",
+    "1",
+  ]);
+
+  // Selecting Personal hides the entire COLLECTIONS section.
+  await app.press("id:nav-vault-personal");
+  expect(app.texts()).not.toContain("COLLECTIONS");
+  expect(app.shows("id:nav-collection-col-1")).toBe(false);
+  expect(app.shows("id:nav-collection-col-2")).toBe(false);
+  expect(app.shows("id:nav-collection-col-3")).toBe(false);
+
+  // An account with no collections omits COLLECTIONS completely.
+  const personalOnly = await openExpanded({
+    phase: "unlocked",
+    items: [LOGIN_ITEM],
+  });
+  expect(personalOnly.texts()).not.toContain("COLLECTIONS");
+});
+
+test("collections filter items within the active Vault, narrow by organization, and reset on incompatible Vault switch", async () => {
+  const app = await openExpanded({
+    phase: "unlocked",
+    organizations: [
+      { id: "org-1", name: "Acme" },
+      { id: "org-2", name: "Globex" },
+    ],
+    collections: [
+      { id: "col-1", organizationId: "org-1", name: "Engineering" },
+      { id: "col-2", organizationId: "org-1", name: "Ops" },
+      { id: "col-3", organizationId: "org-2", name: "Finance" },
+    ],
+    items: [
+      {
+        id: "personal-1",
+        title: "Personal Login",
+        category: "login",
+        username: "me",
+      },
+      {
+        id: "org-1-eng",
+        title: "Acme Build Server",
+        category: "login",
+        username: "ci",
+        organization: "Acme",
+        organizationId: "org-1",
+        collectionIds: ["col-1"],
+      },
+      {
+        id: "org-1-ops",
+        title: "Acme Pager",
+        category: "secureNote",
+        organization: "Acme",
+        organizationId: "org-1",
+        collectionIds: ["col-2"],
+      },
+      {
+        id: "org-2-fin",
+        title: "Globex Billing",
+        category: "card",
+        organization: "Globex",
+        organizationId: "org-2",
+        collectionIds: ["col-3"],
+      },
+    ],
+  });
+
+  // In All Vaults, selecting Engineering filters to its items only.
+  await app.press("id:nav-collection-col-1");
+  expect(app.shows("id:cipher-row-org-1-eng")).toBe(true);
+  expect(app.shows("id:cipher-row-org-1-ops")).toBe(false);
+  expect(app.shows("id:cipher-row-org-2-fin")).toBe(false);
+  expect(app.shows("id:cipher-row-personal-1")).toBe(false);
+  expect(app.viewStyle("id:nav-collection-col-1")?.backgroundColor).toBeTruthy();
+
+  // Switching to Acme (which owns col-1) narrows COLLECTIONS to Acme's collections
+  // and keeps col-1 active.
+  await app.press("id:nav-vault-org:org-1");
+  expect(app.shows("id:nav-collection-col-1")).toBe(true);
+  expect(app.shows("id:nav-collection-col-2")).toBe(true);
+  expect(app.shows("id:nav-collection-col-3")).toBe(false);
+  expect(app.viewStyle("id:nav-collection-col-1")?.backgroundColor).toBeTruthy();
+  expect(app.shows("id:cipher-row-org-1-eng")).toBe(true);
+  expect(app.shows("id:cipher-row-org-1-ops")).toBe(false);
+
+  // Switching to Globex (which does NOT own col-1) clears the collection filter
+  // and narrows COLLECTIONS to Globex's collections.
+  await app.press("id:nav-vault-org:org-2");
+  expect(app.shows("id:nav-collection-col-1")).toBe(false);
+  expect(app.shows("id:nav-collection-col-2")).toBe(false);
+  expect(app.shows("id:nav-collection-col-3")).toBe(true);
+  expect(app.viewStyle("id:nav-collection-col-3")?.backgroundColor).toBeUndefined();
+  expect(app.shows("id:cipher-row-org-2-fin")).toBe(true);
+
+  // Selecting col-3 then switching to Personal clears the collection filter and hides COLLECTIONS.
+  await app.press("id:nav-collection-col-3");
+  expect(app.viewStyle("id:nav-collection-col-3")?.backgroundColor).toBeTruthy();
+  await app.press("id:nav-vault-personal");
+  expect(app.shows("id:nav-collection-col-3")).toBe(false);
+  expect(app.shows("id:cipher-row-personal-1")).toBe(true);
+});
+
+test("COLLECTIONS is mutually exclusive with FOLDERS, toggles off on re-click/reset, and dims/leaves in Trash", async () => {
+  const app = await openExpanded({
+    phase: "unlocked",
+    organizations: [{ id: "org-1", name: "Acme" }],
+    collections: [
+      { id: "col-1", organizationId: "org-1", name: "Engineering" },
+      { id: "col-2", organizationId: "org-1", name: "Ops" },
+    ],
+    folders: [{ id: "fid-1", name: "Work" }],
+    items: [
+      {
+        id: "work-item",
+        title: "Work Folder Login",
+        category: "login",
+        username: "me",
+        folder: "Work",
+        folderId: "fid-1",
+      },
+      {
+        id: "org-1-eng",
+        title: "Acme Build Server",
+        category: "login",
+        username: "ci",
+        organization: "Acme",
+        organizationId: "org-1",
+        collectionIds: ["col-1"],
+      },
+      {
+        id: "org-1-ops",
+        title: "Acme Pager",
+        category: "secureNote",
+        organization: "Acme",
+        organizationId: "org-1",
+        collectionIds: ["col-2"],
+      },
+      TRASHED_ITEM,
+    ],
+  });
+
+  // Initially All Folders is highlighted.
+  expect(app.viewStyle("id:nav-folder-all")?.backgroundColor).toBeTruthy();
+
+  // Pick a folder, then pick a collection: folder clears, All Folders unhighlights.
+  await app.press("id:nav-folder-fid-1");
+  expect(app.shows("id:cipher-row-work-item")).toBe(true);
+  expect(app.shows("id:cipher-row-org-1-eng")).toBe(false);
+  expect(app.viewStyle("id:nav-folder-fid-1")?.backgroundColor).toBeTruthy();
+
+  await app.press("id:nav-collection-col-1");
+  expect(app.shows("id:cipher-row-org-1-eng")).toBe(true);
+  expect(app.shows("id:cipher-row-work-item")).toBe(false);
+  expect(app.viewStyle("id:nav-collection-col-1")?.backgroundColor).toBeTruthy();
+  expect(app.viewStyle("id:nav-folder-fid-1")?.backgroundColor).toBeUndefined();
+  expect(app.viewStyle("id:nav-folder-all")?.backgroundColor).toBeUndefined();
+
+  // Picking a folder clears the active collection.
+  await app.press("id:nav-folder-fid-1");
+  expect(app.shows("id:cipher-row-work-item")).toBe(true);
+  expect(app.shows("id:cipher-row-org-1-eng")).toBe(false);
+  expect(app.viewStyle("id:nav-collection-col-1")?.backgroundColor).toBeUndefined();
+
+  // Picking a collection then clicking All Folders clears the collection.
+  await app.press("id:nav-collection-col-1");
+  expect(app.shows("id:cipher-row-org-1-eng")).toBe(true);
+  expect(app.shows("id:cipher-row-org-1-ops")).toBe(false);
+  await app.press("id:nav-folder-all");
+  expect(app.shows("id:cipher-row-work-item")).toBe(true);
+  expect(app.shows("id:cipher-row-org-1-eng")).toBe(true);
+  expect(app.shows("id:cipher-row-org-1-ops")).toBe(true);
+  expect(app.viewStyle("id:nav-collection-col-1")?.backgroundColor).toBeUndefined();
+  expect(app.viewStyle("id:nav-folder-all")?.backgroundColor).toBeTruthy();
+
+  // Re-clicking the currently selected collection clears it.
+  await app.press("id:nav-collection-col-1");
+  expect(app.shows("id:cipher-row-org-1-ops")).toBe(false);
+  await app.press("id:nav-collection-col-1");
+  expect(app.shows("id:cipher-row-work-item")).toBe(true);
+  expect(app.shows("id:cipher-row-org-1-eng")).toBe(true);
+  expect(app.shows("id:cipher-row-org-1-ops")).toBe(true);
+  expect(app.viewStyle("id:nav-collection-col-1")?.backgroundColor).toBeUndefined();
+  expect(app.viewStyle("id:nav-folder-all")?.backgroundColor).toBeTruthy();
+
+  // Clicking the active Vault row clears the collection filter.
+  await app.press("id:nav-collection-col-1");
+  expect(app.shows("id:cipher-row-org-1-ops")).toBe(false);
+  await app.press("id:nav-vault-all");
+  expect(app.shows("id:cipher-row-work-item")).toBe(true);
+  expect(app.shows("id:cipher-row-org-1-eng")).toBe(true);
+  expect(app.shows("id:cipher-row-org-1-ops")).toBe(true);
+  expect(app.viewStyle("id:nav-collection-col-1")?.backgroundColor).toBeUndefined();
+  expect(app.viewStyle("id:nav-folder-all")?.backgroundColor).toBeTruthy();
+
+  // In Trash, COLLECTIONS rows dim and do not highlight; clicking a collection
+  // (even the one previously active) leaves Trash and activates that collection.
+  await app.press("id:nav-collection-col-1");
+  await app.press("id:nav-trash");
+  expect(app.shows("id:cipher-row-trashed1")).toBe(true);
+  expect(app.viewStyle("id:nav-collection-col-1")?.backgroundColor).toBeUndefined();
+  expect(app.viewStyle("id:nav-collection-col-1")?.effectiveOpacity).toBeLessThan(1);
+
+  await app.press("id:nav-collection-col-1");
+  expect(app.shows("id:cipher-row-trashed1")).toBe(false);
+  expect(app.shows("id:cipher-row-org-1-eng")).toBe(true);
+  expect(app.shows("id:cipher-row-org-1-ops")).toBe(false);
+  expect(app.viewStyle("id:nav-collection-col-1")?.effectiveOpacity).toBe(1);
+  expect(app.viewStyle("id:nav-collection-col-1")?.backgroundColor).toBeTruthy();
 });
