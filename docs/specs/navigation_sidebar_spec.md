@@ -51,6 +51,8 @@ and the two content panes:
 │ FOLDERS    │              │              │
 │  All       │              │              │
 │  Work      │              │              │
+│ COLLECTIONS│  (when non-empty)           │
+│  Eng       │              │              │
 ├────────────┤              │              │
 │  Trash     │              │              │
 ├────────────┤              │              │
@@ -87,32 +89,45 @@ the foot does and does not scroll away with a long folder list.
 **Head** — the app icon (`assets/icon.png`, imported as an asset, 28pt scaled by
 `scaleLength`) beside the word `Omawarden`. Neither is a control.
 
-**Middle** — one `Scroll` (`flex: 1`), because the folder list has no bound,
-holding two labelled groups:
+**Middle** — one `Scroll` (`flex: 1`), because the folder and collection lists
+have no bound, holding two always-rendered labelled groups (`VAULTS` and
+`FOLDERS`) and one conditional group (`COLLECTIONS`):
 
-- `VAULTS`: every `snapshot.scopes` entry in projection order — `All Vaults`
-  (`shield`), `My Vault` (`user`), then one row per organization (`building`)
-  and one per collection. Each row carries its count.
-- `FOLDERS`: an `All Folders` reset row (`folderId === null`) followed by the
-  folders the active vault holds (`folderOptions`), each with its count. The
-  reset row's count is the active vault's own total (`scopeRowCount`).
+- `VAULTS`: every `scopeOptions` entry in projection order — `All Vaults`
+  (`shield`), `My Vault` (`user`), then one row per organization (`building`,
+  `org:<id>`). Collections are not part of `VAULTS`. Each row carries its count.
+- `FOLDERS`: an `All Folders` reset row (active when both `folderId === null`
+  and `collectionId === null`) followed by the folders the active vault holds
+  (`folderOptions`), each with its count. The reset row's count is the active
+  vault's own total (`scopeRowCount`).
+- `COLLECTIONS` (conditional): rendered directly below `FOLDERS` only when
+  `collectionOptions` is non-empty (the active vault holds at least one
+  collection). When empty — including when `My Vault` (`personal`) is selected
+  or the user has no organization collections — the entire group (heading and
+  rows) is hidden with no placeholder. It has no `All Collections` reset row;
+  each row renders the Lucide `playing-cards-fan` vector icon, its display name,
+  and its live item count in the active vault (including 0-item collections).
 
-A folder belongs to the vaults whose rows carry it, so the `FOLDERS` group
-follows the selected vault: picking `Acme` lists Acme's folders only, and the
-personal vault lists its own. A folder held only by the previous vault is
-dropped when the vault changes, so the list cannot empty out under a row that
-is no longer drawn. Both the sidebar and the collapsed dropdown read the same
-live derivation, which keeps the two from disagreeing.
+Both `FOLDERS` and `COLLECTIONS` follow the selected vault: `All Vaults` lists
+collections across all organizations, an organization lists only its own folders
+and collections, and `My Vault` (`personal`) lists only its own folders and no
+collections. A folder or collection not held by the newly selected vault is
+dropped on scope change, so the list cannot empty out under a row that is no
+longer drawn. Both the sidebar and the collapsed `ScopeDropdown` read the same
+live derivations (`scopeOptions`, `folderOptions`, `collectionOptions`), keeping
+the two layouts in sync.
 
-Scope rows are keyed by id and labelled by name: `org:<id>` and
-`collection:<id>` (ADR 0008). An organization rename changes the label, not the
-selection or its testID, and two organizations that share a display name remain
-two rows.
+Scope and collection rows are keyed by engine id and labelled by name (ADR
+0008): organizations use `org:<id>` in `VAULTS`, and collections use their raw
+engine id in `COLLECTIONS` (`nav-collection-<id>`). Renaming an organization or
+collection changes its label, not its selection or testID, and two entries that
+share a display name remain two rows.
 
-Both groups are always rendered, and the `FOLDERS` heading stays even when the
-active vault holds none: the `All Folders` reset row is the group's fallback, so
-an empty vault shows that row alone and never a "no folders" hint beside it. The
-shape does not move when a sync or a vault change brings folders.
+`VAULTS` and `FOLDERS` are always rendered, and the `FOLDERS` heading stays even
+when the active vault holds no folders: the `All Folders` reset row is the
+group's fallback, so an empty vault shows that row alone and never a "no
+folders" hint beside it. By contrast, `COLLECTIONS` is omitted completely when
+empty so personal-only users see no extra heading.
 
 **Trash** — the Trash row (`trash` glyph, count from `trashCount()`) alone,
 straight after the scrolling list and with no rule above it. It is the last place
@@ -126,16 +141,42 @@ settings.
 
 ## Selection Rules
 
-- Vault and folder are independent dimensions and may both be highlighted: a
-  vault row selects `scopeId`, a folder row selects `folderId`, and the list
-  shows their intersection, exactly as the current dropdown's columns do.
-- Trash is a view, not a scope. While `vaultView() === "trash"` neither group's
-  rows highlight, and both groups are drawn at reduced opacity to say that the
-  filters do not apply. The folder rows stay clickable: picking one leaves the
-  Trash through the store's existing `setFolder`, which calls `leaveTrash()`.
-- Every row click goes through the store's existing entry points —
-  `setScope`, `setFolder`, `openTrash` — so the Inspector Form's leave guard
-  (`guardCipherFormLeave`) keeps working unchanged.
+- Vault (`scopeId`) is the top-level scope; `FOLDERS` (`folderId`) and
+  `COLLECTIONS` (`collectionId`) each intersect with the active vault and are
+  **mutually exclusive** with one another:
+  - Picking a folder (or `All Folders`) clears `collectionId` to `null`.
+  - Picking a collection clears `folderId` to `null` (so `All Folders` is no
+    longer highlighted) and filters the active vault to items in that
+    collection. Clicking the already-active collection while in the active view
+    toggles it off (`collectionId` → `null`), returning `All Folders` to active.
+  - Switching vaults drops any active folder or collection not held by the new
+    vault (switching to `My Vault` always clears the active collection).
+    Re-clicking the already-active vault also clears any active collection.
+- Trash is a view, not a scope. While `vaultView() === "trash"` none of the
+  three groups (`VAULTS`, `FOLDERS`, `COLLECTIONS`) highlight, and all three are
+  drawn at reduced opacity to say that the filters do not apply. Folder and
+  collection rows stay clickable: picking one leaves the Trash through
+  `setFolder` or `setCollection` (which calls `leaveTrash()`), activating that
+  folder or collection rather than toggling it off.
+- Every row click goes through the store's existing entry points — `setScope`,
+  `setFolder`, `setCollection`, `openTrash` — so the Inspector Form's leave
+  guard (`guardCipherFormLeave`) keeps working unchanged.
+
+## Collapsed Scope Dropdown Parity
+
+When the sidebar is collapsed (or forced collapsed on narrow windows),
+`ScopeDropdown` mirrors the same filtering model:
+
+- `Vault Scope` lists `scopeOptions` (`all`, `personal`, `org:<id>`) without
+  collections.
+- `Folders` and `Collections` render only while `vaultView() === "active"`.
+- `Collections` renders conditionally only when `collectionOptions().length > 0`
+  (hidden completely when empty or when `My Vault` is selected), listing each
+  collection with its live count and `testID` `scope-collection-<id>`.
+- Folder/Collection mutual exclusion, toggle-off on re-clicking the active
+  collection, and `All Folders` active state (`folderId === null && collectionId
+  === null`) behave identically to the expanded sidebar because both surfaces
+  call the same store actions.
 
 ## Expanded vs Collapsed
 
@@ -267,18 +308,22 @@ Stable contract, whatever the layout does:
 | `nav-sidebar` | the sidebar column |
 | `nav-sidebar-toggle` | the expand/collapse button in the search row |
 | `nav-app-icon`, `nav-app-name` | the head's image and label |
-| `nav-vault-<scopeId>` | a vault row (ids are `all`, `personal`, `org:<id>`, `collection:<id>`) |
+| `nav-vault-<scopeId>` | a vault row (ids are `all`, `personal`, `org:<id>`) |
 | `nav-folder-<folderId>`, `nav-folder-all` | a folder row, and the reset row |
+| `nav-collection-<id>` | a collection row in the `COLLECTIONS` group (raw engine id) |
+| `scope-collection-<id>` | a collection row in the collapsed `ScopeDropdown` (raw engine id) |
 | `nav-trash` | the Trash row |
 | `nav-user` | the account row |
 | `nav-settings` | the settings gear |
 
 Row testIDs mirror the dropdown's convention verbatim: the raw option id is
 appended after the prefix, colons and all. An organization whose id is `org:1`
-is `nav-vault-org:1`, just as its dropdown row is `scope-org:1`; a collection is
-`nav-vault-collection:1`. The id is never the display name, so a renamed
-organization keeps its testID. A folder is `nav-folder-folder:Work`. The reset
-row is the one fixed name, `nav-folder-all`, matching `scope-folder-all`.
+is `nav-vault-org:1`, just as its dropdown row is `scope-org:1`. A collection
+whose engine id is `col-1` is `nav-collection-col-1` in the sidebar and
+`scope-collection-col-1` in `ScopeDropdown`. The id is never the display name,
+so a renamed organization or collection keeps its testID. A folder is
+`nav-folder-folder:Work`. The reset row is the one fixed name, `nav-folder-all`,
+matching `scope-folder-all`.
 
 `category-*`, `scope-trigger`, `scope-*`, `footer-bar` and the rest keep their
 current names, so existing selectors stay valid.
@@ -355,8 +400,6 @@ current names, so existing selectors stay valid.
 
 - No rail or icon-only collapsed state.
 - No keyboard shortcut for jumping into the sidebar's groups.
-- No collections group: the projection yields `all`, `personal` and
-  organizations only, and `collection:` scopes are not produced today.
 - No sidebar in the login, two-factor, locked, or dependency-check phases; it
   exists only in `VaultWorkspace`.
 - No animation on expand/collapse. `ResizablePanelGroup` documents no

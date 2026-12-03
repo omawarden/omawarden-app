@@ -17,14 +17,26 @@ file and queries the system keyring. It must never run on a click or keystroke.
 
 The cheap, derived subset of a `VaultSnapshot` produced entirely in memory. In
 the TSX store, `filteredItems()` recomputes from `rawItems` (the cached
-`allItems`) plus the category, scope, folder, and search signals, using the same
-subsequence fuzzy scorer as the Rust engine. `visibleItems()` then applies the
-render window (`visibleLimit`). The folder options (`folderOptions`) and the
-active vault's total (`scopeRowCount`) are derived the same way, so a scope
-switch re-lists the folders of the vault it picked instead of the folders of the
-vault it left. Filtering a `FilterProjection` performs **zero IPC**, **zero
+`allItems`) plus the category, scope, folder, collection, and search signals,
+using the same subsequence fuzzy scorer as the Rust engine. `visibleItems()`
+then applies the render window (`visibleLimit`). The folder options
+(`folderOptions`), the collection options (`collectionOptions`), and the active
+vault's total (`scopeRowCount`) are derived the same way, so a scope switch
+re-lists the folders and collections of the vault it picked instead of the vault
+it left. Folder and collection filters are mutually exclusive: picking one
+clears the other. Filtering a `FilterProjection` performs **zero IPC**, **zero
 keyring lookups**, and **zero `snapshot.set()`** calls, so switching tabs or
 typing in the search box only re-renders the list rows.
+
+## Collection
+
+An organization-owned grouping of shared vault items, identified by its stable
+engine id rather than its display name. Collections are scoped to the active
+vault — personal vaults hold none, an organization shows its own, and All Vaults
+lists collections across every organization — and filtering by a collection is
+mutually exclusive with filtering by a folder.
+
+_Avoid_: Vault Scope (for a collection), Shared Folder
 
 ## Trash
 
@@ -314,9 +326,12 @@ _Avoid_: Minimum Window Width, Layout Floor (for the window)
 ## Navigation Sidebar
 
 The standing navigation furniture on the left of the unlocked workspace: the
-app's icon and name, the vaults (organizations included), the folders, the Trash
-and the signed-in account with a settings gear. It is a full-height column of its
-own, so the search row and the category tabs stop at its right edge.
+app's icon and name, the vaults (organizations included), the folders, the
+conditional `COLLECTIONS` group (shown below folders only when the active vault
+has at least one collection, with folder and collection selection mutually
+exclusive), the Trash, and the signed-in account with a settings gear. It is a
+full-height column of its own, so the search row and the category tabs stop at
+its right edge.
 
 Expanded, it costs `NAV_SIDEBAR_WIDTH` 240 points, which is what raises the
 window the workspace lays out at with the sidebar from 900 to
@@ -330,9 +345,10 @@ the search row's far left is the one control that brings it back, and `Ctrl+\`
 does the same.
 
 It replaces the scope dropdown and the Trash row for as long as it is expanded:
-picking a vault or a folder is a navigation, not a transient panel over the
-workspace. The collapsed layout keeps the dropdown, so there is always one way to
-every filter and only one at a time.
+picking a vault, folder, or collection is a navigation, not a transient panel
+over the workspace. The collapsed layout keeps the dropdown (including the same
+conditional collections list), so there is always one way to every filter and
+only one at a time.
 
 _Avoid_: Sidebar (bare), Rail, Navigation Drawer
 
