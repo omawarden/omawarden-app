@@ -4965,3 +4965,241 @@ test("COLLECTIONS is mutually exclusive with FOLDERS, toggles off on re-click/re
   expect(app.viewStyle("id:nav-collection-col-1")?.effectiveOpacity).toBe(1);
   expect(app.viewStyle("id:nav-collection-col-1")?.backgroundColor).toBeTruthy();
 });
+
+test("collapsed Scope Dropdown displays live Vault Scopes and conditional Collections with live counts", async () => {
+  const app = await openMock({
+    phase: "unlocked",
+    organizations: [
+      { id: "org-1", name: "Acme" },
+      { id: "org-2", name: "Globex" },
+    ],
+    collections: [
+      { id: "col-1", organizationId: "org-1", name: "Engineering" },
+      { id: "col-2", organizationId: "org-1", name: "Ops" },
+      { id: "col-3", organizationId: "org-2", name: "Finance" },
+    ],
+    items: [
+      {
+        id: "personal-1",
+        title: "Personal Login",
+        category: "login",
+        username: "me",
+        password: "secret",
+      },
+      {
+        id: "org-1-eng",
+        title: "Acme Build Server",
+        category: "login",
+        username: "ci",
+        organization: "Acme",
+        organizationId: "org-1",
+        collectionIds: ["col-1"],
+      },
+      {
+        id: "org-2-fin",
+        title: "Globex Billing",
+        category: "card",
+        organization: "Globex",
+        organizationId: "org-2",
+        collectionIds: ["col-3"],
+      },
+      TRASHED_ITEM,
+    ],
+  });
+
+  await app.press("id:scope-trigger");
+  expect(app.shows("id:scope-dropdown")).toBe(true);
+
+  // Vault Scope reflects live scopeOptions (organizations, no collection:* entries).
+  expect(app.shows("id:scope-all")).toBe(true);
+  expect(app.shows("id:scope-personal")).toBe(true);
+  expect(app.shows("id:scope-org:org-1")).toBe(true);
+  expect(app.shows("id:scope-org:org-2")).toBe(true);
+  expect(app.shows("id:scope-collection:col-1")).toBe(false);
+
+  // Collections section renders with live counts (including 0-item Ops) and no All Collections row.
+  const texts = app.texts();
+  const collectionsIdx = texts.indexOf("Collections");
+  expect(collectionsIdx).toBeGreaterThanOrEqual(0);
+  expect(texts).not.toContain("All Collections");
+  expect(app.shows("id:scope-collection-col-1")).toBe(true);
+  expect(app.shows("id:scope-collection-col-2")).toBe(true);
+  expect(app.shows("id:scope-collection-col-3")).toBe(true);
+  const hintIdx = texts.indexOf(
+    "Scope filters apply together with the category tabs and the search text.",
+  );
+  expect(texts.slice(collectionsIdx, hintIdx)).toEqual([
+    "Collections",
+    "Engineering",
+    "1",
+    "Ops",
+    "0",
+    "Finance",
+    "1",
+  ]);
+
+  // Switching to Personal hides the Collections section.
+  await app.press("id:scope-personal");
+  expect(app.shows("id:scope-dropdown")).toBe(false);
+  await app.press("id:scope-trigger");
+  expect(app.texts()).not.toContain("Collections");
+  expect(app.shows("id:scope-collection-col-1")).toBe(false);
+  expect(app.shows("id:scope-collection-col-2")).toBe(false);
+  expect(app.shows("id:scope-collection-col-3")).toBe(false);
+
+  // Returning to All Vaults then opening Trash hides Collections in Trash view.
+  await app.press("id:scope-all");
+  await app.press("id:scope-trigger");
+  await app.press("id:scope-trash");
+  await app.press("id:scope-trigger");
+  expect(app.texts()).not.toContain("Collections");
+  expect(app.shows("id:scope-collection-col-1")).toBe(false);
+
+  // An account with no collections omits Collections completely.
+  const personalOnly = await openMock({
+    phase: "unlocked",
+    items: [LOGIN_ITEM],
+  });
+  await personalOnly.press("id:scope-trigger");
+  expect(personalOnly.texts()).not.toContain("Collections");
+});
+
+test("collapsed Scope Dropdown supports Vault-scoped Collections and Folder/Collection mutual exclusion", async () => {
+  const app = await openMock({
+    phase: "unlocked",
+    organizations: [
+      { id: "org-1", name: "Acme" },
+      { id: "org-2", name: "Globex" },
+    ],
+    collections: [
+      { id: "col-1", organizationId: "org-1", name: "Engineering" },
+      { id: "col-2", organizationId: "org-1", name: "Ops" },
+      { id: "col-3", organizationId: "org-2", name: "Finance" },
+    ],
+    folders: [{ id: "fid-1", name: "Work" }],
+    items: [
+      {
+        id: "work-item",
+        title: "Work Folder Login",
+        category: "login",
+        username: "me",
+        folder: "Work",
+        folderId: "fid-1",
+      },
+      {
+        id: "org-1-eng",
+        title: "Acme Build Server",
+        category: "login",
+        username: "ci",
+        organization: "Acme",
+        organizationId: "org-1",
+        collectionIds: ["col-1"],
+      },
+      {
+        id: "org-1-ops",
+        title: "Acme Pager",
+        category: "secureNote",
+        organization: "Acme",
+        organizationId: "org-1",
+        collectionIds: ["col-2"],
+      },
+      {
+        id: "org-2-fin",
+        title: "Globex Billing",
+        category: "card",
+        organization: "Globex",
+        organizationId: "org-2",
+        collectionIds: ["col-3"],
+      },
+    ],
+  });
+
+  // Open dropdown and capture active vs inactive row background colors.
+  await app.press("id:scope-trigger");
+  const activeBg = app.viewStyle("id:scope-folder-all")?.backgroundColor;
+  const inactiveBg = app.viewStyle("id:scope-fid-1")?.backgroundColor;
+  expect(activeBg).toBeTruthy();
+  expect(inactiveBg).toBeTruthy();
+  expect(activeBg).not.toBe(inactiveBg);
+
+  // Pick a folder, then pick a collection: closes dropdown, filters items, clears folder, unhighlights All Folders.
+  await app.press("id:scope-fid-1");
+  expect(app.shows("id:scope-dropdown")).toBe(false);
+  expect(app.shows("id:cipher-row-work-item")).toBe(true);
+  expect(app.shows("id:cipher-row-org-1-eng")).toBe(false);
+
+  await app.press("id:scope-trigger");
+  await app.press("id:scope-collection-col-1");
+  expect(app.shows("id:scope-dropdown")).toBe(false);
+  expect(app.shows("id:cipher-row-org-1-eng")).toBe(true);
+  expect(app.shows("id:cipher-row-work-item")).toBe(false);
+  expect(app.shows("id:cipher-row-org-1-ops")).toBe(false);
+
+  await app.press("id:scope-trigger");
+  expect(app.viewStyle("id:scope-collection-col-1")?.backgroundColor).toBe(activeBg);
+  expect(app.viewStyle("id:scope-fid-1")?.backgroundColor).toBe(inactiveBg);
+  expect(app.viewStyle("id:scope-folder-all")?.backgroundColor).toBe(inactiveBg);
+
+  // Switching to Acme (owns col-1) narrows Collections and keeps col-1 active.
+  await app.press("id:scope-org:org-1");
+  expect(app.shows("id:cipher-row-org-1-eng")).toBe(true);
+  expect(app.shows("id:cipher-row-org-1-ops")).toBe(false);
+  await app.press("id:scope-trigger");
+  expect(app.shows("id:scope-collection-col-1")).toBe(true);
+  expect(app.shows("id:scope-collection-col-2")).toBe(true);
+  expect(app.shows("id:scope-collection-col-3")).toBe(false);
+  expect(app.viewStyle("id:scope-collection-col-1")?.backgroundColor).toBe(activeBg);
+
+  // Clicking the active Vault (Acme) clears the collection filter.
+  await app.press("id:scope-org:org-1");
+  expect(app.shows("id:cipher-row-org-1-eng")).toBe(true);
+  expect(app.shows("id:cipher-row-org-1-ops")).toBe(true);
+  await app.press("id:scope-trigger");
+  expect(app.viewStyle("id:scope-collection-col-1")?.backgroundColor).toBe(inactiveBg);
+  expect(app.viewStyle("id:scope-folder-all")?.backgroundColor).toBe(activeBg);
+
+  // Switching to Globex while col-1 is active clears the collection filter and narrows to Globex's collections.
+  await app.press("id:scope-collection-col-1");
+  await app.press("id:scope-trigger");
+  await app.press("id:scope-org:org-2");
+  expect(app.shows("id:cipher-row-org-2-fin")).toBe(true);
+  await app.press("id:scope-trigger");
+  expect(app.shows("id:scope-collection-col-1")).toBe(false);
+  expect(app.shows("id:scope-collection-col-3")).toBe(true);
+  expect(app.viewStyle("id:scope-collection-col-3")?.backgroundColor).toBe(inactiveBg);
+
+  // Return to All Vaults to test folder, All Folders, and re-click resets.
+  await app.press("id:scope-all");
+  await app.press("id:scope-trigger");
+  await app.press("id:scope-collection-col-1");
+  expect(app.shows("id:cipher-row-org-1-eng")).toBe(true);
+  expect(app.shows("id:cipher-row-work-item")).toBe(false);
+
+  // Selecting a folder clears the collection filter.
+  await app.press("id:scope-trigger");
+  await app.press("id:scope-fid-1");
+  expect(app.shows("id:cipher-row-work-item")).toBe(true);
+  expect(app.shows("id:cipher-row-org-1-eng")).toBe(false);
+
+  // Selecting All Folders clears the collection filter.
+  await app.press("id:scope-trigger");
+  await app.press("id:scope-collection-col-1");
+  await app.press("id:scope-trigger");
+  await app.press("id:scope-folder-all");
+  expect(app.shows("id:cipher-row-work-item")).toBe(true);
+  expect(app.shows("id:cipher-row-org-1-eng")).toBe(true);
+  expect(app.shows("id:cipher-row-org-1-ops")).toBe(true);
+
+  // Re-clicking the active collection clears the collection filter.
+  await app.press("id:scope-trigger");
+  await app.press("id:scope-collection-col-1");
+  expect(app.shows("id:cipher-row-org-1-ops")).toBe(false);
+  await app.press("id:scope-trigger");
+  await app.press("id:scope-collection-col-1");
+  expect(app.shows("id:cipher-row-work-item")).toBe(true);
+  expect(app.shows("id:cipher-row-org-1-eng")).toBe(true);
+  expect(app.shows("id:cipher-row-org-1-ops")).toBe(true);
+  await app.press("id:scope-trigger");
+  expect(app.viewStyle("id:scope-collection-col-1")?.backgroundColor).toBe(inactiveBg);
+  expect(app.viewStyle("id:scope-folder-all")?.backgroundColor).toBe(activeBg);
+});
