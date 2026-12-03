@@ -522,6 +522,200 @@ export function CipherEditor() {
                 style={{ ...inputStyle(), minHeight: 110 }}
               />
             </View>
+
+            <If
+              when={
+                store.hasDaemonCapability("cipher_mutation_v3") ||
+                store.hasDaemonCapability("cipher_mutation_v2")
+              }
+            >
+              <View testID="inspector-form-custom-fields" style={{ gap: 8 }}>
+                <View
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: palette().muted,
+                      fontSize: store.type().xs,
+                      fontWeight: 600,
+                    }}
+                  >
+                    Custom Fields
+                  </Text>
+                  <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
+                    <ActionButton
+                      label="+ Text"
+                      testID="inspector-form-add-field-text"
+                      disabled={busy()}
+                      onPress={() => store.addCipherCustomField("text")}
+                    />
+                    <ActionButton
+                      label="+ Hidden"
+                      testID="inspector-form-add-field-hidden"
+                      disabled={busy()}
+                      onPress={() => store.addCipherCustomField("hidden")}
+                    />
+                    <ActionButton
+                      label="+ Boolean"
+                      testID="inspector-form-add-field-boolean"
+                      disabled={busy()}
+                      onPress={() => store.addCipherCustomField("boolean")}
+                    />
+                  </View>
+                </View>
+
+                <Each of={store.cipherFormCustomFields()} key={(f) => f.id}>
+                  {(field, index) => (
+                    <View
+                      testID={`inspector-form-field-row-${index()}`}
+                      style={{
+                        gap: 6,
+                        padding: 8,
+                        borderRadius: 6,
+                        borderWidth: 1,
+                        borderColor: palette().popups.border,
+                      }}
+                    >
+                      <If when={field().kind === "linked"}>
+                        <View
+                          style={{
+                            flexDirection: "row",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 8,
+                          }}
+                        >
+                          <View style={{ flex: 1, minWidth: 0 }}>
+                            <Text
+                              style={{
+                                color: palette().popups.text,
+                                fontSize: store.type().base,
+                                fontWeight: 500,
+                              }}
+                            >
+                              {field().name}
+                            </Text>
+                            <Text
+                              testID={`inspector-form-field-linked-${index()}`}
+                              style={{
+                                color: palette().muted,
+                                fontSize: store.type().xs,
+                              }}
+                            >
+                              Linked field (read-only)
+                            </Text>
+                          </View>
+                          <ActionButton
+                            label="Remove"
+                            testID={`inspector-form-field-remove-${index()}`}
+                            tone="danger"
+                            disabled={busy()}
+                            onPress={() => store.removeCipherCustomField(field().id)}
+                          />
+                        </View>
+                      </If>
+                      <If when={field().kind !== "linked"}>
+                        <View style={{ gap: 6 }}>
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                            <Input
+                              testID={`inspector-form-field-name-${index()}`}
+                              value={field().name}
+                              placeholder="Field name"
+                              readonly={busy()}
+                              autoCapitalize="none"
+                              autoCorrect={false}
+                              onChange={({ value }) =>
+                                store.updateCipherCustomField(field().id, { name: value })
+                              }
+                              style={{ ...inputStyle(), flex: 1 }}
+                            />
+                            <Text
+                              style={{
+                                color: palette().muted,
+                                fontSize: store.type().xs,
+                              }}
+                            >
+                              {field().kind === "hidden"
+                                ? "Hidden"
+                                : field().kind === "boolean"
+                                  ? "Boolean"
+                                  : "Text"}
+                            </Text>
+                            <ActionButton
+                              label="Remove"
+                              testID={`inspector-form-field-remove-${index()}`}
+                              tone="danger"
+                              disabled={busy()}
+                              onPress={() => store.removeCipherCustomField(field().id)}
+                            />
+                          </View>
+
+                          <If when={field().kind === "boolean"}>
+                            <ActionButton
+                              label={field().value === "true" ? "True" : "False"}
+                              testID={`inspector-form-field-bool-${index()}`}
+                              disabled={busy()}
+                              onPress={() =>
+                                store.updateCipherCustomField(field().id, {
+                                  value: field().value === "true" ? "false" : "true",
+                                })
+                              }
+                            />
+                          </If>
+                          <If when={field().kind === "hidden"}>
+                            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                              <Input
+                                testID={`inspector-form-field-value-${index()}`}
+                                value={field().value}
+                                placeholder={
+                                  field().hasStoredHiddenValue
+                                    ? "Leave blank to keep stored value"
+                                    : "Hidden value"
+                                }
+                                masked={!field().revealed}
+                                readonly={busy()}
+                                autoCapitalize="none"
+                                autoCorrect={false}
+                                onChange={({ value }) =>
+                                  store.updateCipherCustomField(field().id, { value })
+                                }
+                                style={{ ...inputStyle(), flex: 1 }}
+                              />
+                              <ActionButton
+                                label={field().revealed ? "Hide" : "Show"}
+                                testID={`inspector-form-field-reveal-${index()}`}
+                                disabled={busy()}
+                                onPress={() => store.toggleCipherCustomFieldReveal(field().id)}
+                              />
+                            </View>
+                          </If>
+                          <If when={field().kind === "text"}>
+                            <Input
+                              testID={`inspector-form-field-value-${index()}`}
+                              value={field().value}
+                              placeholder="Field value"
+                              readonly={busy()}
+                              autoCapitalize="none"
+                              autoCorrect={false}
+                              onChange={({ value }) =>
+                                store.updateCipherCustomField(field().id, { value })
+                              }
+                              style={inputStyle()}
+                            />
+                          </If>
+                        </View>
+                      </If>
+                    </View>
+                  )}
+                </Each>
+              </View>
+            </If>
           </Panel>
 
           <If when={outcome() !== null && !outcome()!.ok}>

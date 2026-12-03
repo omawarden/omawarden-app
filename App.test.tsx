@@ -1502,10 +1502,7 @@ test("login inspector reveals, copies TOTP, and shows history", async () => {
   expect(app.shows("id:password-history-modal")).toBe(false);
 
   expect(app.shows("id:inspector-fields")).toBe(true);
-  expect(app.shows("id:inspector-fields-read-only")).toBe(true);
-  expect(app.texts()).toContain(
-    "Read-only: the vault write API has no custom field support yet.",
-  );
+  expect(app.shows("id:inspector-fields-read-only")).toBe(false);
   expect(app.texts()).toContain("••••••••");
   await app.press("id:reveal-field-0");
   expect(app.texts()).toContain("token-abc-123");
@@ -4543,4 +4540,56 @@ test("the sidebar's preference survives a relaunch", async () => {
   });
   await reloaded.waitFor("id:nav-sidebar", { state: "gone" });
   expect(reloaded.shows("id:scope-trigger")).toBe(true);
+});
+
+test("custom fields can be created, edited, renamed, and removed in the Inspector Form", async () => {
+  const app = await openMock({
+    phase: "unlocked",
+    items: [
+      {
+        id: "cf-1",
+        title: "Cloud Account",
+        category: "login",
+        username: "admin@example.com",
+        password: "secret",
+        fields: [
+          { name: "Region", value: "us-east-1", kind: "text" },
+          { name: "Linked ID", value: "100", kind: "linked" },
+        ],
+      },
+    ],
+  });
+
+  await app.press("Cloud Account");
+  await app.waitFor("id:inspector-fields");
+  expect(app.shows("id:inspector-fields-read-only")).toBe(false);
+  expect(app.texts()).toContain("us-east-1");
+
+  // Edit existing item: rename Region -> AWS Region, add Hidden + Boolean, remove Linked ID.
+  await app.press("id:edit-cipher");
+  await app.waitFor("id:inspector-form-custom-fields");
+  expect(app.shows("id:inspector-form-field-linked-1")).toBe(true);
+
+  await app.clear("id:inspector-form-field-name-0");
+  await app.type("id:inspector-form-field-name-0", "AWS Region");
+  await app.clear("id:inspector-form-field-value-0");
+  await app.type("id:inspector-form-field-value-0", "ap-northeast-1");
+  await app.press("id:inspector-form-field-remove-1");
+
+  await app.press("id:inspector-form-add-field-hidden");
+  await app.type("id:inspector-form-field-name-1", "API Secret");
+  await app.type("id:inspector-form-field-value-1", "tok-999");
+
+  await app.press("id:inspector-form-add-field-boolean");
+  await app.type("id:inspector-form-field-name-2", "MFA Required");
+  await app.press("id:inspector-form-field-bool-2");
+
+  await app.press("id:inspector-form-submit");
+  await app.waitFor("id:inspector-fields");
+
+  expect(app.texts()).toContain("AWS Region");
+  expect(app.texts()).toContain("ap-northeast-1");
+  expect(app.texts()).toContain("API Secret");
+  expect(app.texts()).toContain("MFA Required");
+  expect(app.texts()).not.toContain("Linked ID");
 });

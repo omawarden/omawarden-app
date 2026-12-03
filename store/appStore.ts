@@ -9,6 +9,7 @@ import {
   type CipherRowView,
   type CipherTargetCandidateView,
   type CopyOutcomeView,
+  type CustomFieldInput,
   type DaemonCandidateView,
   type DaemonSourceMode,
   type DaemonSourceView,
@@ -578,7 +579,21 @@ export function confirmFolderDelete(): void {
 }
 
 export const cipherFormTotpRevealed = signal(false);
+export interface CustomFieldDraft {
+  id: string;
+  originalName: string | null;
+  name: string;
+  kind: "text" | "hidden" | "boolean" | "linked";
+  value: string;
+  hasStoredHiddenValue?: boolean;
+  revealed?: boolean;
+  dirty?: boolean;
+}
+
 export const cipherFormClearedSecrets = signal<string[]>([]);
+export const cipherFormCustomFields = signal<CustomFieldDraft[]>([]);
+export const cipherFormRemovedCustomFields = signal<string[]>([]);
+let nextCustomFieldDraftId = 1;
 /**
  * The form's buttons in the order they read, as the form declares them.
  *
@@ -2897,6 +2912,14 @@ export function cipherFormChangedFields(): string[] {
   if (cipherFormClearedSecrets().some((k) => k.startsWith("card.")) && !changed.includes("card")) {
     changed.push("card");
   }
+  const hasCustomFieldChanges =
+    cipherFormRemovedCustomFields().length > 0 ||
+    cipherFormCustomFields().some(
+      (f) => f.dirty || f.originalName === null || f.name.trim() !== f.originalName,
+    );
+  if (hasCustomFieldChanges && !changed.includes("fields")) {
+    changed.push("fields");
+  }
   return changed;
 }
 
@@ -2926,6 +2949,8 @@ function openCipherEditor(
   cipherFormTotpRemoved.set(false);
   cipherFormTotpRevealed.set(false);
   cipherFormClearedSecrets.set([]);
+  cipherFormCustomFields.set([]);
+  cipherFormRemovedCustomFields.set([]);
   cipherCandidates.set(null);
   activeModal.set("none");
   scopeOpen.set(false);
@@ -2995,6 +3020,8 @@ export function openCipherForm(cipherType: AuthorableCipherType = "login"): void
               licenseNumber: "",
             }
           : null,
+      fields: null,
+      removeFields: null,
     },
     null,
   );
@@ -3119,9 +3146,31 @@ export function openCipherEdit(): void {
               licenseNumber: detail?.identity?.licenseNumber ?? "",
             }
           : null,
+      fields: null,
+      removeFields: null,
     },
     cipher.id,
     cipher.category === "login" && Boolean(cipher.hasTotp || detail?.totp),
+  );
+  const revealedIndices = reveal().revealFields;
+  cipherFormCustomFields.set(
+    (detail?.fields ?? []).map((field) => {
+      const kind =
+        field.kind === "hidden" || field.kind === "boolean" || field.kind === "linked"
+          ? field.kind
+          : "text";
+      const isHiddenUnrevealed = kind === "hidden" && !revealedIndices.includes(field.index);
+      return {
+        id: `cf-${nextCustomFieldDraftId++}`,
+        originalName: field.name,
+        name: field.name,
+        kind,
+        value: isHiddenUnrevealed ? "" : field.value,
+        hasStoredHiddenValue: isHiddenUnrevealed,
+        revealed: false,
+        dirty: false,
+      };
+    }),
   );
 }
 
@@ -3133,7 +3182,8 @@ export function submitCipherForm(input: CipherMutationInput, id: string | null):
   isSubmitting.set(true);
   notify(id ? "Saving item…" : "Creating item…", "info");
   defer(() => {
-    const payload = id === null ? input : editPayload(input);
+    const payload =
+      id === null ? attachCreateCustomFields(input) : editPayload(input);
     const outcome: CipherMutationOutcomeView = OmawardenBridge.mutateCipher(payload, id);
     cipherFormOutcome.set(outcome);
     if (outcome.ok) {
@@ -3256,6 +3306,90 @@ export function updateIdentityField(key: string, value: string): void {
   );
 }
 
+export function addCipherCustomField(kind: "text" | "hidden" | "boolean" = "text"): void {
+  cipherFormCustomFields.update((list) => [
+    ...list,
+    {
+      id: `cf-${nextCustomFieldDraftId++}`,
+      originalName: null,
+      name: "",
+      kind,
+      value: kind === "boolean" ? "false" : "",
+      hasStoredHiddenValue: false,
+      revealed: false,
+      dirty: true,
+    },
+  ]);
+}
+
+export function updateCipherCustomField(
+  id: string,
+  patch: Partial<Pick<CustomFieldDraft, "name" | "kind" | "value">>,
+): void {
+  cipherFormCustomFields.update((list) =>
+    list.map((field) => {
+      if (field.id !== id || field.kind === "linked") {
+        return field;
+      }
+      const nextKind = patch.kind ?? field.kind;
+      let nextValue = patch.value !== undefined ? patch.value : field.value;
+      if (patch.kind === "boolean" && nextValue !== "true" && nextValue !== "false") {
+        nextValue = "false";
+      }
+      const clearedStoredHidden =
+        patch.value !== undefined && patch.value.length > 0 ? false : field.hasStoredHiddenValue;
+      return {
+        ...field,
+        ...patch,
+        kind: nextKind,
+        value: nextValue,
+        hasStoredHiddenValue: clearedStoredHidden,
+        dirty: true,
+      };
+    }),
+  );
+}
+
+export function removeCipherCustomField(id: string): void {
+  const existing = cipherFormCustomFields().find((f) => f.id === id);
+  if (existing?.originalName) {
+    const orig = existing.originalName;
+    cipherFormRemovedCustomFields.update((names) =>
+      names.includes(orig) ? names : [...names, orig],
+    );
+  }
+  cipherFormCustomFields.update((list) => list.filter((f) => f.id !== id));
+}
+
+export function toggleCipherCustomFieldReveal(id: string): void {
+  cipherFormCustomFields.update((list) =>
+    list.map((f) => (f.id === id ? { ...f, revealed: !f.revealed } : f)),
+  );
+}
+
+function attachCreateCustomFields(input: CipherMutationInput): CipherMutationInput {
+  const fields: CustomFieldInput[] = [];
+  for (const draft of cipherFormCustomFields()) {
+    if (draft.kind === "linked") {
+      continue;
+    }
+    const name = draft.name.trim();
+    if (!name) {
+      continue;
+    }
+    fields.push({
+      name,
+      value: draft.kind === "boolean" ? (draft.value === "true" ? "true" : "false") : draft.value,
+      kind: draft.kind,
+    });
+  }
+  return {
+    ...input,
+    fields: fields.length > 0 ? fields : null,
+    removeFields: null,
+  };
+}
+
 /**
  * On an edit, sends the name plus only the fields the user changed, so an
  * untouched password or TOTP seed is left alone instead of being cleared.
@@ -3307,6 +3441,50 @@ function editPayload(input: CipherMutationInput): CipherMutationInput {
       }
       continue;
     }
+    if (key === "fields") {
+      const removals = [...cipherFormRemovedCustomFields()];
+      const upserts: CustomFieldInput[] = [];
+      for (const draft of cipherFormCustomFields()) {
+        if (draft.kind === "linked") {
+          continue;
+        }
+        const trimmedName = draft.name.trim();
+        if (!trimmedName) {
+          continue;
+        }
+        const renamed =
+          draft.originalName !== null &&
+          draft.originalName.toLowerCase() !== trimmedName.toLowerCase();
+        if (renamed && draft.originalName && !removals.includes(draft.originalName)) {
+          removals.push(draft.originalName);
+        }
+        const changed = draft.originalName === null || renamed || Boolean(draft.dirty);
+        if (!changed) {
+          continue;
+        }
+        // Never overwrite an unrevealed hidden field with an empty string unless the user typed a value.
+        if (draft.kind === "hidden" && draft.hasStoredHiddenValue && draft.value === "") {
+          continue;
+        }
+        upserts.push({
+          name: trimmedName,
+          value:
+            draft.kind === "boolean"
+              ? draft.value === "true"
+                ? "true"
+                : "false"
+              : draft.value,
+          kind: draft.kind,
+        });
+      }
+      if (removals.length > 0) {
+        target.removeFields = removals;
+      }
+      if (upserts.length > 0) {
+        target.fields = upserts;
+      }
+      continue;
+    }
     target[key] = source[key];
   }
   return payload;
@@ -3322,6 +3500,8 @@ function closeCipherEditor(): void {
   cipherFormHasStoredTotp.set(false);
   cipherFormTotpRemoved.set(false);
   cipherFormTotpRevealed.set(false);
+  cipherFormCustomFields.set([]);
+  cipherFormRemovedCustomFields.set([]);
   cipherCandidates.set(null);
   resetCipherFields();
   clearActionFocus();

@@ -158,6 +158,38 @@ fn serialize_identity_draft(
     }
 }
 
+fn serialize_custom_fields(rows: &[crate::CustomFieldInput]) -> Vec<Value> {
+    rows.iter()
+        .filter_map(|row| {
+            let name = row.name.trim();
+            if name.is_empty() {
+                return None;
+            }
+            let (field_type, value) = match row.kind.trim().to_ascii_lowercase().as_str() {
+                "hidden" => (1u32, row.value.clone()),
+                "boolean" => {
+                    let normalized = if matches!(
+                        row.value.trim().to_ascii_lowercase().as_str(),
+                        "true" | "1" | "yes"
+                    ) {
+                        "true".to_string()
+                    } else {
+                        "false".to_string()
+                    };
+                    (2u32, normalized)
+                }
+                "linked" => (3u32, row.value.clone()),
+                _ => (0u32, row.value.clone()),
+            };
+            Some(json!({
+                "name": name,
+                "value": value,
+                "type": field_type,
+            }))
+        })
+        .collect()
+}
+
 /// URIs are a list of `{uri, match}` objects, matching the daemon's `login.uris`
 /// on create and top-level `uris` on update. Blank rows are dropped. An update
 /// with `Some(rows)` replaces the whole list (`Some(vec![])` clears it); `None`
@@ -228,6 +260,23 @@ fn build_mutation_payload(input: &CipherMutationInput, id: Option<&str>) -> Resu
         {
             update["identity"] = identity;
         }
+        if let Some(fields) = input.fields.as_deref() {
+            let list = serialize_custom_fields(fields);
+            if !list.is_empty() {
+                update["fields"] = Value::Array(list);
+            }
+        }
+        if let Some(remove_fields) = input.remove_fields.as_deref() {
+            let names: Vec<Value> = remove_fields
+                .iter()
+                .map(|n| n.trim())
+                .filter(|n| !n.is_empty())
+                .map(|n| json!(n))
+                .collect();
+            if !names.is_empty() {
+                update["remove_fields"] = Value::Array(names);
+            }
+        }
         update
     } else {
         let canonical_type = if is_login {
@@ -270,6 +319,12 @@ fn build_mutation_payload(input: &CipherMutationInput, id: Option<&str>) -> Resu
             let id_draft = input.identity.as_ref().unwrap_or(&empty_identity);
             if let Some(id_obj) = serialize_identity_draft(id_draft, true) {
                 create["identity"] = id_obj;
+            }
+        }
+        if let Some(fields) = input.fields.as_deref() {
+            let list = serialize_custom_fields(fields);
+            if !list.is_empty() {
+                create["fields"] = Value::Array(list);
             }
         }
         create
@@ -675,6 +730,40 @@ fn mock_mutate(input: CipherMutationInput, id: Option<String>) -> CipherMutation
         .to_ascii_lowercase();
     let card_patch = payload.get("card").cloned();
     let identity_patch = payload.get("identity").cloned();
+    let remove_fields: Vec<String> = payload
+        .get("remove_fields")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let upsert_fields: Vec<crate::MockField> = payload
+        .get("fields")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|entry| {
+                    let name = entry.get("name").and_then(Value::as_str)?.to_string();
+                    let value = entry
+                        .get("value")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                    let kind = match entry.get("type").and_then(Value::as_u64).unwrap_or(0) {
+                        1 => "hidden",
+                        2 => "boolean",
+                        3 => "linked",
+                        _ => "text",
+                    }
+                    .to_string();
+                    Some(crate::MockField { name, value, kind })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
 
     let revision = "2026-11-10T00:00:00Z".to_string();
     let outcome = match action {
@@ -822,6 +911,26 @@ fn mock_mutate(input: CipherMutationInput, id: Option<String>) -> CipherMutation
                     .collect::<Vec<_>>()
                     .join(" ");
                 }
+                if !remove_fields.is_empty() {
+                    item.fields.retain(|existing| {
+                        !remove_fields
+                            .iter()
+                            .any(|rm| existing.name.eq_ignore_ascii_case(rm))
+                    });
+                }
+                for field in upsert_fields {
+                    if let Some(existing) = item
+                        .fields
+                        .iter_mut()
+                        .find(|f| f.name.eq_ignore_ascii_case(&field.name))
+                    {
+                        existing.name = field.name;
+                        existing.value = field.value;
+                        existing.kind = field.kind;
+                    } else {
+                        item.fields.push(field);
+                    }
+                }
             }
         } else {
             let mut item = crate::MockItem::default();
@@ -853,6 +962,7 @@ fn mock_mutate(input: CipherMutationInput, id: Option<String>) -> CipherMutation
                 item.folder = Some(resolved_name);
             }
             item.favorite = favorite.unwrap_or(false);
+            item.fields = upsert_fields;
             if let Some(card_obj) = card_patch.as_ref().and_then(Value::as_object) {
                 item.card = Some(crate::MockCard {
                     cardholder_name: card_obj
@@ -1167,6 +1277,8 @@ mod tests {
             favorite: Some(true),
             card: None,
             identity: None,
+            fields: None,
+            remove_fields: None,
         }
     }
 
@@ -1214,6 +1326,8 @@ mod tests {
             favorite: None,
             card: None,
             identity: None,
+            fields: None,
+            remove_fields: None,
         };
         let payload = build_mutation_payload(&input, None).expect("valid");
         assert_eq!(payload["cipher_type"], "note");
@@ -1269,6 +1383,8 @@ mod tests {
                 code: Some("123".to_string()),
             }),
             identity: None,
+            fields: None,
+            remove_fields: None,
         };
         let card_payload = build_mutation_payload(&card_input, None).expect("card valid");
         assert_eq!(card_payload["cipher_type"], "card");
@@ -1293,6 +1409,8 @@ mod tests {
                 address3: Some("Suite 400".to_string()),
                 ..Default::default()
             }),
+            fields: None,
+            remove_fields: None,
         };
         let id_payload = build_mutation_payload(&id_input, None).expect("identity valid");
         assert_eq!(id_payload["cipher_type"], "identity");
@@ -1323,6 +1441,8 @@ mod tests {
                 favorite: Some(true),
                 card: None,
                 identity: None,
+            fields: None,
+            remove_fields: None,
             };
             let payload = build_mutation_payload(&input, Some("id-1"))
                 .unwrap_or_else(|error| panic!("{cipher_type} must accept a favorite: {error}"));
@@ -1349,6 +1469,8 @@ mod tests {
             favorite: None,
             card: None,
             identity: None,
+            fields: None,
+            remove_fields: None,
         };
         let payload = build_mutation_payload(&input, Some("id-1")).expect("valid");
         assert_eq!(payload["action"], "cipher_update");
@@ -1486,6 +1608,8 @@ mod tests {
             favorite: Some(true),
             card: None,
             identity: None,
+            fields: None,
+            remove_fields: None,
         };
         let payload = build_mutation_payload(&input, Some("id-1")).expect("valid");
         assert_eq!(payload["action"], "cipher_update");
@@ -1575,6 +1699,8 @@ mod tests {
             favorite: None,
             card: None,
             identity: None,
+            fields: None,
+            remove_fields: None,
         };
         let error = build_mutation_payload(&input, None).expect_err("rejected");
         assert!(error.contains("login"));
@@ -1640,6 +1766,74 @@ mod tests {
         crate::with_mock(|state| {
             let item = state.items.iter().find(|i| i.id == id).expect("stored");
             assert!(item.totp.is_none());
+        });
+    }
+
+    #[test]
+    fn custom_fields_create_rename_and_remove_round_trip() {
+        let _guard = crate::test_state::lock();
+        crate::with_mock(|state| {
+            state.items.clear();
+        });
+
+        let mut create_input = login_input();
+        create_input.fields = Some(vec![
+            crate::CustomFieldInput {
+                name: "Region".to_string(),
+                value: "us-east-1".to_string(),
+                kind: "text".to_string(),
+            },
+            crate::CustomFieldInput {
+                name: "API Key".to_string(),
+                value: "secret-123".to_string(),
+                kind: "hidden".to_string(),
+            },
+            crate::CustomFieldInput {
+                name: "MFA Enabled".to_string(),
+                value: "true".to_string(),
+                kind: "boolean".to_string(),
+            },
+        ]);
+        let payload = build_mutation_payload(&create_input, None).expect("create payload");
+        assert_eq!(payload["fields"].as_array().unwrap().len(), 3);
+        assert_eq!(payload["fields"][0]["type"], 0);
+        assert_eq!(payload["fields"][1]["type"], 1);
+        assert_eq!(payload["fields"][2]["type"], 2);
+
+        let created = mock_mutate(create_input, None);
+        assert!(created.ok);
+        let id = created.id.expect("id");
+
+        // Seed a linked field on the stored item to confirm untouched linked fields stay intact.
+        crate::with_mock(|state| {
+            let item = state.items.iter_mut().find(|i| i.id == id).unwrap();
+            item.fields.push(crate::MockField {
+                name: "Linked User".to_string(),
+                value: "100".to_string(),
+                kind: "linked".to_string(),
+            });
+        });
+
+        // Rename "Region" -> "AWS Region" and delete "API Key".
+        let mut update_input = login_input();
+        update_input.remove_fields = Some(vec!["Region".to_string(), "API Key".to_string()]);
+        update_input.fields = Some(vec![crate::CustomFieldInput {
+            name: "AWS Region".to_string(),
+            value: "ap-northeast-1".to_string(),
+            kind: "text".to_string(),
+        }]);
+        let update_payload =
+            build_mutation_payload(&update_input, Some(&id)).expect("update payload");
+        assert_eq!(update_payload["remove_fields"].as_array().unwrap().len(), 2);
+        assert_eq!(update_payload["fields"].as_array().unwrap().len(), 1);
+
+        let updated = mock_mutate(update_input, Some(id.clone()));
+        assert!(updated.ok);
+        crate::with_mock(|state| {
+            let item = state.items.iter().find(|i| i.id == id).unwrap();
+            let names: Vec<&str> = item.fields.iter().map(|f| f.name.as_str()).collect();
+            assert_eq!(names, vec!["MFA Enabled", "Linked User", "AWS Region"]);
+            assert_eq!(item.fields[2].value, "ap-northeast-1");
         });
     }
 }

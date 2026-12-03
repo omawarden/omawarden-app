@@ -187,10 +187,10 @@ struct MockSsh {
 
 /// A custom field as seeded by a test.
 #[derive(Clone, Debug)]
-struct MockField {
-    name: String,
-    value: String,
-    kind: String,
+pub(crate) struct MockField {
+    pub(crate) name: String,
+    pub(crate) value: String,
+    pub(crate) kind: String,
 }
 
 /// A cipher as seeded by a test.
@@ -234,7 +234,7 @@ pub(crate) struct MockItem {
     pub(crate) card: Option<MockCard>,
     pub(crate) identity: Option<MockIdentity>,
     ssh: Option<MockSsh>,
-    fields: Vec<MockField>,
+    pub(crate) fields: Vec<MockField>,
     attachments: Vec<AttachmentView>,
     password_history: Vec<PasswordHistoryEntryView>,
     reprompt: u32,
@@ -2980,6 +2980,8 @@ mod tests {
                 favorite: Some(false),
                 card: None,
                 identity: None,
+                fields: None,
+                remove_fields: None,
             },
             None,
         );
@@ -3003,6 +3005,8 @@ mod tests {
                 favorite: Some(true),
                 card: None,
                 identity: None,
+                fields: None,
+                remove_fields: None,
             },
             Some(id.clone()),
         );
@@ -3281,6 +3285,8 @@ mod tests {
                 favorite: None,
                 card: None,
                 identity: None,
+                fields: None,
+                remove_fields: None,
             },
             Some("1".to_string()),
         );
@@ -3321,6 +3327,8 @@ mod tests {
                 favorite: None,
                 card: None,
                 identity: None,
+                fields: None,
+                remove_fields: None,
             },
             None,
         );
@@ -3343,6 +3351,8 @@ mod tests {
                 favorite: Some(false),
                 card: None,
                 identity: None,
+                fields: None,
+                remove_fields: None,
             },
             Some("1".to_string()),
         );
@@ -3385,6 +3395,8 @@ mod tests {
                 favorite: None,
                 card: None,
                 identity: None,
+                fields: None,
+                remove_fields: None,
             },
             None,
         );

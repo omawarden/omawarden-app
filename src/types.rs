@@ -701,6 +701,17 @@ pub struct IdentityMutationInput {
     pub license_number: Option<String>,
 }
 
+/// A custom field submitted by the Inspector Form.
+#[derive(Clone, Debug, PartialEq, Eq, JsObject)]
+pub struct CustomFieldInput {
+    /// The field name.
+    pub name: String,
+    /// The field value (`"true"` or `"false"` for boolean fields).
+    pub value: String,
+    /// The field kind: `text`, `hidden`, `boolean`, or `linked`.
+    pub kind: String,
+}
+
 /// The fields a create or edit form submits.
 ///
 /// Every field is optional so the same payload serves both `create` (where the
@@ -734,6 +745,10 @@ pub struct CipherMutationInput {
     pub card: Option<CardMutationInput>,
     /// Nested Identity draft, when authoring or updating an Identity.
     pub identity: Option<IdentityMutationInput>,
+    /// Custom fields to upsert (create or update by name).
+    pub fields: Option<Vec<CustomFieldInput>>,
+    /// Custom field names to remove on update (runs before `fields` upserts).
+    pub remove_fields: Option<Vec<String>>,
 }
 
 /// A candidate cipher returned when a name target matches more than one item.

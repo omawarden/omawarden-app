@@ -719,12 +719,6 @@ function InspectorSections(props: { item: () => InspectorView; readOnly?: boolea
       {item().fields.length > 0 ? (
         <Section testID="inspector-fields">
           <SectionLabel>Custom Fields</SectionLabel>
-          <Text
-            testID="inspector-fields-read-only"
-            style={{ color: palette().muted, fontSize: store.type().xs }}
-          >
-            Read-only: the vault write API has no custom field support yet.
-          </Text>
           <Each of={item().fields} key="index">
             {(field) => (
               <View style={{ gap: 8 }}>
