@@ -4593,3 +4593,62 @@ test("custom fields can be created, edited, renamed, and removed in the Inspecto
   expect(app.texts()).toContain("MFA Required");
   expect(app.texts()).not.toContain("Linked ID");
 });
+
+test("settings removes remember_last_search, checks updates passively on boot, and guards oversize attachments", async () => {
+  const app = await openMock({
+    phase: "unlocked",
+    updateAvailable: true,
+    settings: {
+      rememberLastSearch: true,
+      checkUpdates: true,
+      maxAttachmentSizeMb: 5,
+    },
+    items: [
+      {
+        id: "att-big",
+        title: "Large Archive",
+        category: "login",
+        username: "user@example.com",
+        password: "secret",
+        attachments: [
+          {
+            id: "big-1",
+            filename: "backup.tar.gz",
+            size: 10 * 1024 * 1024,
+            sizeLabel: "10.0 MB",
+          },
+        ],
+      },
+    ],
+  });
+
+  // 1. Passive check_updates on boot populates updateStatus without popping a modal.
+  await app.waitUntil(() => app.texts().includes("Update 0.6.0"));
+  await app.press("id:open-settings");
+  await app.waitFor("id:settings-general");
+
+  // 2. remember_last_search is removed from App UI while engine config.json value stays intact.
+  expect(app.shows("id:settings-remember-last-search")).toBe(false);
+  expect(OmawardenBridge.getSettings().config.rememberLastSearch).toBe(true);
+
+  // Saving another setting must not clobber remember_last_search.
+  await app.press("id:settings-check-updates");
+  await app.press("id:settings-save");
+  await app.waitUntil(() => !OmawardenBridge.getSettings().config.checkUpdates);
+  expect(OmawardenBridge.getSettings().config.rememberLastSearch).toBe(true);
+
+  await app.press("Close");
+  await app.waitFor("id:settings-general", { state: "gone" });
+
+  // 3. Oversize attachment (> 5 MB) prompts with one-time override instead of previewing immediately.
+  await app.press("Large Archive");
+  await app.waitFor("id:preview-attachment-big-1");
+  await app.press("id:preview-attachment-big-1");
+  await app.waitFor("id:attachment-oversize-confirm-box");
+  expect(app.shows("id:attachment-preview")).toBe(false);
+
+  // One-time override proceeds to preview.
+  await app.press("id:attachment-oversize-confirm");
+  await app.waitFor("id:attachment-preview");
+  expect(app.shows("id:attachment-oversize-confirm-box")).toBe(false);
+});

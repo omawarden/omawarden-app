@@ -168,14 +168,6 @@ export function SettingsModal() {
                   onChange={(value) => store.updateSettingsDraft({ showWebsiteIcons: value })}
                 />
                 <DraftToggle
-                  label="Remember Last Search"
-                  testID="settings-remember-last-search"
-                  checked={draft().rememberLastSearch ?? config().rememberLastSearch}
-                  onChange={(value) =>
-                    store.updateSettingsDraft({ rememberLastSearch: value })
-                  }
-                />
-                <DraftToggle
                   label="Check for Updates"
                   testID="settings-check-updates"
                   checked={draft().checkUpdates ?? config().checkUpdates}

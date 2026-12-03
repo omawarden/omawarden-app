@@ -875,6 +875,39 @@ function InspectorSections(props: { item: () => InspectorView; readOnly?: boolea
               </View>
             )}
           </Each>
+          <If when={!props.readOnly && store.pendingOversizeAttachment() !== null}>
+            <View
+              testID="attachment-oversize-confirm-box"
+              style={{
+                backgroundColor: tint(palette().warning, palette().popups.background, 0.14),
+                borderColor: palette().warning,
+                borderWidth: 1,
+                borderRadius: 6,
+                padding: 8,
+                gap: 6,
+              }}
+            >
+              <Text style={{ color: palette().popups.text, fontSize: store.type().sm }}>
+                {`${store.pendingOversizeAttachment()?.filename ?? "Attachment"} (${store.pendingOversizeAttachment()?.sizeLabel ?? ""}) exceeds the ${store.pendingOversizeAttachment()?.limitMb ?? 0} MB attachment limit.`}
+              </Text>
+              <View style={{ flexDirection: "row", gap: 6 }}>
+                <SmallButton
+                  label="Cancel"
+                  testID="attachment-oversize-cancel"
+                  onPress={store.cancelOversizeAttachment}
+                />
+                <SmallButton
+                  label={
+                    store.pendingOversizeAttachment()?.action === "preview"
+                      ? "Preview anyway"
+                      : "Download anyway"
+                  }
+                  testID="attachment-oversize-confirm"
+                  onPress={store.confirmOversizeAttachment}
+                />
+              </View>
+            </View>
+          </If>
           {!props.readOnly && attachment() ? (
             <View
               testID="attachment-preview"

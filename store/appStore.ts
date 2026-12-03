@@ -1339,6 +1339,12 @@ export function bootApp(): void {
   loadDaemonSource();
   if (next.phase !== "dependencyCheck") {
     loadSettings();
+    if (settings()?.config.checkUpdates) {
+      defer(() => {
+        const nextStatus = OmawardenBridge.checkUpdates(false);
+        updateStatus.set(nextStatus);
+      });
+    }
   }
 }
 
@@ -2330,7 +2336,74 @@ export function openFirstUrl(): void {
   openUrl(uris[0].uri);
 }
 
-export function openAttachment(cipherId: string, attachmentId: string, mode: string): void {
+export interface OversizeAttachmentRequest {
+  cipherId: string;
+  attachmentId: string;
+  filename: string;
+  sizeLabel: string;
+  limitMb: number;
+  action: "preview" | "download";
+  mode: string;
+}
+
+export const pendingOversizeAttachment = signal<OversizeAttachmentRequest | null>(null);
+
+function checkOversizeAttachment(
+  cipherId: string,
+  attachmentId: string,
+  action: "preview" | "download",
+  mode: string,
+): boolean {
+  const limitMb = settings()?.config.maxAttachmentSizeMb ?? 0;
+  if (limitMb <= 0) {
+    return false;
+  }
+  const file = inspector()?.attachments.find((entry) => entry.id === attachmentId);
+  if (!file) {
+    return false;
+  }
+  const limitBytes = limitMb * 1024 * 1024;
+  if (file.size <= limitBytes) {
+    return false;
+  }
+  pendingOversizeAttachment.set({
+    cipherId,
+    attachmentId,
+    filename: file.filename,
+    sizeLabel: file.sizeLabel,
+    limitMb,
+    action,
+    mode,
+  });
+  return true;
+}
+
+export function cancelOversizeAttachment(): void {
+  pendingOversizeAttachment.set(null);
+}
+
+export function confirmOversizeAttachment(): void {
+  const req = pendingOversizeAttachment();
+  pendingOversizeAttachment.set(null);
+  if (!req) {
+    return;
+  }
+  if (req.action === "preview") {
+    openAttachment(req.cipherId, req.attachmentId, req.mode, true);
+  } else {
+    saveAttachment(req.cipherId, req.attachmentId, true);
+  }
+}
+
+export function openAttachment(
+  cipherId: string,
+  attachmentId: string,
+  mode: string,
+  allowOversize = false,
+): void {
+  if (!allowOversize && checkOversizeAttachment(cipherId, attachmentId, "preview", mode)) {
+    return;
+  }
   const outcome = OmawardenBridge.openAttachment(cipherId, attachmentId, mode);
   if (!outcome.ok) {
     notify(outcome.error ?? "Could not open the attachment.", "error");
@@ -2365,7 +2438,14 @@ export function launchAttachmentPreview(): void {
   }
 }
 
-export function saveAttachment(cipherId: string, attachmentId: string): void {
+export function saveAttachment(
+  cipherId: string,
+  attachmentId: string,
+  allowOversize = false,
+): void {
+  if (!allowOversize && checkOversizeAttachment(cipherId, attachmentId, "download", "download")) {
+    return;
+  }
   const file = inspector()?.attachments.find((entry) => entry.id === attachmentId);
   const destination = OmawardenBridge.saveFile(
     "Save attachment",
