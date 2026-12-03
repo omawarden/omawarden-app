@@ -4181,6 +4181,9 @@ test("invalid TOTP seeds and otpauth-migration URIs show the daemon refusal verb
   await app.press("id:inspector-form-submit");
 
   await app.waitFor("id:inspector-form-error");
+  await app.waitUntil(() =>
+    app.texts().includes("Invalid TOTP seed: missing secret parameter."),
+  );
   expect(app.shows("id:inspector-form")).toBe(true);
   expect(app.texts()).toContain("Invalid TOTP seed: missing secret parameter.");
 });

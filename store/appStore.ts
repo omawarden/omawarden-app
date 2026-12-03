@@ -3260,6 +3260,7 @@ export function submitCipherForm(input: CipherMutationInput, id: string | null):
     return;
   }
   isSubmitting.set(true);
+  cipherFormOutcome.set(null);
   notify(id ? "Saving item…" : "Creating item…", "info");
   defer(() => {
     const payload =
