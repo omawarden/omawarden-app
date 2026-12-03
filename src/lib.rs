@@ -557,7 +557,11 @@ impl MockItem {
             can_view_password: json_bool(
                 value,
                 "viewPassword",
-                json_bool(value, "view_password", json_bool(value, "canViewPassword", true)),
+                json_bool(
+                    value,
+                    "view_password",
+                    json_bool(value, "canViewPassword", true),
+                ),
             ),
             can_delete: json_bool(value, "canDelete", json_bool(value, "can_delete", true)),
             can_restore: json_bool(value, "canRestore", json_bool(value, "can_restore", true)),
@@ -1473,7 +1477,9 @@ impl OmawardenBridge {
                 state
                     .items
                     .iter()
-                    .filter(|i| i.is_active() && i.organization.is_none() && i.organization_id.is_none())
+                    .filter(|i| {
+                        i.is_active() && i.organization.is_none() && i.organization_id.is_none()
+                    })
                     .count() as u32
             });
             return VaultExportOutcomeView {
@@ -1518,10 +1524,7 @@ impl OmawardenBridge {
                 error: Some("Daemon returned empty export payload.".to_string()),
             };
         };
-        let item_count = resp
-            .get("item_count")
-            .and_then(Value::as_u64)
-            .unwrap_or(0) as u32;
+        let item_count = resp.get("item_count").and_then(Value::as_u64).unwrap_or(0) as u32;
         #[cfg(unix)]
         let write_result = {
             use std::io::Write;
@@ -1867,20 +1870,25 @@ impl OmawardenBridge {
 
     /// Upload a local file as an attachment on `cipher_id` (path only, never file bytes).
     pub fn upload_attachment(cipher_id: String, file_path: String) -> AttachmentOutcomeView {
-        let mk = |ok: bool, filename: Option<String>, error: Option<String>| AttachmentOutcomeView {
-            ok,
-            path: None,
-            filename,
-            is_image: false,
-            is_text: false,
-            text_content: None,
-            preview_data_url: None,
-            size: 0,
-            error,
-        };
+        let mk =
+            |ok: bool, filename: Option<String>, error: Option<String>| AttachmentOutcomeView {
+                ok,
+                path: None,
+                filename,
+                is_image: false,
+                is_text: false,
+                text_content: None,
+                preview_data_url: None,
+                size: 0,
+                error,
+            };
         let trimmed = file_path.trim().to_string();
         if trimmed.is_empty() {
-            return mk(false, None, Some("Attachment file path is required.".to_string()));
+            return mk(
+                false,
+                None,
+                Some("Attachment file path is required.".to_string()),
+            );
         }
         let filename = std::path::Path::new(&trimmed)
             .file_name()
@@ -1928,17 +1936,18 @@ impl OmawardenBridge {
 
     /// Delete an attachment from `cipher_id`.
     pub fn delete_attachment(cipher_id: String, attachment_id: String) -> AttachmentOutcomeView {
-        let mk = |ok: bool, filename: Option<String>, error: Option<String>| AttachmentOutcomeView {
-            ok,
-            path: None,
-            filename,
-            is_image: false,
-            is_text: false,
-            text_content: None,
-            preview_data_url: None,
-            size: 0,
-            error,
-        };
+        let mk =
+            |ok: bool, filename: Option<String>, error: Option<String>| AttachmentOutcomeView {
+                ok,
+                path: None,
+                filename,
+                is_image: false,
+                is_text: false,
+                text_content: None,
+                preview_data_url: None,
+                size: 0,
+                error,
+            };
         if with_mock(|state| state.enabled) {
             return with_mock(|state| {
                 let Some(item) = state.items.iter_mut().find(|item| item.id == cipher_id) else {
@@ -1999,7 +2008,8 @@ impl OmawardenBridge {
                                 item.is_active()
                                     && (item.folder_id.as_deref() == Some(folder.id.as_str())
                                         || (item.folder_id.is_none()
-                                            && item.folder.as_deref() == Some(folder.name.as_str())))
+                                            && item.folder.as_deref()
+                                                == Some(folder.name.as_str())))
                             })
                             .count() as u32;
                         FolderOptionView {

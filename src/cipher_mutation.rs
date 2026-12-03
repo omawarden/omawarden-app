@@ -1441,8 +1441,8 @@ mod tests {
                 favorite: Some(true),
                 card: None,
                 identity: None,
-            fields: None,
-            remove_fields: None,
+                fields: None,
+                remove_fields: None,
             };
             let payload = build_mutation_payload(&input, Some("id-1"))
                 .unwrap_or_else(|error| panic!("{cipher_type} must accept a favorite: {error}"));
