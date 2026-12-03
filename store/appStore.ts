@@ -236,6 +236,106 @@ export const cipherFormHasStoredTotp = signal(false);
 /** Whether the user chose Remove on the stored TOTP seed (withdrawn on typing). */
 export const cipherFormTotpRemoved = signal(false);
 /** Form-local reveal toggle for the TOTP seed input; never consults re-prompt. */
+export const engineFolders = signal<FolderOptionView[]>([]);
+export const folderFormMode = signal<"none" | "create" | "rename" | "delete">("none");
+export const folderFormTargetId = signal<string | null>(null);
+export const folderFormName = signal("");
+
+export function refreshFolders(): void {
+  engineFolders.set(OmawardenBridge.listFolders());
+}
+
+export function canManageFoldersInScope(): boolean {
+  const s = scopeId();
+  return hasDaemonCapability("folder_crud") && (s === "all" || s === "" || s === "personal");
+}
+
+export function openFolderCreate(): void {
+  if (!canManageFoldersInScope()) return;
+  activeModal.set("none");
+  folderFormTargetId.set(null);
+  folderFormName.set("");
+  folderFormMode.set("create");
+}
+
+export function openFolderRename(id: string, currentName: string): void {
+  if (!hasDaemonCapability("folder_crud")) return;
+  folderFormTargetId.set(id);
+  folderFormName.set(currentName);
+  folderFormMode.set("rename");
+}
+
+export function openFolderDelete(id: string, currentName: string): void {
+  if (!hasDaemonCapability("folder_crud")) return;
+  folderFormTargetId.set(id);
+  folderFormName.set(currentName);
+  folderFormMode.set("delete");
+}
+
+export function closeFolderForm(): void {
+  folderFormMode.set("none");
+  folderFormTargetId.set(null);
+  folderFormName.set("");
+}
+
+export function submitFolderCreate(): void {
+  const name = folderFormName().trim();
+  if (!name) {
+    notify("Enter a folder name.", "error");
+    return;
+  }
+  const res = OmawardenBridge.createFolder(name);
+  if (res.ok) {
+    refreshFolders();
+    closeFolderForm();
+    notify(`Created folder "${res.name ?? name}".`, "success");
+  } else {
+    notify(res.error ?? "Could not create folder.", "error");
+  }
+}
+
+export function submitFolderRename(): void {
+  const id = folderFormTargetId();
+  const name = folderFormName().trim();
+  if (!id || !name) {
+    notify("Enter a folder name.", "error");
+    return;
+  }
+  const res = OmawardenBridge.renameFolder(id, name);
+  if (res.ok) {
+    rawItems.update((rows) =>
+      rows.map((row) => (row.folderId === id ? { ...row, folder: res.name ?? name } : row)),
+    );
+    refreshFolders();
+    closeFolderForm();
+    notify(`Renamed folder to "${res.name ?? name}".`, "success");
+  } else {
+    notify(res.error ?? "Could not rename folder.", "error");
+  }
+}
+
+export function confirmFolderDelete(): void {
+  const id = folderFormTargetId();
+  const name = folderFormName();
+  if (!id) return;
+  const res = OmawardenBridge.deleteFolder(id);
+  if (res.ok) {
+    rawItems.update((rows) =>
+      rows.map((row) =>
+        row.folderId === id ? { ...row, folderId: undefined, folder: null } : row,
+      ),
+    );
+    if (folderId() === id) {
+      folderId.set(null);
+    }
+    refreshFolders();
+    closeFolderForm();
+    notify(`Deleted folder "${name}".`, "success");
+  } else {
+    notify(res.error ?? "Could not delete folder.", "error");
+  }
+}
+
 export const cipherFormTotpRevealed = signal(false);
 export const cipherFormClearedSecrets = signal<string[]>([]);
 /**
@@ -349,7 +449,11 @@ function filterRows(
     if (cat !== "all" && row.category !== cat) continue;
     if (!rowInScope(row, activeScope)) continue;
     if (activeFolder !== null) {
-      if (row.folder !== folderNameOf(activeFolder)) continue;
+      if (row.folderId) {
+        if (row.folderId !== activeFolder && row.folder !== folderNameOf(activeFolder)) continue;
+      } else if (row.folder !== folderNameOf(activeFolder)) {
+        continue;
+      }
     }
     const haystack = `${row.title} ${row.subtitle} ${row.organization ?? ""} ${row.folder ?? ""}`;
     const score = fuzzyScore(queryText, haystack);
@@ -445,9 +549,27 @@ export const filteredItems = computed<CipherRowView[]>(() =>
  * that draw folders (`NavSidebar`, `ScopeDropdown`) read this, so the sidebar
  * and the dropdown never disagree.
  */
-export const folderOptions = computed<FolderOptionView[]>(() =>
-  foldersInScope(rawItems(), scopeId()),
-);
+export const folderOptions = computed<FolderOptionView[]>(() => {
+  const real = engineFolders();
+  const rows = rawItems();
+  const activeScope = scopeId();
+  if (real.length > 0) {
+    return real.map((folder) => {
+      let count = 0;
+      for (const row of rows) {
+        if (!rowInScope(row, activeScope)) continue;
+        if (
+          row.folderId === folder.id ||
+          (!row.folderId && row.folder === folder.name)
+        ) {
+          count += 1;
+        }
+      }
+      return { id: folder.id, name: folder.name, count };
+    });
+  }
+  return foldersInScope(rows, activeScope);
+});
 
 /**
  * How many items the active vault holds, before the folder and search narrow
@@ -908,6 +1030,7 @@ export function bootApp(): void {
     dependencies.set(OmawardenBridge.checkDependencies());
   }
   if (next.phase === "unlocked") {
+    refreshFolders();
     selectFirstIfNeeded();
   }
   loadUiPrefs();
@@ -2394,7 +2517,9 @@ function patchRowFromMutation(
     next.favorite = payload.favorite;
   }
   if ("folderId" in payload) {
-    next.folder = folderNameFor(payload.folderId);
+    const nextFid = payload.folderId ?? null;
+    next.folderId = nextFid && nextFid.length > 0 ? nextFid : undefined;
+    next.folder = nextFid && nextFid.length > 0 ? folderNameFor(nextFid) : null;
   }
   if (row.category === "login" && "username" in payload) {
     next.subtitle = payload.username ?? "";
@@ -2671,7 +2796,7 @@ export function openCipherEdit(): void {
               matchRule: uri.matchRule ?? null,
             }))
           : null,
-      folderId: cipher.folder ?? null,
+      folderId: cipher.folderId ?? (cipher.folder ? (engineFolders().find((f) => f.name === cipher.folder)?.id ?? cipher.folder) : null),
       favorite: cipher.favorite,
       card:
         cipherType === "card"

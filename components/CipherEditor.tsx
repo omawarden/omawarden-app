@@ -478,6 +478,34 @@ export function CipherEditor() {
                 <FormInput label="Country" fieldKey="id-country" testID="inspector-form-identity-country" value={identityText(draft(), "country")} readOnly={busy()} onChange={(v) => store.updateIdentityField("country", v)} />
               </View>
             </If>
+            <View style={{ gap: 6 }}>
+              <Text style={{ color: palette().muted, fontSize: store.type().base }}>Folder</Text>
+              <View
+                testID="inspector-form-folder-picker"
+                style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}
+              >
+                <SmallButton
+                  label={!draft()?.folderId ? "● No folder" : "No folder"}
+                  testID="inspector-form-folder-none"
+                  disabled={busy()}
+                  onPress={() => store.updateCipherDraft({ folderId: "" })}
+                />
+                <Each of={store.folderOptions()} key="index">
+                  {(folder) => (
+                    <SmallButton
+                      label={
+                        draft()?.folderId === folder().id
+                          ? `● ${folder().name}`
+                          : folder().name
+                      }
+                      testID={`inspector-form-folder-${folder().id}`}
+                      disabled={busy()}
+                      onPress={() => store.updateCipherDraft({ folderId: folder().id })}
+                    />
+                  )}
+                </Each>
+              </View>
+            </View>
             <View style={{ gap: 4 }}>
               <Text style={{ color: palette().muted, fontSize: store.type().base }}>Notes</Text>
               <Input

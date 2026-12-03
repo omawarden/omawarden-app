@@ -746,7 +746,19 @@ fn mock_mutate(input: CipherMutationInput, id: Option<String>) -> CipherMutation
                     item.uris = next_uris;
                 }
                 if let Some(value) = folder {
-                    item.folder = Some(value);
+                    if value.is_empty() {
+                        item.folder_id = None;
+                        item.folder = None;
+                    } else {
+                        let resolved_name = state
+                            .folders
+                            .iter()
+                            .find(|f| f.id == value)
+                            .map(|f| f.name.clone())
+                            .unwrap_or_else(|| value.clone());
+                        item.folder_id = Some(value);
+                        item.folder = Some(resolved_name);
+                    }
                 }
                 if let Some(value) = favorite {
                     item.favorite = value;
@@ -826,7 +838,16 @@ fn mock_mutate(input: CipherMutationInput, id: Option<String>) -> CipherMutation
             item.totp = totp.filter(|value| !value.is_empty());
             item.notes = notes;
             item.uris = uris_replacement.unwrap_or_default();
-            item.folder = folder;
+            if let Some(value) = folder.filter(|v| !v.is_empty()) {
+                let resolved_name = state
+                    .folders
+                    .iter()
+                    .find(|f| f.id == value)
+                    .map(|f| f.name.clone())
+                    .unwrap_or_else(|| value.clone());
+                item.folder_id = Some(value);
+                item.folder = Some(resolved_name);
+            }
             item.favorite = favorite.unwrap_or(false);
             if let Some(card_obj) = card_patch.as_ref().and_then(Value::as_object) {
                 item.card = Some(crate::MockCard {

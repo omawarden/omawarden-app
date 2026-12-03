@@ -203,6 +203,12 @@ pub(crate) struct MockUri {
     pub(crate) match_rule: Option<u32>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MockFolder {
+    pub(crate) id: String,
+    pub(crate) name: String,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MockItem {
     pub(crate) id: String,
@@ -215,6 +221,7 @@ pub(crate) struct MockItem {
     pub(crate) uris: Vec<MockUri>,
     pub(crate) favorite: bool,
     pub(crate) folder: Option<String>,
+    pub(crate) folder_id: Option<String>,
     pub(crate) organization: Option<String>,
     /// When the cipher was moved to the Trash; `None` while it is active.
     pub(crate) deleted_at: Option<String>,
@@ -342,6 +349,8 @@ pub(crate) struct MockState {
     stale_list_cache: bool,
     /// Optional reduced daemon capability list for testing older-daemon branches.
     pub(crate) capabilities: Option<Vec<String>>,
+    /// Real folders seeded by tests (each carrying an engine folder id).
+    pub(crate) folders: Vec<MockFolder>,
 }
 
 impl MockState {
@@ -407,6 +416,7 @@ impl Default for MockState {
             list_cache: None,
             stale_list_cache: false,
             capabilities: None,
+            folders: Vec::new(),
         }
     }
 }
@@ -518,6 +528,7 @@ impl MockItem {
                 .unwrap_or_default(),
             favorite: json_bool(value, "favorite", false),
             folder: json_string(value, "folder"),
+            folder_id: json_string(value, "folderId").or_else(|| json_string(value, "folder_id")),
             organization: json_string(value, "organization"),
             deleted_at: json_string(value, "deletedAt"),
             reprompt: value.get("reprompt").and_then(Value::as_u64).unwrap_or(0) as u32,
@@ -645,6 +656,7 @@ impl MockItem {
             attachment_count: self.attachments.len() as u32,
             organization: self.organization.clone(),
             folder: self.folder.clone(),
+            folder_id: self.folder_id.clone(),
             has_totp: self.totp.as_deref().is_some_and(|seed| !seed.is_empty()),
             has_password_history: !self.password_history.is_empty(),
             uris: self.uris.iter().map(|entry| entry.uri.clone()).collect(),
@@ -798,6 +810,16 @@ fn configure_mock_from_json(state: &mut MockState, value: &Value) {
         );
     } else if value.get("capabilities").is_some_and(Value::is_null) {
         state.capabilities = None;
+    }
+    if let Some(folders) = value.get("folders").and_then(Value::as_array) {
+        state.folders = folders
+            .iter()
+            .filter_map(|entry| {
+                let id = json_string(entry, "id")?;
+                let name = json_string(entry, "name")?;
+                Some(MockFolder { id, name })
+            })
+            .collect();
     }
     crate::daemon_source::invalidate_capabilities_cache();
     state.error = json_string(value, "error");
@@ -1341,6 +1363,229 @@ impl OmawardenBridge {
     /// Update the interface preferences and return the stored snapshot.
     pub fn update_ui_prefs(input: UiPrefsUpdateInput) -> UiPrefsView {
         engine::ui_prefs().update(input)
+    }
+
+    /// List real folders from the engine with their engine IDs.
+    pub fn list_folders() -> Vec<FolderOptionView> {
+        if with_mock(|state| state.enabled) {
+            return with_mock(|state| {
+                state
+                    .folders
+                    .iter()
+                    .map(|folder| {
+                        let count = state
+                            .items
+                            .iter()
+                            .filter(|item| {
+                                item.is_active()
+                                    && (item.folder_id.as_deref() == Some(folder.id.as_str())
+                                        || (item.folder_id.is_none()
+                                            && item.folder.as_deref() == Some(folder.name.as_str())))
+                            })
+                            .count() as u32;
+                        FolderOptionView {
+                            id: folder.id.clone(),
+                            name: folder.name.clone(),
+                            count,
+                        }
+                    })
+                    .collect()
+            });
+        }
+        let Some(resp) = daemon(serde_json::json!({ "action": "folder_list" })) else {
+            return Vec::new();
+        };
+        resp.get("folders")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|entry| {
+                        let id = entry.get("id").and_then(Value::as_str)?.to_string();
+                        let name = entry.get("name").and_then(Value::as_str)?.to_string();
+                        let count = entry.get("count").and_then(Value::as_u64).unwrap_or(0) as u32;
+                        Some(FolderOptionView { id, name, count })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Create a new folder via the daemon.
+    pub fn create_folder(name: String) -> FolderMutationOutcomeView {
+        let trimmed = name.trim().to_string();
+        if trimmed.is_empty() {
+            return FolderMutationOutcomeView {
+                ok: false,
+                id: None,
+                name: None,
+                error: Some("Folder name is required.".to_string()),
+            };
+        }
+        if with_mock(|state| state.enabled) {
+            return with_mock(|state| {
+                let id = format!("folder-id-{}", state.folders.len() + 1);
+                state.folders.push(MockFolder {
+                    id: id.clone(),
+                    name: trimmed.clone(),
+                });
+                FolderMutationOutcomeView {
+                    ok: true,
+                    id: Some(id),
+                    name: Some(trimmed),
+                    error: None,
+                }
+            });
+        }
+        match daemon(serde_json::json!({ "action": "folder_create", "name": trimmed })) {
+            Some(resp) if resp.get("ok").and_then(Value::as_bool) == Some(true) => {
+                let folder = resp.get("folder").unwrap_or(&resp);
+                FolderMutationOutcomeView {
+                    ok: true,
+                    id: folder.get("id").and_then(Value::as_str).map(str::to_string),
+                    name: folder
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .or(Some(trimmed)),
+                    error: None,
+                }
+            }
+            Some(resp) => FolderMutationOutcomeView {
+                ok: false,
+                id: None,
+                name: None,
+                error: resp
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Could not create folder.".to_string())),
+            },
+            None => FolderMutationOutcomeView {
+                ok: false,
+                id: None,
+                name: None,
+                error: Some("The Omawarden daemon is not running.".to_string()),
+            },
+        }
+    }
+
+    /// Rename an existing folder by its engine ID.
+    pub fn rename_folder(id: String, name: String) -> FolderMutationOutcomeView {
+        let trimmed = name.trim().to_string();
+        if trimmed.is_empty() {
+            return FolderMutationOutcomeView {
+                ok: false,
+                id: Some(id),
+                name: None,
+                error: Some("Folder name is required.".to_string()),
+            };
+        }
+        if with_mock(|state| state.enabled) {
+            return with_mock(|state| {
+                let Some(folder) = state.folders.iter_mut().find(|f| f.id == id) else {
+                    return FolderMutationOutcomeView {
+                        ok: false,
+                        id: Some(id),
+                        name: None,
+                        error: Some("Folder not found.".to_string()),
+                    };
+                };
+                folder.name = trimmed.clone();
+                for item in &mut state.items {
+                    if item.folder_id.as_deref() == Some(id.as_str()) {
+                        item.folder = Some(trimmed.clone());
+                    }
+                }
+                FolderMutationOutcomeView {
+                    ok: true,
+                    id: Some(id),
+                    name: Some(trimmed),
+                    error: None,
+                }
+            });
+        }
+        match daemon(serde_json::json!({ "action": "folder_update", "id": id, "name": trimmed })) {
+            Some(resp) if resp.get("ok").and_then(Value::as_bool) == Some(true) => {
+                FolderMutationOutcomeView {
+                    ok: true,
+                    id: Some(id),
+                    name: Some(trimmed),
+                    error: None,
+                }
+            }
+            Some(resp) => FolderMutationOutcomeView {
+                ok: false,
+                id: Some(id),
+                name: None,
+                error: resp
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Could not rename folder.".to_string())),
+            },
+            None => FolderMutationOutcomeView {
+                ok: false,
+                id: Some(id),
+                name: None,
+                error: Some("The Omawarden daemon is not running.".to_string()),
+            },
+        }
+    }
+
+    /// Delete a folder by its engine ID (items inside become unfiled).
+    pub fn delete_folder(id: String) -> FolderMutationOutcomeView {
+        if with_mock(|state| state.enabled) {
+            return with_mock(|state| {
+                let before = state.folders.len();
+                state.folders.retain(|f| f.id != id);
+                if state.folders.len() == before {
+                    return FolderMutationOutcomeView {
+                        ok: false,
+                        id: Some(id),
+                        name: None,
+                        error: Some("Folder not found.".to_string()),
+                    };
+                }
+                for item in &mut state.items {
+                    if item.folder_id.as_deref() == Some(id.as_str()) {
+                        item.folder_id = None;
+                        item.folder = None;
+                    }
+                }
+                FolderMutationOutcomeView {
+                    ok: true,
+                    id: Some(id),
+                    name: None,
+                    error: None,
+                }
+            });
+        }
+        match daemon(serde_json::json!({ "action": "folder_delete", "id": id })) {
+            Some(resp) if resp.get("ok").and_then(Value::as_bool) == Some(true) => {
+                FolderMutationOutcomeView {
+                    ok: true,
+                    id: Some(id),
+                    name: None,
+                    error: None,
+                }
+            }
+            Some(resp) => FolderMutationOutcomeView {
+                ok: false,
+                id: Some(id),
+                name: None,
+                error: resp
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Could not delete folder.".to_string())),
+            },
+            None => FolderMutationOutcomeView {
+                ok: false,
+                id: Some(id),
+                name: None,
+                error: Some("The Omawarden daemon is not running.".to_string()),
+            },
+        }
     }
 
     /// The daemon source, and the binary it resolves to right now.

@@ -231,6 +231,9 @@ pub struct CipherRowView {
     pub organization: Option<String>,
     /// The folder name, when it is in one.
     pub folder: Option<String>,
+    /// The engine folder id, when it is in one.
+    #[prop(skip_none)]
+    pub folder_id: Option<String>,
     /// Whether the item has a TOTP seed.
     pub has_totp: bool,
     /// Whether the login has previous passwords.
@@ -577,6 +580,15 @@ pub struct AuthActionInput {
     pub remember_email: Option<bool>,
     /// The new-device verification OTP.
     pub new_device_otp: Option<String>,
+}
+
+/// Outcome of creating, renaming, or deleting a folder.
+#[derive(Clone, Debug, JsObject)]
+pub struct FolderMutationOutcomeView {
+    pub ok: bool,
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub error: Option<String>,
 }
 
 /// The outcome of a cipher mutation (create, edit, or delete).

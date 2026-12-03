@@ -3758,6 +3758,68 @@ test("editing another field leaves the untouched password alone", async () => {
   await app.waitFor(`text:hunter2`);
 });
 
+test("folders are managed by engine id, hidden without folder_crud, and items can move between folders", async () => {
+  const app = await openExpanded({
+    phase: "unlocked",
+    items: [LOGIN_ITEM],
+    folders: [
+      { id: "fid-1", name: "Shared Name" },
+      { id: "fid-2", name: "Shared Name" },
+    ],
+  });
+
+  // Two folders with the same display name stay distinct by engine id.
+  expect(app.shows("id:nav-folder-fid-1")).toBe(true);
+  expect(app.shows("id:nav-folder-fid-2")).toBe(true);
+
+  // Create a folder.
+  await app.press("id:nav-folder-create");
+  await app.waitFor("id:folder-form");
+  await app.type("id:folder-form-name", "Banking");
+  await app.press("id:folder-form-submit");
+  await app.waitFor("id:nav-folder-folder-id-3");
+
+  // Move LOGIN_ITEM into Banking via Inspector Form.
+  await app.press("id:cipher-row-login1");
+  await app.press("id:edit-cipher");
+  await app.waitFor("id:inspector-form-folder-picker");
+  await app.press("id:inspector-form-folder-folder-id-3");
+  await app.press("id:inspector-form-submit");
+  await app.waitFor("id:inspector-form", { state: "gone" });
+
+  // Rename Banking -> Finance.
+  await app.press("id:nav-folder-rename-folder-id-3");
+  await app.waitFor("id:folder-form");
+  await app.clear("id:folder-form-name");
+  await app.type("id:folder-form-name", "Finance");
+  await app.press("id:folder-form-submit");
+  await app.waitFor("text:Finance");
+
+  // Delete Finance asks confirmation naming the folder and unfiling items.
+  await app.press("id:nav-folder-delete-folder-id-3");
+  await app.waitFor("id:folder-delete-confirm-box");
+  const confirmText = app.texts().join(" ");
+  expect(confirmText).toContain("Finance");
+  expect(confirmText).toContain("not deleted and will become unfiled");
+  await app.press("id:folder-delete-confirm");
+  await app.waitFor("id:nav-folder-folder-id-3", { state: "gone" });
+  expect(app.shows("id:cipher-row-login1")).toBe(true);
+});
+
+test("folder write entries are hidden when folder_crud capability is absent", async () => {
+  const app = await openExpanded({
+    phase: "unlocked",
+    items: [LOGIN_ITEM],
+    folders: [{ id: "fid-1", name: "Work" }],
+    capabilities: ["shared_lock_epoch", "vault_get"],
+  });
+
+  expect(app.shows("id:nav-folder-fid-1")).toBe(true);
+  expect(app.shows("id:nav-folder-create")).toBe(false);
+  expect(app.shows("id:nav-folder-rename-fid-1")).toBe(false);
+  expect(app.shows("id:nav-folder-delete-fid-1")).toBe(false);
+});
+
 test("cards and identities hide authoring when cipher_mutation_v3 is absent and remain deletable", async () => {
   const app = await openMock({
     phase: "unlocked",

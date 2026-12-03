@@ -124,6 +124,7 @@ pub(crate) fn row_from_item(item: &VaultItem, reprompt: u32) -> CipherRowView {
         attachment_count: item.attachments.len() as u32,
         organization: item.organization_name.clone(),
         folder: item.folder_name.clone(),
+        folder_id: item.folder_id.clone(),
         has_totp,
         has_password_history,
         uris,
