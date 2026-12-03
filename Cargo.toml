@@ -17,12 +17,10 @@ nsh-base = "0.6.1"
 # this commit, and the app compares every external daemon against it. Update
 # the comment and the revision together. scripts/check_engine_pin.sh enforces it.
 #
-# `f6ad2b9` is engine 0.20.0 plus #32, which makes the device identifier stable
-# across every identity request. Before #32 a host without /etc/machine-id
-# (macOS) got a fresh random UUID per call; the server scopes the new-device
-# email OTP to the identifier that requested it, so verification failed with
-# "invalid new device otp" even when the code was right. The app has no seam to
-# inject its own identifier, so this engine fix is the only cure.
+# `e20c0ca` advances the pin past engine 0.20.0 + #32 (stable device identifier
+# on macOS) to include #38, which assigns imported ciphers to existing folders
+# via `PUT /api/ciphers/move` rather than leaving them unfiled, along with the
+# daemon test and release-guard fixes merged onto `omawarden`'s `develop`.
 #
 # The pin also carries the engine's move to omawarden/omawarden (the old
 # `a1af37c` revision does not exist after the repository move) and the workspace
@@ -36,7 +34,7 @@ nsh-base = "0.6.1"
 # string), the organization write path, Attachment V2, collections, import and
 # export. None of it changes what this app calls; `cargo check` and
 # `mise run test` are the guard.
-omawarden = { package = "omawarden-engine", git = "https://github.com/omawarden/omawarden.git", rev = "f6ad2b95d8585e7e1c89f967b315ae75c3f97fde" }
+omawarden = { package = "omawarden-engine", git = "https://github.com/omawarden/omawarden.git", rev = "e20c0cad52fb1bf461f7ec636dde49f11815775e" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 base64 = "0.22"
