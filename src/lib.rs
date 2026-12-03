@@ -1426,6 +1426,234 @@ impl OmawardenBridge {
         engine::ui_prefs().update(input)
     }
 
+    /// Export the personal vault directly to `destination_path` (0600 permissions;
+    /// exported content never crosses into TSX, logs, or diagnostic reports).
+    pub fn export_vault(
+        format: String,
+        destination_path: String,
+        export_password: Option<String>,
+    ) -> VaultExportOutcomeView {
+        let fmt = format.trim().to_ascii_lowercase();
+        if !matches!(
+            fmt.as_str(),
+            "encrypted_json" | "account_encrypted_json" | "json" | "csv"
+        ) {
+            return VaultExportOutcomeView {
+                ok: false,
+                item_count: 0,
+                path: None,
+                error: Some(format!("Unsupported export format: {fmt}")),
+            };
+        }
+        if fmt == "encrypted_json"
+            && export_password
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+        {
+            return VaultExportOutcomeView {
+                ok: false,
+                item_count: 0,
+                path: None,
+                error: Some("An export password is required for encrypted JSON.".to_string()),
+            };
+        }
+        let dest = destination_path.trim().to_string();
+        if dest.is_empty() {
+            return VaultExportOutcomeView {
+                ok: false,
+                item_count: 0,
+                path: None,
+                error: Some("Destination path is required.".to_string()),
+            };
+        }
+        if with_mock(|state| state.enabled) {
+            let count = with_mock(|state| {
+                state
+                    .items
+                    .iter()
+                    .filter(|i| i.is_active() && i.organization.is_none() && i.organization_id.is_none())
+                    .count() as u32
+            });
+            return VaultExportOutcomeView {
+                ok: true,
+                item_count: count,
+                path: Some(dest),
+                error: None,
+            };
+        }
+        let mut req = serde_json::json!({
+            "action": "vault_export",
+            "format": fmt,
+        });
+        if let Some(pw) = export_password.filter(|p| !p.is_empty()) {
+            req["export_password"] = serde_json::json!(pw);
+        }
+        let Some(resp) = daemon(req) else {
+            return VaultExportOutcomeView {
+                ok: false,
+                item_count: 0,
+                path: None,
+                error: Some("The Omawarden daemon is not running.".to_string()),
+            };
+        };
+        if resp.get("ok").and_then(Value::as_bool) != Some(true) {
+            return VaultExportOutcomeView {
+                ok: false,
+                item_count: 0,
+                path: None,
+                error: resp
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Vault export failed.".to_string())),
+            };
+        }
+        let Some(content) = resp.get("content").and_then(Value::as_str) else {
+            return VaultExportOutcomeView {
+                ok: false,
+                item_count: 0,
+                path: None,
+                error: Some("Daemon returned empty export payload.".to_string()),
+            };
+        };
+        let item_count = resp
+            .get("item_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as u32;
+        #[cfg(unix)]
+        let write_result = {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&dest)
+                .and_then(|mut f| f.write_all(content.as_bytes()))
+        };
+        #[cfg(not(unix))]
+        let write_result = std::fs::write(&dest, content.as_bytes());
+        if let Err(err) = write_result {
+            return VaultExportOutcomeView {
+                ok: false,
+                item_count: 0,
+                path: None,
+                error: Some(format!("Could not write export file: {err}")),
+            };
+        }
+        VaultExportOutcomeView {
+            ok: true,
+            item_count,
+            path: Some(dest),
+            error: None,
+        }
+    }
+
+    /// Run a vault import dry-run preview or real import via the daemon.
+    pub fn import_vault(
+        file_path: String,
+        dry_run: bool,
+        import_password: Option<String>,
+    ) -> VaultImportOutcomeView {
+        let trimmed = file_path.trim().to_string();
+        if trimmed.is_empty() {
+            return VaultImportOutcomeView {
+                ok: false,
+                dry_run,
+                cipher_count: 0,
+                folders_created: 0,
+                folders_reused: 0,
+                skipped_count: 0,
+                warnings: Vec::new(),
+                error: Some("Import file path is required.".to_string()),
+            };
+        }
+        if with_mock(|state| state.enabled) {
+            return VaultImportOutcomeView {
+                ok: true,
+                dry_run,
+                cipher_count: 3,
+                folders_created: 1,
+                folders_reused: 1,
+                skipped_count: 1,
+                warnings: vec!["1 unsupported item skipped".to_string()],
+                error: None,
+            };
+        }
+        let mut req = serde_json::json!({
+            "action": "vault_import",
+            "format": "auto",
+            "file_path": trimmed,
+            "dry_run": dry_run,
+        });
+        if let Some(pw) = import_password.filter(|p| !p.is_empty()) {
+            req["password"] = serde_json::json!(pw);
+        }
+        let Some(resp) = daemon(req) else {
+            return VaultImportOutcomeView {
+                ok: false,
+                dry_run,
+                cipher_count: 0,
+                folders_created: 0,
+                folders_reused: 0,
+                skipped_count: 0,
+                warnings: Vec::new(),
+                error: Some("The Omawarden daemon is not running.".to_string()),
+            };
+        };
+        if resp.get("ok").and_then(Value::as_bool) != Some(true) {
+            return VaultImportOutcomeView {
+                ok: false,
+                dry_run,
+                cipher_count: 0,
+                folders_created: 0,
+                folders_reused: 0,
+                skipped_count: 0,
+                warnings: Vec::new(),
+                error: resp
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Vault import failed.".to_string())),
+            };
+        }
+        VaultImportOutcomeView {
+            ok: true,
+            dry_run,
+            cipher_count: resp
+                .get("cipher_count")
+                .or_else(|| resp.get("imported"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32,
+            folders_created: resp
+                .get("folders_created")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32,
+            folders_reused: resp
+                .get("folders_reused")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32,
+            skipped_count: resp
+                .get("skipped_count")
+                .or_else(|| resp.get("skipped"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32,
+            warnings: resp
+                .get("warnings")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            error: None,
+        }
+    }
+
     /// List organizations and collections from the daemon (`org_list`).
     pub fn list_organizations() -> OrgListView {
         if with_mock(|state| state.enabled) {

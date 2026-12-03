@@ -619,6 +619,28 @@ pub struct AuthActionInput {
     pub new_device_otp: Option<String>,
 }
 
+/// Outcome of exporting the personal vault (never exposes exported secrets).
+#[derive(Clone, Debug, JsObject)]
+pub struct VaultExportOutcomeView {
+    pub ok: bool,
+    pub item_count: u32,
+    pub path: Option<String>,
+    pub error: Option<String>,
+}
+
+/// Outcome of importing (dry-run preview or committed import).
+#[derive(Clone, Debug, JsObject)]
+pub struct VaultImportOutcomeView {
+    pub ok: bool,
+    pub dry_run: bool,
+    pub cipher_count: u32,
+    pub folders_created: u32,
+    pub folders_reused: u32,
+    pub skipped_count: u32,
+    pub warnings: Vec<String>,
+    pub error: Option<String>,
+}
+
 /// Outcome of creating, renaming, or deleting a folder.
 #[derive(Clone, Debug, JsObject)]
 pub struct FolderMutationOutcomeView {

@@ -369,6 +369,99 @@ export function SettingsModal() {
                     onPress={() => store.lockOrLogout(true)}
                   />
                 </View>
+
+                {store.hasDaemonCapability("vault_export_import") ? (
+                  <View testID="settings-vault-export-import" style={{ gap: 10, paddingTop: 8 }}>
+                    <SectionTitle hint="Export or import your personal vault.">
+                      Export & Import
+                    </SectionTitle>
+                    <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
+                      {(
+                        [
+                          { id: "encrypted_json", label: "Encrypted JSON" },
+                          { id: "account_encrypted_json", label: "Account Encrypted" },
+                          { id: "json", label: "Plaintext JSON (Unsafe)" },
+                          { id: "csv", label: "Plaintext CSV (Unsafe)" },
+                        ] as const
+                      ).map((fmt) => (
+                        <TabButton
+                          label={fmt.label}
+                          testID={`vault-export-format-${fmt.id}`}
+                          active={store.exportFormat() === fmt.id}
+                          onPress={() => store.selectExportFormat(fmt.id)}
+                        />
+                      ))}
+                    </View>
+                    {store.exportFormat() === "encrypted_json" ? (
+                      <Input
+                        testID="vault-export-password"
+                        value={store.exportPassword()}
+                        masked
+                        placeholder="Export password"
+                        onChange={({ value }) => store.exportPassword.set(value)}
+                        style={inputStyle()}
+                      />
+                    ) : null}
+                    {store.exportPlaintextPending() ? (
+                      <View testID="vault-export-plaintext-confirm-box" style={{ gap: 6 }}>
+                        <Text style={{ color: palette().danger, fontSize: store.type().sm }}>
+                          Warning: secrets will be written in plaintext to disk (0600 permissions).
+                        </Text>
+                        <View style={{ flexDirection: "row", gap: 6 }}>
+                          <ActionButton
+                            label="Confirm Plaintext Export"
+                            testID="vault-export-plaintext-confirm"
+                            tone="danger"
+                            onPress={store.requestExportVault}
+                          />
+                          <ActionButton
+                            label="Cancel"
+                            testID="vault-export-plaintext-cancel"
+                            onPress={store.cancelPlaintextExport}
+                          />
+                        </View>
+                      </View>
+                    ) : (
+                      <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
+                        <ActionButton
+                          label="Export Vault…"
+                          testID="vault-export-btn"
+                          onPress={store.requestExportVault}
+                        />
+                        <ActionButton
+                          label="Import Vault (Dry Run)…"
+                          testID="vault-import-preview-btn"
+                          onPress={store.startImportDryRun}
+                        />
+                      </View>
+                    )}
+                    {store.importPreview() ? (
+                      <View testID="vault-import-preview-box" style={{ gap: 6 }}>
+                        <Text style={{ color: palette().popups.text, fontSize: store.type().sm }}>
+                          {`Dry run: ${store.importPreview()?.cipherCount ?? 0} ciphers, ${store.importPreview()?.foldersCreated ?? 0} folders created, ${store.importPreview()?.foldersReused ?? 0} reused, ${store.importPreview()?.skippedCount ?? 0} skipped.`}
+                        </Text>
+                        {(store.importPreview()?.warnings.length ?? 0) > 0 ? (
+                          <Text style={{ color: palette().warning, fontSize: store.type().xs }}>
+                            {store.importPreview()?.warnings.join("; ")}
+                          </Text>
+                        ) : null}
+                        <View style={{ flexDirection: "row", gap: 6 }}>
+                          <ActionButton
+                            label="Confirm Import"
+                            testID="vault-import-confirm"
+                            tone="primary"
+                            onPress={store.confirmImportVault}
+                          />
+                          <ActionButton
+                            label="Cancel"
+                            testID="vault-import-cancel"
+                            onPress={store.cancelImportPreview}
+                          />
+                        </View>
+                      </View>
+                    ) : null}
+                  </View>
+                ) : null}
               </Panel>
             ) : null}
 

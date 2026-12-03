@@ -3758,6 +3758,41 @@ test("editing another field leaves the untouched password alone", async () => {
   await app.waitFor(`text:hunter2`);
 });
 
+test("vault export requires plaintext confirmation, import runs dry run first, and both hide without capability", async () => {
+  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
+  await app.press("id:open-settings");
+  await app.press("id:settings-tab-security");
+  await app.waitFor("id:settings-vault-export-import");
+
+  // Plaintext JSON requires explicit confirmation before write
+  await app.press("id:vault-export-format-json");
+  await app.press("id:vault-export-btn");
+  await app.waitFor("id:vault-export-plaintext-confirm-box");
+  expect(app.texts().join(" ")).toContain("plaintext");
+  await app.press("id:vault-export-plaintext-confirm");
+  await app.waitFor("id:vault-export-plaintext-confirm-box", { state: "gone" });
+
+  // Import runs dry run first and shows counts + warnings before confirm
+  await app.press("id:vault-import-preview-btn");
+  await app.waitFor("id:vault-import-preview-box");
+  const previewText = app.texts().join(" ");
+  expect(previewText).toContain("3 ciphers");
+  expect(previewText).toContain("1 folders created");
+  expect(previewText).toContain("1 skipped");
+  await app.press("id:vault-import-confirm");
+  await app.waitFor("id:vault-import-preview-box", { state: "gone" });
+
+  // Absent vault_export_import hides export/import area
+  const restricted = await openMock({
+    phase: "unlocked",
+    items: [LOGIN_ITEM],
+    capabilities: ["shared_lock_epoch", "vault_get"],
+  });
+  await restricted.press("id:open-settings");
+  await restricted.press("id:settings-tab-security");
+  expect(restricted.shows("id:settings-vault-export-import")).toBe(false);
+});
+
 test("organization and collection scopes key by id, enforce permission flags, and support share/collections", async () => {
   const app = await openExpanded({
     phase: "unlocked",

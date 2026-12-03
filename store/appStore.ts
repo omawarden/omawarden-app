@@ -33,6 +33,7 @@ import {
   type UiPrefsView,
   type UpdateStatusView,
   type VaultFilterInput,
+  type VaultImportOutcomeView,
   type VaultSnapshotView,
 } from "omawarden-app/native";
 import {
@@ -237,6 +238,82 @@ export const cipherFormHasStoredTotp = signal(false);
 /** Whether the user chose Remove on the stored TOTP seed (withdrawn on typing). */
 export const cipherFormTotpRemoved = signal(false);
 /** Form-local reveal toggle for the TOTP seed input; never consults re-prompt. */
+export type VaultExportFormat = "encrypted_json" | "account_encrypted_json" | "json" | "csv";
+export const exportFormat = signal<VaultExportFormat>("encrypted_json");
+export const exportPassword = signal("");
+export const exportPlaintextPending = signal(false);
+export const importFilePath = signal<string | null>(null);
+export const importPassword = signal("");
+export const importPreview = signal<VaultImportOutcomeView | null>(null);
+
+export function selectExportFormat(fmt: VaultExportFormat): void {
+  exportFormat.set(fmt);
+  exportPlaintextPending.set(false);
+}
+
+export function requestExportVault(): void {
+  if (!hasDaemonCapability("vault_export_import")) return;
+  const fmt = exportFormat();
+  if ((fmt === "json" || fmt === "csv") && !exportPlaintextPending()) {
+    exportPlaintextPending.set(true);
+    return;
+  }
+  const ext = fmt === "csv" ? "csv" : "json";
+  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+  const dest = OmawardenBridge.saveFile("Export Personal Vault", `omawarden-export-${stamp}.${ext}`);
+  if (!dest) return;
+  const res = OmawardenBridge.exportVault(
+    fmt,
+    dest,
+    fmt === "encrypted_json" ? exportPassword() : null,
+  );
+  exportPlaintextPending.set(false);
+  if (res.ok) {
+    exportPassword.set("");
+    notify(`Exported ${res.itemCount} items.`, "success");
+  } else {
+    notify(res.error ?? "Vault export failed.", "error");
+  }
+}
+
+export function cancelPlaintextExport(): void {
+  exportPlaintextPending.set(false);
+}
+
+export function startImportDryRun(): void {
+  if (!hasDaemonCapability("vault_export_import")) return;
+  const path = pickFile("Import Vault File");
+  if (!path) return;
+  importFilePath.set(path);
+  const res = OmawardenBridge.importVault(path, true, importPassword() || null);
+  if (res.ok) {
+    importPreview.set(res);
+  } else {
+    importPreview.set(null);
+    notify(res.error ?? "Import preview failed.", "error");
+  }
+}
+
+export function cancelImportPreview(): void {
+  importPreview.set(null);
+  importFilePath.set(null);
+}
+
+export function confirmImportVault(): void {
+  const path = importFilePath();
+  if (!path || !importPreview()) return;
+  const res = OmawardenBridge.importVault(path, false, importPassword() || null);
+  importPreview.set(null);
+  importFilePath.set(null);
+  importPassword.set("");
+  if (res.ok) {
+    refreshFolders();
+    notify(`Imported ${res.cipherCount} items.`, "success");
+  } else {
+    notify(res.error ?? "Vault import failed.", "error");
+  }
+}
+
 export const engineOrgs = signal<
   Array<{ id: string; name: string }>
 >([]);
