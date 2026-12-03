@@ -7,9 +7,12 @@
 //! so the bridge methods never fork on mock mode.
 
 use std::collections::VecDeque;
+use std::future::Future;
+use std::pin::Pin;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 
+use nsh_core::prelude::{HttpRequest, fetch};
 use omawarden::health::check_system_health;
 use omawarden::logging::sanitize_log_message;
 use serde_json::{Value, json};
@@ -32,7 +35,7 @@ pub(crate) trait DiagnosticsEngine {
     fn health(&self) -> HealthSnapshotView;
 
     /// Checks the release feed for a newer version.
-    fn updates(&self, force: bool) -> UpdateStatusView;
+    fn updates(&self, force: bool) -> Pin<Box<dyn Future<Output = UpdateStatusView>>>;
 }
 
 /// The real adapter: the linked engine plus the daemon socket.
@@ -78,8 +81,8 @@ impl DiagnosticsEngine for InProcess {
         real_health()
     }
 
-    fn updates(&self, force: bool) -> UpdateStatusView {
-        real_updates(force)
+    fn updates(&self, force: bool) -> Pin<Box<dyn Future<Output = UpdateStatusView>>> {
+        Box::pin(real_updates(force))
     }
 }
 
@@ -105,8 +108,9 @@ impl DiagnosticsEngine for Mock {
         with_mock(|state| mock_health(state.host, &state.settings.server_url))
     }
 
-    fn updates(&self, _force: bool) -> UpdateStatusView {
-        with_mock(|state| mock_updates(state.update_available))
+    fn updates(&self, _force: bool) -> Pin<Box<dyn Future<Output = UpdateStatusView>>> {
+        let status = with_mock(|state| mock_updates(state.update_available));
+        Box::pin(std::future::ready(status))
     }
 }
 
@@ -430,12 +434,29 @@ pub(crate) fn mock_health(host: Host, server_url: &str) -> HealthSnapshotView {
     }
 }
 
-/// The real update check.
-fn real_updates(force: bool) -> UpdateStatusView {
-    let current_version = env!("CARGO_PKG_VERSION").to_string();
+const RELEASES_LATEST_URL: &str =
+    "https://api.github.com/repos/omawarden/omawarden-app/releases/latest";
+
+/// The real update check, using NSH's native `fetch` on the platform network stack.
+async fn real_updates(force: bool) -> UpdateStatusView {
     let _ = force;
-    match fetch_latest_release() {
-        Ok(release) => {
+    let request =
+        HttpRequest::get(RELEASES_LATEST_URL).header("Accept", "application/vnd.github+json");
+    let fetched = match fetch(request).await {
+        Ok(response) => parse_release_response(response.status(), &response.text(), None),
+        Err(error) => parse_release_response(0, "", Some(&error.to_string())),
+    };
+    resolve_updates(env!("CARGO_PKG_VERSION").to_string(), fetched)
+}
+
+/// Turns a release fetch result into an [`UpdateStatusView`] and records the
+/// outcome in the diagnostic log ring.
+fn resolve_updates(
+    current_version: String,
+    fetched: Result<Option<Value>, String>,
+) -> UpdateStatusView {
+    match fetched {
+        Ok(Some(release)) => {
             let tag = release
                 .get("tag_name")
                 .and_then(Value::as_str)
@@ -494,6 +515,21 @@ fn real_updates(force: bool) -> UpdateStatusView {
                 current_version,
                 latest_version: Some(tag),
                 release: Some(notes),
+                error: None,
+            }
+        }
+        Ok(None) => {
+            push_log(
+                LogLevel::Info,
+                "app:diagnostics",
+                "update check: no published stable release yet",
+            );
+            UpdateStatusView {
+                checked: true,
+                available: false,
+                current_version,
+                latest_version: None,
+                release: None,
                 error: None,
             }
         }
@@ -737,30 +773,40 @@ fn version_is_newer(current: &str, latest: &str) -> bool {
     false
 }
 
-/// Fetches the latest GitHub release JSON for this repository.
-fn fetch_latest_release() -> Result<Value, String> {
-    let output = Command::new("curl")
-        .args([
-            "-fsSL",
-            "--max-time",
-            "10",
-            "-H",
-            "Accept: application/vnd.github+json",
-            "https://api.github.com/repos/omawarden/omawarden-app/releases/latest",
-        ])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| format!("Could not run curl: {error}"))?;
-    if !output.status.success() {
-        let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(if message.is_empty() {
-            "No published release was found.".to_string()
-        } else {
-            message
-        });
+/// Interprets the HTTP status, response body, and optional transport error from
+/// the GitHub Releases `/releases/latest` endpoint.
+///
+/// Returns `Ok(None)` when GitHub responds with HTTP 404, which is the normal
+/// response for a public repository that has no published non-prerelease yet.
+fn parse_release_response(
+    status_code: u16,
+    body: &str,
+    transport_error: Option<&str>,
+) -> Result<Option<Value>, String> {
+    if let Some(error) = transport_error.map(str::trim).filter(|s| !s.is_empty()) {
+        return Err(error.to_string());
     }
-    serde_json::from_slice::<Value>(&output.stdout)
-        .map_err(|error| format!("Could not read the release response: {error}"))
+    match status_code {
+        200 => serde_json::from_str::<Value>(body)
+            .map(Some)
+            .map_err(|error| format!("Could not read the release response: {error}")),
+        404 => Ok(None),
+        0 => Err("Could not reach GitHub to check for updates.".to_string()),
+        status => {
+            let api_message = serde_json::from_str::<Value>(body)
+                .ok()
+                .and_then(|json| {
+                    json.get("message")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .filter(|msg| !msg.is_empty());
+            Err(match api_message {
+                Some(message) => format!("GitHub API returned HTTP {status}: {message}"),
+                None => format!("GitHub API returned HTTP {status}"),
+            })
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1040,6 +1086,112 @@ mod tests {
             logs[LOG_RING_CAPACITY - 1].ends_with(&format!("line {}", LOG_RING_CAPACITY + 4)),
             "newest line: {}",
             logs[LOG_RING_CAPACITY - 1]
+        );
+    }
+
+    #[test]
+    fn github_404_is_treated_as_no_published_release_without_error_log() {
+        let _guard = crate::test_state::lock();
+        clear_log_ring();
+
+        let fetched =
+            parse_release_response(404, r#"{"message":"Not Found","status":"404"}"#, None);
+        assert_eq!(fetched, Ok(None));
+
+        let status = resolve_updates("0.6.0".to_string(), fetched);
+        assert!(status.checked);
+        assert!(!status.available);
+        assert_eq!(status.latest_version, None);
+        assert!(status.release.is_none());
+        assert_eq!(status.error, None);
+
+        let logs = recent_logs();
+        assert_eq!(logs.len(), 1);
+        assert!(
+            logs[0].contains("[INFO]"),
+            "expected INFO log, got: {}",
+            logs[0]
+        );
+        assert!(
+            logs[0].contains("no published stable release yet"),
+            "unexpected log: {}",
+            logs[0]
+        );
+    }
+
+    #[test]
+    fn github_200_parses_newer_release_and_logs_info() {
+        let _guard = crate::test_state::lock();
+        clear_log_ring();
+
+        let body = r#"{"tag_name":"v0.7.0","name":"Omawarden 0.7.0","body":"Notes","html_url":"https://github.com/omawarden/omawarden-app/releases/tag/v0.7.0","published_at":"2026-12-03T00:00:00Z"}"#;
+        let fetched = parse_release_response(200, body, None);
+        let status = resolve_updates("0.6.0".to_string(), fetched);
+
+        assert!(status.checked);
+        assert!(status.available);
+        assert_eq!(status.latest_version.as_deref(), Some("0.7.0"));
+        assert_eq!(status.error, None);
+        let release = status.release.expect("release notes should be populated");
+        assert_eq!(release.title, "Omawarden 0.7.0");
+
+        let logs = recent_logs();
+        assert_eq!(logs.len(), 1);
+        assert!(
+            logs[0].contains("[INFO]"),
+            "expected INFO log, got: {}",
+            logs[0]
+        );
+    }
+
+    #[test]
+    fn github_non_404_http_error_surfaces_message_and_logs_error() {
+        let _guard = crate::test_state::lock();
+        clear_log_ring();
+
+        let fetched = parse_release_response(403, r#"{"message":"API rate limit exceeded"}"#, None);
+        let status = resolve_updates("0.6.0".to_string(), fetched);
+
+        assert!(status.checked);
+        assert!(!status.available);
+        assert_eq!(
+            status.error.as_deref(),
+            Some("GitHub API returned HTTP 403: API rate limit exceeded")
+        );
+
+        let logs = recent_logs();
+        assert_eq!(logs.len(), 1);
+        assert!(
+            logs[0].contains("[ERROR]"),
+            "expected ERROR log, got: {}",
+            logs[0]
+        );
+        assert!(logs[0].contains("HTTP 403"), "unexpected log: {}", logs[0]);
+    }
+
+    #[test]
+    fn transport_error_is_recorded_and_logged_as_error() {
+        let _guard = crate::test_state::lock();
+        clear_log_ring();
+
+        let fetched = parse_release_response(0, "", Some("network offline"));
+        let status = resolve_updates("0.6.0".to_string(), fetched);
+
+        assert!(status.checked);
+        assert!(!status.available);
+        assert_eq!(status.error.as_deref(), Some("network offline"));
+
+        let logs = recent_logs();
+        assert_eq!(logs.len(), 1);
+        assert!(
+            logs[0].contains("[ERROR]"),
+            "expected ERROR log, got: {}",
+            logs[0]
+        );
+        assert!(
+            logs[0].contains("network offline"),
+            "unexpected log: {}",
+            logs[0]
         );
     }
 }

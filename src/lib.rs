@@ -2244,8 +2244,8 @@ impl OmawardenBridge {
     }
 
     /// Check for engine/plugin updates.
-    pub fn check_updates(force: bool) -> UpdateStatusView {
-        engine::diagnostics().updates(force)
+    pub async fn check_updates(force: bool) -> UpdateStatusView {
+        engine::diagnostics().updates(force).await
     }
 
     /// Safely open an `http://` or `https://` URL through the host launcher (`xdg-open` on Linux, `open` on macOS; rejecting all other schemes).
@@ -2747,6 +2747,17 @@ mod tests {
         assert!(!read_back.sidebar_collapsed);
     }
 
+    /// Polls an immediately-ready future in unit tests without pulling in an executor crate.
+    fn poll_ready<F: std::future::Future>(future: F) -> F::Output {
+        let waker = std::task::Waker::noop();
+        let mut cx = std::task::Context::from_waker(waker);
+        let mut pinned = std::pin::pin!(future);
+        match pinned.as_mut().poll(&mut cx) {
+            std::task::Poll::Ready(value) => value,
+            std::task::Poll::Pending => panic!("expected mock future to be immediately ready"),
+        }
+    }
+
     #[test]
     fn mock_ssh_prompt_and_update() {
         let _guard = crate::test_state::lock();
@@ -2763,7 +2774,7 @@ mod tests {
         let resolved = OmawardenBridge::resolve_ssh_prompt(7, true);
         assert!(resolved.ssh_prompt.is_none());
 
-        let update = OmawardenBridge::check_updates(true);
+        let update = poll_ready(OmawardenBridge::check_updates(true));
         assert!(update.checked);
         assert!(update.available);
         assert_eq!(update.latest_version.as_deref(), Some("0.6.0"));

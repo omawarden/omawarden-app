@@ -1379,8 +1379,9 @@ export function bootApp(): void {
     loadSettings();
     if (settings()?.config.checkUpdates) {
       defer(() => {
-        const nextStatus = OmawardenBridge.checkUpdates(false);
-        updateStatus.set(nextStatus);
+        void OmawardenBridge.checkUpdates(false).then((nextStatus) => {
+          updateStatus.set(nextStatus);
+        });
       });
     }
   }
@@ -2716,14 +2717,17 @@ export function refreshHealth(): void {
 export function checkUpdates(force: boolean): void {
   notify("Checking for updates…", "info");
   defer(() => {
-    const next = OmawardenBridge.checkUpdates(force);
-    updateStatus.set(next);
-    notify(
-      next.available
-        ? `Version ${next.latestVersion ?? "new"} is available.`
-        : "You are on the latest version.",
-      "info",
-    );
+    void OmawardenBridge.checkUpdates(force).then((next) => {
+      updateStatus.set(next);
+      notify(
+        next.available
+          ? `Version ${next.latestVersion ?? "new"} is available.`
+          : next.error
+            ? `Update check failed: ${next.error}`
+            : "You are on the latest version.",
+        next.error ? "error" : "info",
+      );
+    });
   });
 }
 
