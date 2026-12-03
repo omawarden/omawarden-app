@@ -1057,6 +1057,14 @@ export function refreshDaemonCandidates(): void {
  * Stores the daemon source. A rejected choice leaves the previous one in
  * place and surfaces the resolver's own message.
  */
+export function hasDaemonCapability(capability: string): boolean {
+  const caps = daemonSource()?.capabilities;
+  if (!caps || !caps.known) {
+    return true;
+  }
+  return caps.capabilities.includes(capability);
+}
+
 export function selectDaemonSource(mode: DaemonSourceMode, path?: string | null): void {
   const next = OmawardenBridge.setDaemonSource({ mode, path: path ?? null });
   daemonSource.set(next);

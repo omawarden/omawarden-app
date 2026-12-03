@@ -827,6 +827,40 @@ function EnginePanel() {
       >
         {runningText()}
       </Text>
+      {source()?.capabilities?.known ? (
+        <View testID="daemon-capabilities-section" style={{ gap: 4 }}>
+          <Text
+            testID="daemon-capabilities-present"
+            style={{ color: palette().muted, fontSize: store.type().xs }}
+          >
+            {`Protocol v${source()?.capabilities?.protocolVersion ?? "?"} · Schema v${source()?.capabilities?.schemaVersion ?? "?"} · Capabilities: ${
+              source()?.capabilities?.capabilities.length
+                ? source()?.capabilities?.capabilities.join(", ")
+                : "none"
+            }`}
+          </Text>
+          {(source()?.capabilities?.missingCapabilities.length ?? 0) > 0 ? (
+            <View
+              testID="daemon-capabilities-missing"
+              style={{
+                backgroundColor: tint(palette().warning, palette().popups.background, 0.14),
+                borderColor: tint(palette().warning, palette().popups.background, 0.4),
+                borderWidth: 1,
+                borderRadius: 8,
+                padding: 8,
+                gap: 4,
+              }}
+            >
+              <Text style={{ color: palette().popups.text, fontSize: store.type().sm }}>
+                {`Missing capabilities: ${source()?.capabilities?.missingCapabilities.join(", ")}`}
+              </Text>
+              <Text style={{ color: palette().muted, fontSize: store.type().xs }}>
+                Entries needing these capabilities are hidden until the daemon is updated.
+              </Text>
+            </View>
+          ) : null}
+        </View>
+      ) : null}
       <Text style={{ color: palette().muted, fontSize: store.type().sm }}>
         Changes apply the next time no daemon is running. Pinned engine revision:{" "}
         {source()?.pinnedRev ? shortCommit(source()!.pinnedRev) : "unknown"}.

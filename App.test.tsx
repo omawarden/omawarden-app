@@ -3652,6 +3652,24 @@ test("the create form stores every website URL", async () => {
   expect(app.texts()).toContain("https://two.example.com");
 });
 
+test("settings engine tab reports missing capabilities when daemon advertises a trimmed set", async () => {
+  const app = await openMock({
+    phase: "unlocked",
+    items: [LOGIN_ITEM],
+    capabilities: ["shared_lock_epoch", "vault_get"],
+  });
+
+  await app.press("id:open-settings");
+  await app.press("id:settings-tab-engine");
+  await app.waitFor("id:daemon-capabilities-missing");
+
+  const joined = app.texts().join(" ");
+  expect(joined).toContain("cipher_mutation_v3");
+  expect(joined).toContain("folder_crud");
+  expect(joined).toContain("vault_export_import");
+  expect(joined).toContain("hidden until the daemon is updated");
+});
+
 test("the edit form lets every website be edited, added, removed, or cleared with match rules", async () => {
   const app = await openMock({
     phase: "unlocked",

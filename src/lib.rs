@@ -37,7 +37,8 @@ mod ui_prefs;
 mod vault;
 
 pub use daemon_source::{
-    DaemonCandidateView, DaemonSourceMode, DaemonSourceUpdateInput, DaemonSourceView,
+    DaemonCandidateView, DaemonCapabilitiesView, DaemonSourceMode, DaemonSourceUpdateInput,
+    DaemonSourceView,
 };
 pub use settings::{SettingsSnapshotView, SettingsUpdateInput, SettingsView};
 pub use ui_prefs::{UiPrefsUpdateInput, UiPrefsView};
@@ -335,6 +336,8 @@ pub(crate) struct MockState {
     list_cache: Option<Vec<MockItem>>,
     /// Whether `configure_mock_state` should seed `list_cache` from the items.
     stale_list_cache: bool,
+    /// Optional reduced daemon capability list for testing older-daemon branches.
+    pub(crate) capabilities: Option<Vec<String>>,
 }
 
 impl MockState {
@@ -399,6 +402,7 @@ impl Default for MockState {
             logs: Vec::new(),
             list_cache: None,
             stale_list_cache: false,
+            capabilities: None,
         }
     }
 }
@@ -778,6 +782,16 @@ fn configure_mock_from_json(state: &mut MockState, value: &Value) {
         state.master_password = password;
     }
     state.last_sync = json_string(value, "lastSync").or(state.last_sync.clone());
+    if let Some(caps) = value.get("capabilities").and_then(Value::as_array) {
+        state.capabilities = Some(
+            caps.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect(),
+        );
+    } else if value.get("capabilities").is_some_and(Value::is_null) {
+        state.capabilities = None;
+    }
+    crate::daemon_source::invalidate_capabilities_cache();
     state.error = json_string(value, "error");
     state.sync_error = json_string(value, "syncError");
     state.trash_mutation_error = json_string(value, "trashMutationError");

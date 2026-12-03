@@ -89,6 +89,149 @@ pub(crate) struct DaemonSource {
     pub path: Option<String>,
 }
 
+use std::sync::Mutex;
+
+/// Capabilities expected from the pinned `omawarden` engine (`0.20.0`).
+pub(crate) const EXPECTED_CAPABILITIES: &[&str] = &[
+    "shared_lock_epoch",
+    "cipher_mutation_v3",
+    "folder_crud",
+    "login_totp_uri_match",
+    "vault_get",
+    "org_write",
+    "attachment_upload",
+    "attachment_delete",
+    "vault_export_import",
+];
+
+/// The daemon's protocol version, schema version, and advertised capabilities,
+/// read once per daemon source and cached for the process.
+#[derive(Clone, Debug, PartialEq, Eq, JsObject)]
+pub struct DaemonCapabilitiesView {
+    /// Whether a daemon answered `ping`.
+    pub known: bool,
+    /// Wire protocol version reported by `ping.protocol_version`.
+    pub protocol_version: Option<u32>,
+    /// Schema version reported by `ping.schema_version`.
+    pub schema_version: Option<u32>,
+    /// Capability strings advertised in `ping.capabilities`.
+    pub capabilities: Vec<String>,
+    /// Expected capabilities absent from `capabilities` when `known` is true.
+    pub missing_capabilities: Vec<String>,
+}
+
+impl Default for DaemonCapabilitiesView {
+    fn default() -> Self {
+        Self {
+            known: false,
+            protocol_version: None,
+            schema_version: None,
+            capabilities: Vec::new(),
+            missing_capabilities: Vec::new(),
+        }
+    }
+}
+
+static CACHED_CAPABILITIES: OnceLock<Mutex<Option<DaemonCapabilitiesView>>> = OnceLock::new();
+
+fn capabilities_cache() -> &'static Mutex<Option<DaemonCapabilitiesView>> {
+    CACHED_CAPABILITIES.get_or_init(|| Mutex::new(None))
+}
+
+/// Clears the cached daemon capabilities so the next read probes the daemon again.
+pub(crate) fn invalidate_capabilities_cache() {
+    let mut guard = capabilities_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    *guard = None;
+}
+
+/// Computes missing capabilities from the advertised list (detection is strictly
+/// by capability string, never by version comparison).
+pub(crate) fn build_capabilities_view(
+    known: bool,
+    protocol_version: Option<u32>,
+    schema_version: Option<u32>,
+    capabilities: Vec<String>,
+) -> DaemonCapabilitiesView {
+    let missing_capabilities = if known {
+        EXPECTED_CAPABILITIES
+            .iter()
+            .filter(|expected| !capabilities.iter().any(|cap| cap == *expected))
+            .map(|expected| (*expected).to_string())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    DaemonCapabilitiesView {
+        known,
+        protocol_version,
+        schema_version,
+        capabilities,
+        missing_capabilities,
+    }
+}
+
+/// Reads the daemon's capabilities once per daemon source and caches them.
+pub(crate) fn current_capabilities() -> DaemonCapabilitiesView {
+    {
+        let guard = capabilities_cache()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(cached) = guard.as_ref() {
+            return cached.clone();
+        }
+    }
+    let fresh = probe_capabilities();
+    let mut guard = capabilities_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    *guard = Some(fresh.clone());
+    fresh
+}
+
+/// Whether the answering daemon advertises `capability` (by exact string match).
+#[allow(dead_code)]
+pub(crate) fn has_capability(capability: &str) -> bool {
+    let view = current_capabilities();
+    !view.known || view.capabilities.iter().any(|cap| cap == capability)
+}
+
+fn probe_capabilities() -> DaemonCapabilitiesView {
+    if crate::with_mock(|state| state.enabled) {
+        let caps = crate::with_mock(|state| {
+            state.capabilities.clone().unwrap_or_else(|| {
+                EXPECTED_CAPABILITIES
+                    .iter()
+                    .map(|cap| (*cap).to_string())
+                    .collect()
+            })
+        });
+        return build_capabilities_view(true, Some(1), Some(3), caps);
+    }
+    let Ok(response) = omawarden::daemon::DaemonClient::new().ping() else {
+        return DaemonCapabilitiesView::default();
+    };
+    let protocol_version = response
+        .get("protocol_version")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as u32);
+    let schema_version = response
+        .get("schema_version")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as u32);
+    let capabilities = response
+        .get("capabilities")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    build_capabilities_view(true, protocol_version, schema_version, capabilities)
+}
+
 /// The daemon source shown in settings and diagnostics.
 #[derive(Clone, Debug, JsObject)]
 pub struct DaemonSourceView {
@@ -114,6 +257,8 @@ pub struct DaemonSourceView {
     pub note: Option<String>,
     /// Why the chain failed, when it did.
     pub problem: Option<String>,
+    /// Cached daemon protocol/schema versions and advertised capabilities.
+    pub capabilities: DaemonCapabilitiesView,
 }
 
 /// The daemon source to change.
@@ -438,7 +583,11 @@ pub(crate) fn view() -> DaemonSourceView {
     if crate::with_mock(|state| state.enabled) {
         // Headless UI tests script a source and candidates; the real chain
         // would probe the test machine's `PATH` and the host binary's folder.
-        return with_mock(|state| mock_view(&state.daemon_source, false));
+        let source = with_mock(|state| state.daemon_source.clone());
+        let caps = current_capabilities();
+        let mut view = mock_view(&source, false);
+        view.capabilities = caps;
+        return view;
     }
     build_view(
         crate::engine::daemon_source().get(),
@@ -467,6 +616,7 @@ fn build_view(source: DaemonSource, resolution: Result<Resolution, String>) -> D
         .map(|commit| commit_matches(commit, &pinned_rev))
         .unwrap_or(false);
     let (running_version, running_commit) = running_daemon();
+    let capabilities = current_capabilities();
     DaemonSourceView {
         mode: source.mode,
         configured_path: source.path,
@@ -479,6 +629,7 @@ fn build_view(source: DaemonSource, resolution: Result<Resolution, String>) -> D
         running_commit,
         note,
         problem,
+        capabilities,
     }
 }
 
@@ -511,6 +662,7 @@ fn running_daemon() -> (Option<String>, Option<String>) {
 
 /// Stores the choice, rejecting a path that cannot be launched.
 pub(crate) fn set(input: DaemonSourceUpdateInput) -> DaemonSourceView {
+    invalidate_capabilities_cache();
     let candidate = DaemonSource {
         mode: input.mode,
         path: input
@@ -584,6 +736,7 @@ pub(crate) fn mock_view(source: &DaemonSource, missing: bool) -> DaemonSourceVie
                 ResolveError::NotFound(vec![PathBuf::from(format!("{DAEMON_BINARY} (PATH)"))])
                     .message(),
             ),
+            capabilities: DaemonCapabilitiesView::default(),
         };
     }
     let resolved = match (source.mode, source.path.clone()) {
@@ -603,6 +756,15 @@ pub(crate) fn mock_view(source: &DaemonSource, missing: bool) -> DaemonSourceVie
         note: None,
         problem: None,
         pinned_rev: pinned,
+        capabilities: build_capabilities_view(
+            true,
+            Some(1),
+            Some(3),
+            EXPECTED_CAPABILITIES
+                .iter()
+                .map(|cap| (*cap).to_string())
+                .collect(),
+        ),
     }
 }
 
