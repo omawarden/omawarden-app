@@ -303,8 +303,6 @@ pub struct VaultSnapshotView {
     pub identity_url: Option<String>,
     /// Whether system-auth quick unlock is ready.
     pub quick_unlock_ready: bool,
-    /// Whether quick unlock is configured at all.
-    pub quick_unlock_usable: bool,
     /// Whether the vault is unlocked.
     pub unlocked: bool,
     /// Whether a sync is running.

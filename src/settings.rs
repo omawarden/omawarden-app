@@ -183,10 +183,12 @@ fn real_settings() -> SettingsSnapshotView {
 /// Applies `input` to the real config and returns the refreshed snapshot.
 fn real_update(input: SettingsUpdateInput) -> SettingsSnapshotView {
     // Captured before `input` is moved into `ConfigUpdateOptions`: the daemon
-    // has to be told about these two, and the CLI's dispatch is the only place
-    // that does it. Reading them here keeps the value available after the move.
+    // has to be told about these, and `ConfigManager::update_config` only
+    // writes `config.json`. Reading them here keeps the values available after
+    // the move.
     let auto_lock_minutes = input.auto_lock_minutes;
     let ssh_agent_changed = input.ssh_agent_enabled.is_some() || input.ssh_agent_confirm.is_some();
+    let quick_unlock = input.quick_unlock;
     let options = ConfigUpdateOptions {
         server_url: input.server_url,
         identity_url: input.identity_url,
@@ -217,7 +219,7 @@ fn real_update(input: SettingsUpdateInput) -> SettingsSnapshotView {
     );
     match result {
         Ok(_) => {
-            apply_daemon_side_effects(auto_lock_minutes, ssh_agent_changed);
+            apply_daemon_side_effects(auto_lock_minutes, ssh_agent_changed, quick_unlock);
             real_settings()
         }
         Err(error) => {
@@ -231,17 +233,21 @@ fn real_update(input: SettingsUpdateInput) -> SettingsSnapshotView {
 /// Tells the running daemon about the settings it caches.
 ///
 /// `ConfigManager::update_config` writes `config.json` and sends nothing, so a
-/// saved auto-lock timeout or SSH-agent toggle would not take effect until the
-/// next daemon restart. The engine's own CLI dispatches exactly these two after
-/// `config set` (`omawarden/src/main.rs:1683,1687`), and this sends the same
-/// action shapes it does: `auto_lock_minutes`, the unit the setting is stored
-/// in, rather than the seconds it could also accept.
+/// saved auto-lock timeout, SSH-agent toggle, or Quick Unlock toggle would not
+/// take effect until the next daemon restart (and disabling Quick Unlock would
+/// not immediately zeroize any retained user key). This dispatches the same
+/// daemon protocol actions as the engine's CLI (`set_auto_lock`,
+/// `ssh_agent_apply`, `set_quick_unlock`).
 ///
 /// A dispatch failure is logged rather than surfaced: the config file already
 /// holds the new value, so the user's intent is recorded and the daemon picks
 /// it up on its next start. Reporting success for a policy the daemon is not
 /// yet running would be worse, hence the log.
-fn apply_daemon_side_effects(auto_lock_minutes: Option<i64>, ssh_agent_changed: bool) {
+fn apply_daemon_side_effects(
+    auto_lock_minutes: Option<i64>,
+    ssh_agent_changed: bool,
+    quick_unlock: Option<bool>,
+) {
     if let Some(minutes) = auto_lock_minutes {
         let action = serde_json::json!({
             "action": "set_auto_lock",
@@ -262,6 +268,22 @@ fn apply_daemon_side_effects(auto_lock_minutes: Option<i64>, ssh_agent_changed: 
                 crate::diagnostics::LogLevel::Warn,
                 "app:settings",
                 "The SSH-agent setting was saved but the daemon did not take it; it will apply on the next daemon start.",
+            );
+        }
+    }
+    if let Some(enabled) = quick_unlock {
+        let action = serde_json::json!({
+            "action": "set_quick_unlock",
+            "enabled": enabled,
+        });
+        let acknowledged = crate::daemon::daemon(action)
+            .and_then(|resp| resp.get("ok").and_then(serde_json::Value::as_bool))
+            == Some(true);
+        if !acknowledged {
+            crate::diagnostics::push_log(
+                crate::diagnostics::LogLevel::Warn,
+                "app:settings",
+                "The Quick Unlock setting was saved but the daemon did not acknowledge it; it will apply on the next daemon start.",
             );
         }
     }
@@ -366,7 +388,6 @@ fn mock_update(state: &mut MockState, input: SettingsUpdateInput) -> SettingsSna
     }
     if let Some(value) = input.quick_unlock {
         state.settings.quick_unlock = value;
-        state.quick_unlock_usable = value;
     }
     if let Some(value) = &input.client_cert_path {
         state.settings.client_cert_path = value.clone();
@@ -531,8 +552,110 @@ mod tests {
         let sent = seen.borrow();
         assert!(
             sent.iter().all(|action| action["action"] != "set_auto_lock"
-                && action["action"] != "ssh_agent_apply"),
+                && action["action"] != "ssh_agent_apply"
+                && action["action"] != "set_quick_unlock"),
             "clipboard_clear_seconds needs no daemon action, got {sent:?}"
         );
+    }
+
+    /// Toggling Quick Unlock must notify the running daemon immediately so
+    /// enabling takes effect for the next Soft Lock and disabling wipes any
+    /// retained user key.
+    #[test]
+    fn saving_quick_unlock_notifies_the_daemon() {
+        let home = tempfile::tempdir().unwrap();
+        let _config = ConfigHome::new(home.path());
+
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Value>::new()));
+        let recorder = seen.clone();
+        let _seam = crate::daemon::test_seam::set(move |action: Value| {
+            recorder.borrow_mut().push(action.clone());
+            Some(json!({ "ok": true }))
+        });
+
+        let mut enable = base_input();
+        enable.quick_unlock = Some(true);
+        let snapshot = InProcess.update(enable);
+        assert!(
+            snapshot.error.is_none(),
+            "enabling quick_unlock must succeed"
+        );
+        assert!(snapshot.config.quick_unlock);
+
+        let mut disable = base_input();
+        disable.quick_unlock = Some(false);
+        let snapshot = InProcess.update(disable);
+        assert!(
+            snapshot.error.is_none(),
+            "disabling quick_unlock must succeed"
+        );
+        assert!(!snapshot.config.quick_unlock);
+
+        let sent = seen.borrow();
+        let quick_unlock_actions: Vec<&Value> = sent
+            .iter()
+            .filter(|action| action["action"] == "set_quick_unlock")
+            .collect();
+        assert_eq!(
+            quick_unlock_actions.len(),
+            2,
+            "expected two set_quick_unlock dispatches, got {sent:?}"
+        );
+        assert_eq!(quick_unlock_actions[0]["enabled"], true);
+        assert_eq!(quick_unlock_actions[1]["enabled"], false);
+    }
+
+    /// When the daemon is stopped or rejects `set_quick_unlock`, the setting
+    /// still persists to disk and a warning is recorded in diagnostics logs.
+    #[test]
+    fn saving_quick_unlock_persists_and_warns_when_daemon_fails() {
+        let home = tempfile::tempdir().unwrap();
+        let _config = ConfigHome::new(home.path());
+
+        let count_warnings = |logs: &[String]| {
+            logs.iter()
+                .filter(|line| {
+                    line.contains("[WARN]")
+                        && line.contains("[app:settings]")
+                        && line.contains("Quick Unlock")
+                })
+                .count()
+        };
+
+        let before_stopped = count_warnings(&crate::diagnostics::recent_logs());
+        {
+            let _seam = crate::daemon::test_seam::set(|_action: Value| None);
+            let mut input = base_input();
+            input.quick_unlock = Some(true);
+            let snapshot = InProcess.update(input);
+            assert!(snapshot.error.is_none());
+            assert!(snapshot.config.quick_unlock);
+            assert_eq!(
+                count_warnings(&snapshot.diagnostics.logs),
+                before_stopped + 1,
+                "expected warning log when daemon is stopped"
+            );
+        }
+
+        let before_rejected = count_warnings(&crate::diagnostics::recent_logs());
+        {
+            let _seam = crate::daemon::test_seam::set(|action: Value| {
+                if action["action"] == "set_quick_unlock" {
+                    Some(json!({ "ok": false, "error": "vault locked" }))
+                } else {
+                    Some(json!({ "ok": true }))
+                }
+            });
+            let mut input = base_input();
+            input.quick_unlock = Some(false);
+            let snapshot = InProcess.update(input);
+            assert!(snapshot.error.is_none());
+            assert!(!snapshot.config.quick_unlock);
+            assert_eq!(
+                count_warnings(&snapshot.diagnostics.logs),
+                before_rejected + 1,
+                "expected warning log when daemon rejects set_quick_unlock"
+            );
+        }
     }
 }

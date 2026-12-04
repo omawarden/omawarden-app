@@ -819,6 +819,30 @@ test("locked vault offers quick unlock and master password unlock", async () => 
   await app.waitFor("id:vault-workspace");
 });
 
+test("unlock screen quick unlock button relies solely on quickUnlockReady without quickUnlockUsable", async () => {
+  const readyApp = await openMock({
+    phase: "locked",
+    email: "vault@example.com",
+    quickUnlockReady: true,
+    settings: { quickUnlock: false },
+  });
+  const readySnap = OmawardenBridge.boot(null) as unknown as Record<string, unknown>;
+  expect("quickUnlockUsable" in readySnap).toBe(false);
+  expect(readySnap.quickUnlockReady).toBe(true);
+  expect(readyApp.shows("id:quick-unlock")).toBe(true);
+
+  const notReadyApp = await openMock({
+    phase: "locked",
+    email: "vault@example.com",
+    quickUnlockReady: false,
+    settings: { quickUnlock: true },
+  });
+  const notReadySnap = OmawardenBridge.boot(null) as unknown as Record<string, unknown>;
+  expect("quickUnlockUsable" in notReadySnap).toBe(false);
+  expect(notReadySnap.quickUnlockReady).toBe(false);
+  expect(notReadyApp.shows("id:quick-unlock")).toBe(false);
+});
+
 test("locked vault unlocks with the master password and can log out", async () => {
   const app = await openMock({
     phase: "locked",

@@ -111,7 +111,6 @@ function emptySnapshot(phase: AppPhase): VaultSnapshotView {
     serverUrl: "",
     identityUrl: null,
     quickUnlockReady: false,
-    quickUnlockUsable: false,
     unlocked: phase === "unlocked",
     syncing: false,
     twoFactor: null,

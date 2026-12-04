@@ -302,7 +302,6 @@ pub(crate) struct MockState {
     server_url: String,
     identity_url: Option<String>,
     quick_unlock_ready: bool,
-    quick_unlock_usable: bool,
     dependencies_missing: Vec<String>,
     pub(crate) polkit_policy_registered: bool,
     pub(crate) polkit_bundled_policy: bool,
@@ -402,7 +401,6 @@ impl Default for MockState {
             server_url: "https://vault.bitwarden.com".to_string(),
             identity_url: None,
             quick_unlock_ready: false,
-            quick_unlock_usable: true,
             dependencies_missing: Vec::new(),
             polkit_policy_registered: true,
             polkit_bundled_policy: true,
@@ -795,7 +793,6 @@ impl MockState {
             sanitize_server_url(&self.server_url),
             self.identity_url.as_deref().map(sanitize_server_url),
             self.quick_unlock_ready,
-            self.quick_unlock_usable,
             self.two_factor.clone(),
             self.error.clone(),
             rows,
@@ -841,7 +838,6 @@ fn configure_mock_from_json(state: &mut MockState, value: &Value) {
         state.settings.identity_url = identity_url;
     }
     state.quick_unlock_ready = json_bool(value, "quickUnlockReady", state.quick_unlock_ready);
-    state.quick_unlock_usable = json_bool(value, "quickUnlockUsable", state.quick_unlock_usable);
     state.two_factor_required = json_bool(value, "twoFactorRequired", state.two_factor_required);
     state.update_available = json_bool(value, "updateAvailable", state.update_available);
     state.daemon_online = json_bool(value, "daemonOnline", state.daemon_online);
