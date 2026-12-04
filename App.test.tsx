@@ -2670,12 +2670,17 @@ test("SSH key modal previews, reveals, copies, and saves a generated key", async
   expect(app.texts()).toContain("Saved SSH key to the vault.");
 });
 
-test("SSH key modal rejects an invalid imported key and blocks empty export", async () => {
+test("SSH key modal rejects an invalid imported key and hides mode switcher buttons", async () => {
   const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
 
   await app.press("id:category-sshKey");
-  await app.press("id:open-ssh-key");
-  await app.press("id:ssh-mode-import");
+  expect(app.shows("id:import-ssh-key")).toBe(true);
+  expect(app.shows("id:open-ssh-key")).toBe(true);
+
+  await app.press("id:import-ssh-key");
+  expect(app.shows("id:ssh-mode-create")).toBe(false);
+  expect(app.shows("id:ssh-mode-import")).toBe(false);
+  expect(app.shows("id:ssh-mode-export")).toBe(false);
   expect(app.shows("id:ssh-private-key-input")).toBe(true);
   expect(app.enabled("id:ssh-save")).toBe(false);
 
@@ -2691,24 +2696,23 @@ test("SSH key modal rejects an invalid imported key and blocks empty export", as
   await app.waitFor(`text:Could not prepare the SSH key.`);
   expect(app.shows("id:ssh-save-error")).toBe(true);
   expect(app.texts().join("\n")).toContain("Unable to parse OpenSSH private key");
-
-  await app.press("id:ssh-mode-export");
-  expect(app.shows("id:ssh-export-panel")).toBe(true);
-  expect(app.shows("id:ssh-export-empty")).toBe(true);
-  expect(app.enabled("id:ssh-export-save")).toBe(false);
-  expect(app.shows("id:ssh-save-error")).toBe(false);
 });
 
 test("SSH key modal imports a key file and picks an export directory", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
+  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM, SSH_ITEM] });
 
   await app.press("id:category-sshKey");
-  await app.press("id:open-ssh-key");
-  await app.press("id:ssh-mode-import");
+  await app.press("id:import-ssh-key");
   await app.press("id:ssh-import-browse");
   expect(app.value("id:ssh-private-key-input")).toContain("BEGIN OPENSSH PRIVATE KEY");
+  await app.keyboard.press("escape");
 
-  await app.press("id:ssh-mode-export");
+  await app.press("id:cipher-row-ssh1");
+  await app.keyboard.press("mod+e");
+  await app.waitFor("id:ssh-export-panel");
+  expect(app.shows("id:ssh-mode-create")).toBe(false);
+  expect(app.shows("id:ssh-mode-import")).toBe(false);
+  expect(app.shows("id:ssh-mode-export")).toBe(false);
   expect(app.value("id:ssh-export-dir")).toBe("~/.ssh");
   await app.press("id:ssh-export-dir-browse");
   expect(app.value("id:ssh-export-dir")).toBe("/tmp/omawarden-mock/folder");
@@ -2975,9 +2979,11 @@ test("SSH key saves to the vault and its inspector reveals the saved private key
   await app.press("id:open-ssh-key");
   expect(app.shows("id:ssh-key-modal")).toBe(true);
   expect(app.shows("id:ssh-create-panel")).toBe(true);
+  expect(app.shows("id:ssh-mode-create")).toBe(false);
+  await app.keyboard.press("escape");
 
   // Import a real OpenSSH key so the preview carries parseable material.
-  await app.press("id:ssh-mode-import");
+  await app.press("id:import-ssh-key");
   await app.paste("id:ssh-private-key-input", { text: IMPORTED_SSH_KEY_PEM });
   expect(app.value("id:ssh-private-key-input")).toBe(IMPORTED_SSH_KEY_PEM);
 
@@ -3527,6 +3533,51 @@ test("Ctrl+E edits the selected item in place", async () => {
 
   expect(app.shows("id:inspector-form")).toBe(true);
   expect(app.value("id:inspector-form-name")).toBe("GitHub");
+});
+
+test("Ctrl+E edits selected Card and Identity items when cipher_mutation_v3 is advertised and exports SSH Key", async () => {
+  const app = await openMock({
+    phase: "unlocked",
+    items: [CARD_ITEM, IDENTITY_ITEM, SSH_ITEM],
+  });
+
+  await app.press("id:cipher-row-card1");
+  await app.keyboard.press("mod+e");
+  expect(app.shows("id:inspector-form")).toBe(true);
+  expect(app.shows("id:inspector-form-card-section")).toBe(true);
+  expect(app.value("id:inspector-form-name")).toBe("Travel Card");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:inspector-form", { state: "gone" });
+
+  await app.press("id:cipher-row-identity1");
+  await app.keyboard.press("mod+e");
+  expect(app.shows("id:inspector-form")).toBe(true);
+  expect(app.shows("id:inspector-form-identity-section")).toBe(true);
+  expect(app.value("id:inspector-form-name")).toBe("Passport");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:inspector-form", { state: "gone" });
+
+  await app.press("id:cipher-row-ssh1");
+  await app.keyboard.press("mod+e");
+  expect(app.shows("id:ssh-key-modal")).toBe(true);
+});
+
+test("Ctrl+E notifies when cipher_mutation_v3 is absent for Card and Identity items", async () => {
+  const app = await openMock({
+    phase: "unlocked",
+    items: [CARD_ITEM, IDENTITY_ITEM],
+    capabilities: ["shared_lock_epoch", "vault_get"],
+  });
+
+  await app.press("id:cipher-row-card1");
+  await app.keyboard.press("mod+e");
+  expect(app.shows("id:inspector-form")).toBe(false);
+  expect(app.texts()).toContain("Only logins and secure notes can be changed.");
+
+  await app.press("id:cipher-row-identity1");
+  await app.keyboard.press("mod+e");
+  expect(app.shows("id:inspector-form")).toBe(false);
+  expect(app.texts()).toContain("Only logins and secure notes can be changed.");
 });
 
 test("the open form keeps global shortcuts and the search to itself", async () => {
@@ -5166,4 +5217,346 @@ test("clicking a collection row while editing a cipher with unsaved changes trig
   expect(app.shows("id:cipher-row-org-1-eng")).toBe(true);
   expect(app.shows("id:cipher-row-personal-1")).toBe(false);
   expect(app.viewStyle("id:nav-collection-col-1")?.backgroundColor).toBeTruthy();
+});
+
+test("Category Tab Bar shows + on All, Cards, and Identities and gates Cards/Identities on cipher_mutation_v3", async () => {
+  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM, CARD_ITEM, IDENTITY_ITEM] });
+
+  // On the All tab, + opens the Type Picker.
+  expect(app.shows("id:create-item")).toBe(true);
+  await app.press("id:create-item");
+  await app.waitFor("id:type-picker");
+  await app.keyboard.press("escape");
+  expect(app.shows("id:type-picker")).toBe(false);
+
+  // On the Cards tab with cipher_mutation_v3, + opens the Card Inspector Form.
+  await app.press("id:category-card");
+  expect(app.shows("id:create-item")).toBe(false);
+  expect(app.shows("id:create-card")).toBe(true);
+  await app.press("id:create-card");
+  await app.waitFor("id:inspector-form-card-section");
+  await app.keyboard.press("escape");
+
+  // On the Identities tab with cipher_mutation_v3, + opens the Identity Inspector Form.
+  await app.press("id:category-identity");
+  expect(app.shows("id:create-identity")).toBe(true);
+  await app.press("id:create-identity");
+  await app.waitFor("id:inspector-form-identity-section");
+  await app.keyboard.press("escape");
+
+  // Without cipher_mutation_v3, All still shows +, while Cards and Identities hide +.
+  const legacy = await openMock({
+    phase: "unlocked",
+    items: [LOGIN_ITEM, CARD_ITEM, IDENTITY_ITEM],
+    capabilities: ["shared_lock_epoch", "vault_get"],
+  });
+  expect(legacy.shows("id:create-item")).toBe(true);
+  await legacy.press("id:category-card");
+  expect(legacy.shows("id:create-card")).toBe(false);
+  await legacy.press("id:category-identity");
+  expect(legacy.shows("id:create-identity")).toBe(false);
+});
+
+test("Type Picker lists SSH Key, cycles through all available types, and opens the SSH Key modal", async () => {
+  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
+
+  // Full capabilities: 5-item ring (Login -> Secure Note -> Card -> Identity -> SSH Key -> Login).
+  await app.keyboard.press("mod+n");
+  await app.waitFor("id:type-picker");
+  expect(app.shows("id:type-picker-option-sshKey")).toBe(true);
+  expect(app.texts()).toContain("Enter creates a Login. Press Ctrl+N again to switch.");
+
+  await app.keyboard.press("mod+n");
+  expect(app.texts()).toContain("Enter creates a Secure Note. Press Ctrl+N again to switch.");
+  await app.keyboard.press("mod+n");
+  expect(app.texts()).toContain("Enter creates a Card. Press Ctrl+N again to switch.");
+  await app.keyboard.press("mod+n");
+  expect(app.texts()).toContain("Enter creates a Identity. Press Ctrl+N again to switch.");
+  await app.keyboard.press("mod+n");
+  expect(app.texts()).toContain("Enter creates a SSH Key. Press Ctrl+N again to switch.");
+  await app.keyboard.press("mod+n");
+  expect(app.texts()).toContain("Enter creates a Login. Press Ctrl+N again to switch.");
+
+  // Arrow up wraps to SSH Key and Enter opens SshKeyModal.
+  await app.keyboard.press("up");
+  expect(app.texts()).toContain("Enter creates a SSH Key. Press Ctrl+N again to switch.");
+  await app.keyboard.press("enter");
+  expect(app.shows("id:type-picker")).toBe(false);
+  await app.waitFor("id:ssh-key-modal");
+  await app.keyboard.press("escape");
+  expect(app.shows("id:ssh-key-modal")).toBe(false);
+
+  // Pressing S chooses SSH Key directly.
+  await app.keyboard.press("mod+n");
+  await app.waitFor("id:type-picker");
+  await app.keyboard.press("s");
+  expect(app.shows("id:type-picker")).toBe(false);
+  await app.waitFor("id:ssh-key-modal");
+  await app.keyboard.press("escape");
+
+  // Pressing the SSH Key row chooses SSH Key directly.
+  await app.keyboard.press("mod+n");
+  await app.waitFor("id:type-picker");
+  await app.press("id:type-picker-option-sshKey");
+  expect(app.shows("id:type-picker")).toBe(false);
+  await app.waitFor("id:ssh-key-modal");
+  await app.keyboard.press("escape");
+
+  // Without cipher_mutation_v3: 3-item ring (Login -> Secure Note -> SSH Key -> Login).
+  const legacy = await openMock({
+    phase: "unlocked",
+    items: [LOGIN_ITEM],
+    capabilities: ["shared_lock_epoch", "vault_get"],
+  });
+  await legacy.keyboard.press("mod+n");
+  await legacy.waitFor("id:type-picker");
+  expect(legacy.shows("id:type-picker-option-sshKey")).toBe(true);
+  expect(legacy.shows("id:type-picker-option-card")).toBe(false);
+  expect(legacy.shows("id:type-picker-option-identity")).toBe(false);
+  await legacy.keyboard.press("mod+n");
+  expect(legacy.texts()).toContain("Enter creates a Secure Note. Press Ctrl+N again to switch.");
+  await legacy.keyboard.press("mod+n");
+  expect(legacy.texts()).toContain("Enter creates a SSH Key. Press Ctrl+N again to switch.");
+  await legacy.keyboard.press("s");
+  expect(legacy.shows("id:type-picker")).toBe(false);
+  await legacy.waitFor("id:ssh-key-modal");
+});
+
+test("Action Palette includes Create Item (Ctrl+N), Create Card, and Create Identity and removes Ctrl+N from Create Login", async () => {
+  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM, CARD_ITEM, IDENTITY_ITEM] });
+
+  await app.keyboard.press("mod+k");
+  await app.waitFor("id:action-palette-modal");
+  expect(app.shows("id:action-create-item")).toBe(true);
+  expect(app.shows("id:action-create-login")).toBe(true);
+  expect(app.shows("id:action-create-secure-note")).toBe(true);
+  expect(app.shows("id:action-create-card")).toBe(true);
+  expect(app.shows("id:action-create-identity")).toBe(true);
+  expect(app.shows("id:action-create-ssh-key")).toBe(true);
+
+  // Create Item carries the Ctrl+N badge.
+  await app.type("id:action-palette-search", "create item");
+  expect(app.shows("id:action-create-item")).toBe(true);
+  expect(app.texts()).toContain("Ctrl+N");
+
+  // Create Login no longer carries the Ctrl+N badge.
+  await app.press("id:action-palette-close");
+  await app.keyboard.press("mod+k");
+  await app.waitFor("id:action-palette-modal");
+  await app.type("id:action-palette-search", "create login");
+  expect(app.shows("id:action-create-login")).toBe(true);
+  expect(app.texts()).not.toContain("Ctrl+N");
+
+  // Running Create Item opens the Type Picker.
+  await app.press("id:action-palette-close");
+  await app.keyboard.press("mod+k");
+  await app.waitFor("id:action-palette-modal");
+  await app.press("id:action-create-item");
+  expect(app.shows("id:action-palette-modal")).toBe(false);
+  await app.waitFor("id:type-picker");
+  await app.keyboard.press("escape");
+
+  // Running Create Card opens the Card Inspector Form.
+  await app.keyboard.press("mod+k");
+  await app.waitFor("id:action-palette-modal");
+  await app.press("id:action-create-card");
+  expect(app.shows("id:action-palette-modal")).toBe(false);
+  await app.waitFor("id:inspector-form-card-section");
+  await app.keyboard.press("escape");
+
+  // Running Create Identity opens the Identity Inspector Form.
+  await app.keyboard.press("mod+k");
+  await app.waitFor("id:action-palette-modal");
+  await app.press("id:action-create-identity");
+  expect(app.shows("id:action-palette-modal")).toBe(false);
+  await app.waitFor("id:inspector-form-identity-section");
+  await app.keyboard.press("escape");
+
+  // Selecting a Card or Identity shows Edit Item in the Action Palette when cipher_mutation_v3 is advertised.
+  await app.press("id:cipher-row-card1");
+  await app.keyboard.press("mod+k");
+  await app.waitFor("id:action-palette-modal");
+  expect(app.shows("id:action-edit-cipher")).toBe(true);
+  await app.press("id:action-edit-cipher");
+  await app.waitFor("id:inspector-form-card-section");
+  await app.keyboard.press("escape");
+
+  await app.press("id:cipher-row-identity1");
+  await app.keyboard.press("mod+k");
+  await app.waitFor("id:action-palette-modal");
+  expect(app.shows("id:action-edit-cipher")).toBe(true);
+  await app.press("id:action-edit-cipher");
+  await app.waitFor("id:inspector-form-identity-section");
+  await app.keyboard.press("escape");
+
+  // Without cipher_mutation_v3, Create Card, Create Identity, and Edit Item on Card/Identity are hidden.
+  const legacy = await openMock({
+    phase: "unlocked",
+    items: [LOGIN_ITEM, CARD_ITEM, IDENTITY_ITEM],
+    capabilities: ["shared_lock_epoch", "vault_get"],
+  });
+  await legacy.keyboard.press("mod+k");
+  await legacy.waitFor("id:action-palette-modal");
+  expect(legacy.shows("id:action-create-item")).toBe(true);
+  expect(legacy.shows("id:action-create-login")).toBe(true);
+  expect(legacy.shows("id:action-create-secure-note")).toBe(true);
+  expect(legacy.shows("id:action-create-ssh-key")).toBe(true);
+  expect(legacy.shows("id:action-create-card")).toBe(false);
+  expect(legacy.shows("id:action-create-identity")).toBe(false);
+  await legacy.press("id:action-palette-close");
+
+  await legacy.press("id:cipher-row-card1");
+  await legacy.keyboard.press("mod+k");
+  await legacy.waitFor("id:action-palette-modal");
+  expect(legacy.shows("id:action-edit-cipher")).toBe(false);
+  await legacy.press("id:action-palette-close");
+
+  await legacy.press("id:cipher-row-identity1");
+  await legacy.keyboard.press("mod+k");
+  await legacy.waitFor("id:action-palette-modal");
+  expect(legacy.shows("id:action-edit-cipher")).toBe(false);
+});
+
+async function assertScrollBounded(app: App, selector: string): Promise<void> {
+  await app.scroll(selector, 5000);
+  await expect(app.scroll(selector, 100)).rejects.toThrow();
+  await app.scroll(selector, -5000);
+}
+
+test("tall Identity create form scrolls smoothly and keeps the action footer pinned at minimum window height", async () => {
+  const app = await openMockAt(900, 620, {
+    phase: "unlocked",
+    items: [LOGIN_ITEM, CARD_ITEM, IDENTITY_ITEM],
+  });
+
+  // Open the tall Identity create form via Type Picker.
+  await app.keyboard.press("mod+n");
+  await app.waitFor("id:type-picker");
+  await app.press("id:type-picker-option-identity");
+  await app.waitFor("id:inspector-form-identity-section");
+
+  // The action footer is pinned outside the scroll body and visible immediately.
+  expect(app.shows("id:inspector-form-footer")).toBe(true);
+  expect(app.shows("id:inspector-form-cancel")).toBe(true);
+  expect(app.shows("id:inspector-form-submit")).toBe(true);
+
+  // The Identity form body overflows a 620-point window and has a bounded scroll range.
+  await assertScrollBounded(app, "id:inspector-form-scroll");
+
+  // Dirtying the form and pressing Cancel reveals the discard confirmation inside the pinned footer.
+  await app.type("id:inspector-form-name", "Draft Identity");
+  await app.press("id:inspector-form-cancel");
+  expect(app.shows("id:inspector-form-discard-confirm")).toBe(true);
+  await app.press("id:inspector-form-discard");
+  await app.waitFor("id:inspector-form", { state: "gone" });
+});
+
+test("tall Card create form scrolls smoothly and submits with a pinned action footer at minimum window height", async () => {
+  const app = await openMockAt(900, 620, {
+    phase: "unlocked",
+    items: [LOGIN_ITEM, CARD_ITEM, IDENTITY_ITEM],
+  });
+
+  // Open the Card create form and verify it scrolls and submits cleanly at minimum height.
+  await app.keyboard.press("mod+n");
+  await app.waitFor("id:type-picker");
+  await app.press("id:type-picker-option-card");
+  await app.waitFor("id:inspector-form-card-section");
+  expect(app.shows("id:inspector-form-footer")).toBe(true);
+
+  await assertScrollBounded(app, "id:inspector-form-scroll");
+
+  await app.type("id:inspector-form-name", "Pinned Footer Card");
+  await app.press("id:inspector-form-submit");
+  await app.waitFor("id:inspector-form", { state: "gone" });
+  await app.waitFor("text:Pinned Footer Card");
+});
+
+test("tall Identity edit form scrolls smoothly and keeps the action footer pinned at minimum window height", async () => {
+  const app = await openMockAt(900, 620, {
+    phase: "unlocked",
+    items: [LOGIN_ITEM, CARD_ITEM, IDENTITY_ITEM],
+  });
+
+  // Edit-mode tall Identity form also scrolls with its pinned footer.
+  await app.press("id:cipher-row-identity1");
+  await app.keyboard.press("mod+e");
+  await app.waitFor("id:inspector-form-identity-section");
+  expect(app.shows("id:inspector-form-footer")).toBe(true);
+  await assertScrollBounded(app, "id:inspector-form-scroll");
+  await app.press("id:inspector-form-cancel");
+  await app.waitFor("id:inspector-form", { state: "gone" });
+});
+
+test("item inspector and trash inspector stay scroll-bounded in the expanded workspace at minimum height", async () => {
+  const tallNotes = Array.from({ length: 24 }, (_, idx) => `Line ${idx + 1} of tall vault notes`).join("\n");
+  const tallLogin: Record<string, unknown> = {
+    ...LOGIN_ITEM,
+    id: "tall-login",
+    title: "Tall Login",
+    notes: tallNotes,
+  };
+  const tallTrashed: Record<string, unknown> = {
+    ...TRASHED_ITEM,
+    id: "tall-trashed",
+    title: "Tall Trashed Login",
+    notes: tallNotes,
+  };
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 620,
+    platform: "linux",
+    host: {
+      params: {
+        mock: true,
+        mockState: {
+          host: MOCK_HOST,
+          phase: "unlocked",
+          uiPrefs: { sidebarCollapsed: false },
+          items: [tallLogin, tallTrashed],
+        },
+      },
+    },
+  });
+
+  // Active Item Inspector scrolls within the ResizablePanelGroup at minimum height.
+  await app.press("id:cipher-row-tall-login");
+  await app.waitFor("id:item-inspector-scroll");
+  await assertScrollBounded(app, "id:item-inspector-scroll");
+
+  // Trash Inspector also stays scroll-bounded inside the expanded workspace.
+  await app.press("id:nav-trash");
+  await app.press("id:cipher-row-tall-trashed");
+  await app.waitFor("id:trash-inspector-scroll");
+  await assertScrollBounded(app, "id:trash-inspector-scroll");
+});
+
+test("tall Identity inspector form stays scroll-bounded in the expanded workspace at minimum height", async () => {
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 620,
+    platform: "linux",
+    host: {
+      params: {
+        mock: true,
+        mockState: {
+          host: MOCK_HOST,
+          phase: "unlocked",
+          uiPrefs: { sidebarCollapsed: false },
+          items: [LOGIN_ITEM],
+        },
+      },
+    },
+  });
+
+  // Tall Identity Inspector Form scrolls and keeps its footer pinned in the expanded workspace.
+  await app.keyboard.press("mod+n");
+  await app.waitFor("id:type-picker");
+  await app.press("id:type-picker-option-identity");
+  await app.waitFor("id:inspector-form-identity-section");
+  expect(app.shows("id:inspector-form-footer")).toBe(true);
+  await assertScrollBounded(app, "id:inspector-form-scroll");
+  await app.press("id:inspector-form-cancel");
+  await app.waitFor("id:inspector-form", { state: "gone" });
 });

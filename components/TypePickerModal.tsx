@@ -7,46 +7,50 @@ import { Icon, type IconName } from "./Icon";
 import { ModalShell } from "./ui";
 
 interface TypeOption {
-  cipherType: "login" | "note" | "card" | "identity";
+  cipherType: store.TypePickerChoice;
   label: string;
   hint: string;
   key: string;
   icon: IconName;
-  requiresCapability?: string;
 }
 
-const ALL_OPTIONS: TypeOption[] = [
-  {
+const TYPE_OPTIONS: Record<store.TypePickerChoice, TypeOption> = {
+  login: {
     cipherType: "login",
     label: "Login",
     hint: "A username, a password, and the websites it belongs to.",
     key: "L",
     icon: "key",
   },
-  {
+  note: {
     cipherType: "note",
     label: "Secure Note",
     hint: "A private note with no login fields.",
     key: "N",
     icon: "file-text",
   },
-  {
+  card: {
     cipherType: "card",
     label: "Card",
     hint: "A payment card with cardholder, number, expiry, and security code.",
     key: "C",
     icon: "credit-card",
-    requiresCapability: "cipher_mutation_v3",
   },
-  {
+  identity: {
     cipherType: "identity",
     label: "Identity",
     hint: "Personal contact details, identifiers, and address fields.",
     key: "I",
     icon: "user",
-    requiresCapability: "cipher_mutation_v3",
   },
-];
+  sshKey: {
+    cipherType: "sshKey",
+    label: "SSH Key",
+    hint: "Generate or import an SSH key pair.",
+    key: "S",
+    icon: "terminal",
+  },
+};
 
 /**
  * `Ctrl+N`'s "which kind?" step: a compact picker that answers the question
@@ -55,10 +59,7 @@ const ALL_OPTIONS: TypeOption[] = [
 export function TypePickerModal() {
   const palette = store.palette;
   const index = store.typePickerIndex;
-  const options = () =>
-    ALL_OPTIONS.filter(
-      (opt) => !opt.requiresCapability || store.hasDaemonCapability(opt.requiresCapability),
-    );
+  const options = () => store.typePickerChoices().map((choice) => TYPE_OPTIONS[choice]);
   const selected = () => options()[index()] ?? options()[0];
 
   // The picker owns the keyboard while it is open: a single key chooses, the
@@ -68,15 +69,12 @@ export function TypePickerModal() {
       return;
     }
     const bindings: Record<string, () => void> = {
-      l: () => store.selectTypePicker("login"),
-      n: () => store.selectTypePicker("note"),
       up: () => store.moveTypePicker(-1),
       down: () => store.moveTypePicker(1),
       enter: () => store.chooseTypePickerSelection(),
     };
-    if (store.hasDaemonCapability("cipher_mutation_v3")) {
-      bindings.c = () => store.selectTypePicker("card");
-      bindings.i = () => store.selectTypePicker("identity");
+    for (const option of options()) {
+      bindings[option.key.toLowerCase()] = () => store.selectTypePicker(option.cipherType);
     }
     return keymap.bind(bindings, { when: "always" });
   });

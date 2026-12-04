@@ -36,19 +36,27 @@ export function CategoryTabBar() {
         {(tab) => <CategoryTab tab={tab()} />}
       </Each>
       <View style={{ flex: 1 }} />
+      {store.category() === "all" ? (
+        <GhostIconButton
+          testID="create-item"
+          label="Create item"
+          icon="plus"
+          onPress={store.openTypePicker}
+        />
+      ) : null}
       {store.category() === "sshKey" ? (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-          <GhostIconButton
-            testID="open-ssh-key"
-            label="Create SSH key"
-            icon="plus"
-            onPress={() => store.openSshKey("create")}
-          />
           <GhostIconButton
             testID="import-ssh-key"
             label="Import SSH key"
             icon="download"
             onPress={() => store.openSshKey("import")}
+          />
+          <GhostIconButton
+            testID="open-ssh-key"
+            label="Create SSH key"
+            icon="plus"
+            onPress={() => store.openSshKey("create")}
           />
         </View>
       ) : null}
@@ -58,6 +66,22 @@ export function CategoryTabBar() {
           label="Create login"
           icon="plus"
           onPress={() => store.openCipherForm("login")}
+        />
+      ) : null}
+      {store.category() === "card" && store.canAuthorCategory("card") ? (
+        <GhostIconButton
+          testID="create-card"
+          label="Create card"
+          icon="plus"
+          onPress={() => store.openCipherForm("card")}
+        />
+      ) : null}
+      {store.category() === "identity" && store.canAuthorCategory("identity") ? (
+        <GhostIconButton
+          testID="create-identity"
+          label="Create identity"
+          icon="plus"
+          onPress={() => store.openCipherForm("identity")}
         />
       ) : null}
       {store.category() === "secureNote" ? (

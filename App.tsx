@@ -42,6 +42,7 @@ function ContentPanes() {
     <View
       style={{
         flex: 1,
+        minHeight: 0,
         paddingHorizontal: 10,
         paddingVertical: 10,
       }}
@@ -49,7 +50,7 @@ function ContentPanes() {
       <If when={store.sidebarExpanded()}>
         <ResizablePanelGroup
           axis="horizontal"
-          style={{ flex: 1 }}
+          style={{ flex: 1, minHeight: 0 }}
           handleAccessibilityLabel="Resize the item list"
         >
           <ResizablePanel
@@ -66,7 +67,7 @@ function ContentPanes() {
         </ResizablePanelGroup>
       </If>
       <If when={!store.sidebarExpanded()}>
-        <View style={{ flex: 1, flexDirection: "row", alignItems: "stretch", gap: 10 }}>
+        <View style={{ flex: 1, minHeight: 0, flexDirection: "row", alignItems: "stretch", gap: 10 }}>
           <VaultItemList />
           <ItemInspector />
         </View>
@@ -92,7 +93,7 @@ function VaultWorkspace() {
       <If when={store.sidebarExpanded()}>
         <NavSidebar />
       </If>
-      <View style={{ flex: 1, minWidth: 0 }}>
+      <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
         <SearchHeader />
         <If when={store.scopeOpen()}>
           <ScopeDropdown />
@@ -272,11 +273,11 @@ keymap.bind({
     const category = store.selectedCipher()?.category;
     if (category === "sshKey") {
       store.openSshKey("export");
-    } else if (category === "login" || category === "secureNote") {
+    } else if (category && store.canAuthorCategory(category)) {
       store.openCipherEdit();
     } else if (category) {
-      // Authoring is login-and-note only. Say so rather than swallowing the
-      // key: a silent Ctrl+E on a card reads as a broken shortcut, not as a
+      // Say so rather than swallowing the key: a silent Ctrl+E on an item the
+      // active daemon cannot author reads as a broken shortcut, not as a
       // deliberate limit.
       store.notifyEditableOnly();
     }

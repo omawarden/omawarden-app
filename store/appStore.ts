@@ -2566,7 +2566,9 @@ export function browseClientKey(): void {
 }
 
 export function browseSshImport(): string | null {
-  const path = pickFile("Select SSH Private Key", "SSH keys", ["pem", "key"]);
+  // OpenSSH private keys in ~/.ssh (id_ed25519, id_rsa, …) typically have no
+  // extension, so omit the extension filter to keep all key files selectable.
+  const path = pickFile("Select SSH Private Key");
   if (!path) {
     return null;
   }
@@ -3695,16 +3697,24 @@ export function keepCipherFormEditing(): void {
 // Type Picker
 // ---------------------------------------------------------------------------
 
+export type TypePickerChoice = AuthorableCipherType | "sshKey";
+
 /** Opens the Type Picker: the "which kind?" step behind `Ctrl+N`. */
 export function openTypePicker(): void {
   typePickerIndex.set(0);
   openModal("typePicker");
 }
 
-function typePickerChoices(): AuthorableCipherType[] {
-  return hasDaemonCapability("cipher_mutation_v3")
-    ? ["login", "note", "card", "identity"]
-    : ["login", "note"];
+export function typePickerChoices(): TypePickerChoice[] {
+  const choices: TypePickerChoice[] = ["login", "note"];
+  if (canAuthorCategory("card")) {
+    choices.push("card");
+  }
+  if (canAuthorCategory("identity")) {
+    choices.push("identity");
+  }
+  choices.push("sshKey");
+  return choices;
 }
 
 /** Moves the highlighted choice, keeping it inside the available options. */
@@ -3724,11 +3734,15 @@ export function chooseTypePickerSelection(): void {
   selectTypePicker(choices[typePickerIndex()] ?? choices[0]);
 }
 
-/** Closes the picker and opens the Inspector Form for the chosen type. */
-export function selectTypePicker(cipherType: AuthorableCipherType): void {
+/** Closes the picker and opens the Inspector Form or SSH Key modal for the chosen type. */
+export function selectTypePicker(choice: TypePickerChoice): void {
   activeModal.set("none");
   clearActionFocus();
-  openCipherForm(cipherType);
+  if (choice === "sshKey") {
+    openSshKey("create");
+  } else {
+    openCipherForm(choice);
+  }
 }
 
 /** Opens the "go to item" resolver, which targets a cipher by name or id. */
