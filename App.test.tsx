@@ -5381,3 +5381,109 @@ test("Action Palette includes Create Item (Ctrl+N), Create Card, and Create Iden
   expect(legacy.shows("id:action-create-card")).toBe(false);
   expect(legacy.shows("id:action-create-identity")).toBe(false);
 });
+
+test("tall Identity and Card inspector forms scroll smoothly and keep the action footer pinned at minimum window height", async () => {
+  const app = await openMockAt(900, 620, {
+    phase: "unlocked",
+    items: [LOGIN_ITEM, CARD_ITEM, IDENTITY_ITEM],
+  });
+
+  // Open the tall Identity create form via Type Picker.
+  await app.keyboard.press("mod+n");
+  await app.waitFor("id:type-picker");
+  await app.press("id:type-picker-option-identity");
+  await app.waitFor("id:inspector-form-identity-section");
+
+  // The action footer is pinned outside the scroll body and visible immediately.
+  expect(app.shows("id:inspector-form-footer")).toBe(true);
+  expect(app.shows("id:inspector-form-cancel")).toBe(true);
+  expect(app.shows("id:inspector-form-submit")).toBe(true);
+
+  // The Identity form body overflows a 620-point window and has a bounded scroll range.
+  await app.scroll("id:inspector-form-scroll", 5000);
+  await expect(app.scroll("id:inspector-form-scroll", 100)).rejects.toThrow();
+  await app.scroll("id:inspector-form-scroll", -5000);
+
+  // Dirtying the form and pressing Cancel reveals the discard confirmation inside the pinned footer.
+  await app.type("id:inspector-form-name", "Draft Identity");
+  await app.press("id:inspector-form-cancel");
+  expect(app.shows("id:inspector-form-discard-confirm")).toBe(true);
+  await app.press("id:inspector-form-discard");
+  await app.waitFor("id:inspector-form", { state: "gone" });
+
+  // Open the Card create form and verify it scrolls and submits cleanly at minimum height.
+  await app.keyboard.press("mod+n");
+  await app.waitFor("id:type-picker");
+  await app.press("id:type-picker-option-card");
+  await app.waitFor("id:inspector-form-card-section");
+  expect(app.shows("id:inspector-form-footer")).toBe(true);
+
+  await app.scroll("id:inspector-form-scroll", 5000);
+  await expect(app.scroll("id:inspector-form-scroll", 100)).rejects.toThrow();
+  await app.scroll("id:inspector-form-scroll", -5000);
+
+  await app.type("id:inspector-form-name", "Pinned Footer Card");
+  await app.press("id:inspector-form-submit");
+  await app.waitFor("id:inspector-form", { state: "gone" });
+  await app.waitFor("text:Pinned Footer Card");
+});
+
+test("inspector form, item inspector, and trash inspector stay scroll-bounded in the expanded workspace at minimum height", async () => {
+  const tallNotes = Array.from({ length: 24 }, (_, idx) => `Line ${idx + 1} of tall vault notes`).join("\n");
+  const tallLogin: Record<string, unknown> = {
+    ...LOGIN_ITEM,
+    id: "tall-login",
+    title: "Tall Login",
+    notes: tallNotes,
+  };
+  const tallTrashed: Record<string, unknown> = {
+    ...TRASHED_ITEM,
+    id: "tall-trashed",
+    title: "Tall Trashed Login",
+    notes: tallNotes,
+  };
+
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 620,
+    platform: "linux",
+    host: {
+      params: {
+        mock: true,
+        mockState: {
+          host: MOCK_HOST,
+          phase: "unlocked",
+          uiPrefs: { sidebarCollapsed: false },
+          items: [tallLogin, tallTrashed],
+        },
+      },
+    },
+  });
+
+  // Active Item Inspector scrolls within the ResizablePanelGroup at minimum height.
+  await app.press("id:cipher-row-tall-login");
+  await app.waitFor("id:item-inspector-scroll");
+  await app.scroll("id:item-inspector-scroll", 5000);
+  await expect(app.scroll("id:item-inspector-scroll", 100)).rejects.toThrow();
+  await app.scroll("id:item-inspector-scroll", -5000);
+
+  // Tall Identity Inspector Form scrolls and keeps its footer pinned in the expanded workspace.
+  await app.keyboard.press("mod+n");
+  await app.waitFor("id:type-picker");
+  await app.press("id:type-picker-option-identity");
+  await app.waitFor("id:inspector-form-identity-section");
+  expect(app.shows("id:inspector-form-footer")).toBe(true);
+  await app.scroll("id:inspector-form-scroll", 5000);
+  await expect(app.scroll("id:inspector-form-scroll", 100)).rejects.toThrow();
+  await app.scroll("id:inspector-form-scroll", -5000);
+  await app.press("id:inspector-form-cancel");
+  await app.waitFor("id:inspector-form", { state: "gone" });
+
+  // Trash Inspector also stays scroll-bounded inside the expanded workspace.
+  await app.press("id:nav-trash");
+  await app.press("id:cipher-row-tall-trashed");
+  await app.waitFor("id:trash-inspector-scroll");
+  await app.scroll("id:trash-inspector-scroll", 5000);
+  await expect(app.scroll("id:trash-inspector-scroll", 100)).rejects.toThrow();
+  await app.scroll("id:trash-inspector-scroll", -5000);
+});

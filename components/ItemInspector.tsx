@@ -74,8 +74,8 @@ function TrashInspector(props: { row: () => CipherRowView }) {
       }),
     ]);
   return (
-    <View testID="trash-inspector" style={{ flex: 1, overflow: "hidden" }}>
-      <Scroll style={{ flex: 1 }} contentStyle={{ padding: 12 }}>
+    <View testID="trash-inspector" style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
+      <Scroll testID="trash-inspector-scroll" style={{ flex: 1, minHeight: 0 }} contentStyle={{ padding: 12 }}>
         <View style={{ gap: 12 }}>
           {/* The header and fields need the detail view; the provenance and
               the Trash actions only need the row, so they never disappear. */}
@@ -430,8 +430,8 @@ function InspectorHeader(props: { item: () => InspectorView; readOnly?: boolean 
 
 function InspectorBody(props: { item: () => InspectorView }) {
   return (
-    <View testID="item-inspector" style={{ flex: 1, overflow: "hidden" }}>
-      <Scroll style={{ flex: 1 }} contentStyle={{ padding: 12 }}>
+    <View testID="item-inspector" style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
+      <Scroll testID="item-inspector-scroll" style={{ flex: 1, minHeight: 0 }} contentStyle={{ padding: 12 }}>
         {/* The pane draws no card of its own: as in the plugin, the sections are
             the cards, and a capped content column would leave a wide pane half
             empty. */}
