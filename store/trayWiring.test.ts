@@ -4,6 +4,7 @@ import { isAvailable } from "nsh/desktop";
 import {
   bindCloseToTray,
   bindReopen,
+  configureWindowTitleBar,
   hideWindow,
   installTray,
   isWindowVisible,
@@ -11,6 +12,7 @@ import {
   toggleWindow,
   type ClosePressWindow,
   type ReopenSource,
+  type TitleBarWindow,
   type TrayWindow,
 } from "./trayWiring";
 
@@ -156,6 +158,20 @@ test("bindCloseToTray survives unrelated tray state updates and rebinds on windo
 
   second.fireClose();
   expect(second.hides()).toBe(1);
+});
+
+test("configureWindowTitleBar hides the system title bar on macOS only", () => {
+  const calls: Array<{ titleBar: { style: "default" | "hidden" } }> = [];
+  const win: TitleBarWindow = {
+    set: (attrs) => calls.push(attrs),
+  };
+
+  configureWindowTitleBar(win, "linux");
+  configureWindowTitleBar(null, "macos");
+  expect(calls).toEqual([]);
+
+  configureWindowTitleBar(win, "macos");
+  expect(calls).toEqual([{ titleBar: { style: "hidden" } }]);
 });
 
 test("installing the tray without a desktop does nothing", () => {

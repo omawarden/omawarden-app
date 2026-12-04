@@ -1,5 +1,5 @@
 import { effect, host, keymap, mount, Scroll, setColorScheme, View, windowSize } from "nsh";
-import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
+import { ResizablePanel, ResizablePanelGroup, TitleBar } from "nsh/base";
 import * as store from "./store/appStore";
 import * as palette from "./store/actionPalette";
 import { blurSearch, focusSearch } from "./store/searchFocus";
@@ -134,6 +134,9 @@ function App() {
             height: "100%",
           }}
         >
+          <If when={store.phase() !== "unlocked"}>
+            <TitleBar testID="auth-title-bar" style={{ backgroundColor: store.palette().menu.background }} />
+          </If>
           <If when={store.phase() === "dependencyCheck"}>
             <DependencyCheckView />
           </If>

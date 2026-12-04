@@ -1,5 +1,5 @@
 import { effect, keymap, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Button, Input, TitleBar } from "nsh/base";
 import * as store from "../store/appStore";
 import { blurSearch, focusSearch, setSearchField } from "../store/searchFocus";
 import { windowTooShortForShell } from "../store/shellScroll";
@@ -139,59 +139,65 @@ export function SearchHeader() {
   });
 
   return (
-    <View
+    <TitleBar
       testID="search-header"
       style={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 8,
-        paddingHorizontal: 12,
-        paddingVertical: 10,
         backgroundColor: palette().menu.background,
         borderBottomWidth: 1,
         borderBottomColor: palette().menu.border,
-        flexWrap: "wrap",
       }}
     >
-      <SidebarToggle />
+      <View
+        style={{
+          flex: 1,
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 8,
+          paddingHorizontal: 12,
+          paddingVertical: 10,
+          flexWrap: "wrap",
+        }}
+      >
+        <SidebarToggle />
 
-      <View style={{ flex: 1, minWidth: 220, flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <Input
-          testID="vault-search"
-          ref={setSearchField}
-          value={store.search()}
-          placeholder="Search your vault…"
-          autoCapitalize="none"
-          autoCorrect={false}
-          submitBehavior="submit"
-          // The Inspector Form owns the keyboard while a draft is open: a click
-          // on the search must not let typing filter the list behind it.
-          readonly={store.cipherForm() !== null}
-          onSubmit={() => store.primaryCopy()}
-          onChange={({ value }) => store.setSearch(value)}
-          style={{
-            ...inputStyle(),
-            flex: 1,
-            height: store.lengths().searchControlHeight,
-            minHeight: store.lengths().searchControlHeight,
-            paddingVertical: 0,
-          }}
-        />
-        {store.search() ? (
-          <GhostIconButton
-            testID="clear-search"
-            label="Clear search"
-            icon="x"
-            onPress={() => store.setSearch("")}
+        <View style={{ flex: 1, minWidth: 220, flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <Input
+            testID="vault-search"
+            ref={setSearchField}
+            value={store.search()}
+            placeholder="Search your vault…"
+            autoCapitalize="none"
+            autoCorrect={false}
+            submitBehavior="submit"
+            // The Inspector Form owns the keyboard while a draft is open: a click
+            // on the search must not let typing filter the list behind it.
+            readonly={store.cipherForm() !== null}
+            onSubmit={() => store.primaryCopy()}
+            onChange={({ value }) => store.setSearch(value)}
+            style={{
+              ...inputStyle(),
+              flex: 1,
+              height: store.lengths().searchControlHeight,
+              minHeight: store.lengths().searchControlHeight,
+              paddingVertical: 0,
+            }}
           />
-        ) : null}
-      </View>
+          {store.search() ? (
+            <GhostIconButton
+              testID="clear-search"
+              label="Clear search"
+              icon="x"
+              onPress={() => store.setSearch("")}
+            />
+          ) : null}
+        </View>
 
-      {/* Expanded, the sidebar is where the vault is picked, so the trigger
-          that opens the dropdown would be a second way to the same filter. */}
-      <If when={!store.sidebarExpanded()}>
-        <ScopeTrigger />
-      </If>
-    </View>
+        {/* Expanded, the sidebar is where the vault is picked, so the trigger
+            that opens the dropdown would be a second way to the same filter. */}
+        <If when={!store.sidebarExpanded()}>
+          <ScopeTrigger />
+        </If>
+      </View>
+    </TitleBar>
   );
 }
