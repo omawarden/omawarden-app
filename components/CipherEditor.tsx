@@ -121,8 +121,8 @@ export function CipherEditor() {
   });
 
   return (
-    <View testID="inspector-form" style={{ flex: 1, overflow: "hidden" }}>
-      <Scroll style={{ flex: 1 }} contentStyle={{ padding: 12 }}>
+    <View testID="inspector-form" style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
+      <Scroll testID="inspector-form-scroll" style={{ flex: 1, minHeight: 0 }} contentStyle={{ padding: 12 }}>
         <View style={{ gap: 12 }}>
           <View style={{ gap: 2 }}>
             <Text
@@ -734,58 +734,70 @@ export function CipherEditor() {
               </Text>
             </View>
           </If>
-
-          <If when={store.cipherFormDiscardConfirm()}>
-            <View
-              testID="inspector-form-discard-confirm"
-              style={{
-                backgroundColor: tint(palette().danger, palette().popups.background, 0.16),
-                borderColor: palette().danger,
-                borderWidth: 1,
-                borderRadius: 8,
-                padding: 10,
-                gap: 8,
-              }}
-            >
-              <Text style={{ color: palette().popups.text, fontSize: store.type().base }}>
-                Discard your unsaved changes?
-              </Text>
-              <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
-                <ActionButton
-                  label="Keep Editing"
-                  testID="inspector-form-keep"
-                  onPress={store.keepCipherFormEditing}
-                />
-                <ActionButton
-                  label="Discard"
-                  testID="inspector-form-discard"
-                  tone="danger"
-                  onPress={store.confirmCipherFormDiscard}
-                />
-              </View>
-            </View>
-          </If>
-
-          <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8, flexWrap: "wrap" }}>
-            <ActionButton
-              label="Cancel"
-              testID="inspector-form-cancel"
-              disabled={busy()}
-              onPress={store.cancelCipherForm}
-            />
-            <ActionButton
-              label={busy() ? "Saving…" : editing() ? "Save Changes" : "Create Item"}
-              testID="inspector-form-submit"
-              tone="primary"
-              disabled={busy()}
-              onPress={store.submitCipherFormDraft}
-            />
-          </View>
-          <Text style={{ color: palette().muted, fontSize: store.type().xs }}>
-            Tab moves between the fields and the buttons · Ctrl+S saves · Esc cancels
-          </Text>
         </View>
       </Scroll>
+      <View
+        testID="inspector-form-footer"
+        style={{
+          flexShrink: 0,
+          borderTopWidth: 1,
+          borderTopColor: palette().popups.border,
+          paddingHorizontal: 12,
+          paddingVertical: 10,
+          gap: 8,
+          backgroundColor: palette().menu.background,
+        }}
+      >
+        <If when={store.cipherFormDiscardConfirm()}>
+          <View
+            testID="inspector-form-discard-confirm"
+            style={{
+              backgroundColor: tint(palette().danger, palette().popups.background, 0.16),
+              borderColor: palette().danger,
+              borderWidth: 1,
+              borderRadius: 8,
+              padding: 10,
+              gap: 8,
+            }}
+          >
+            <Text style={{ color: palette().popups.text, fontSize: store.type().base }}>
+              Discard your unsaved changes?
+            </Text>
+            <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
+              <ActionButton
+                label="Keep Editing"
+                testID="inspector-form-keep"
+                onPress={store.keepCipherFormEditing}
+              />
+              <ActionButton
+                label="Discard"
+                testID="inspector-form-discard"
+                tone="danger"
+                onPress={store.confirmCipherFormDiscard}
+              />
+            </View>
+          </View>
+        </If>
+
+        <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8, flexWrap: "wrap" }}>
+          <ActionButton
+            label="Cancel"
+            testID="inspector-form-cancel"
+            disabled={busy()}
+            onPress={store.cancelCipherForm}
+          />
+          <ActionButton
+            label={busy() ? "Saving…" : editing() ? "Save Changes" : "Create Item"}
+            testID="inspector-form-submit"
+            tone="primary"
+            disabled={busy()}
+            onPress={store.submitCipherFormDraft}
+          />
+        </View>
+        <Text style={{ color: palette().muted, fontSize: store.type().xs }}>
+          Tab moves between the fields and the buttons · Ctrl+S saves · Esc cancels
+        </Text>
+      </View>
     </View>
   );
 }
