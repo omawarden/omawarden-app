@@ -1,4 +1,4 @@
-import { effect } from "nsh";
+import { effect, signal } from "nsh";
 import { Application, isAvailable, Tray, Window, type WindowRef } from "nsh/desktop";
 import * as store from "./appStore";
 import { buildTrayOptions, type TrayHandlers } from "./tray";
@@ -16,15 +16,45 @@ export interface ReopenSource {
 }
 
 /**
+ * Tracks when this app explicitly hid the main window (close-to-tray or tray
+ * toggle). On Linux GTK 4 / Wayland (e.g. Hyprland), `win.state()?.visible`
+ * can stay `true` after `win.hide()`, which would otherwise keep the tray
+ * stuck calling `hide()` instead of `focus()`.
+ */
+const hiddenByApp = signal(false);
+
+/**
+ * Effective visibility of the main window: hidden whenever the app explicitly
+ * hid it (until reopened or refocused), otherwise whatever the platform reports.
+ */
+export function isWindowVisible(win: TrayWindow | null, hidden: boolean = hiddenByApp()): boolean {
+  if (hidden) {
+    return false;
+  }
+  return win?.state()?.visible ?? false;
+}
+
+/**
+ * Hides the main window to the tray and records the hidden state reactively.
+ */
+export function hideWindow(win: Pick<TrayWindow, "hide"> | null): void {
+  if (!win) {
+    return;
+  }
+  hiddenByApp.set(true);
+  win.hide();
+}
+
+/**
  * Shows the window when it is hidden, hides it when it is on screen. `focus`
  * rather than `show`: a window brought back from the tray should take the
  * keyboard, not just appear.
  */
-export function toggleWindow(win: TrayWindow): void {
-  if (win.state()?.visible) {
-    win.hide();
+export function toggleWindow(win: TrayWindow, hidden: boolean = hiddenByApp()): void {
+  if (isWindowVisible(win, hidden)) {
+    hideWindow(win);
   } else {
-    win.focus();
+    reopenWindow(win);
   }
 }
 
@@ -34,6 +64,7 @@ export function toggleWindow(win: TrayWindow): void {
  * Unlike `toggleWindow`, a reopen never hides an already-visible window.
  */
 export function reopenWindow(win: TrayWindow | null): void {
+  hiddenByApp.set(false);
   win?.focus();
 }
 
@@ -45,6 +76,35 @@ export function bindReopen(
   getWindow: () => TrayWindow | null,
 ): () => void {
   return app.on("reopen", () => reopenWindow(getWindow()));
+}
+
+/** The part of a window that reports user close presses (`closeOnPress: false`). */
+export interface ClosePressWindow {
+  on(event: "closePress", listener: () => void): () => void;
+  hide(): void;
+}
+
+/**
+ * Subscribes to `closePress` on the current main window in its own `effect`,
+ * decoupled from tray state (`phase`, `sshPrompt`, `windowVisible`).
+ *
+ * NSH's `WindowRef.on()` registers its unsubscribe callback with the enclosing
+ * reactive owner (`reactive::add_cleanup`). Keeping this effect dependent only
+ * on `getWindow()` prevents tray-state re-runs from unregistering `closePress`,
+ * while still cleaning up and re-subscribing if the main window ever reopens.
+ */
+export function bindCloseToTray(
+  getWindow: () => ClosePressWindow | null,
+): void {
+  effect(() => {
+    const win = getWindow();
+    if (!win) {
+      return;
+    }
+    // With `closeOnPress: false` in nsh.json the button only asks: hiding
+    // keeps the process, the vault session and the tray alive.
+    return win.on("closePress", () => hideWindow(win));
+  });
 }
 
 function mainWindow(): WindowRef | null {
@@ -61,14 +121,13 @@ const handlers: TrayHandlers = {
   onLockVault: () => store.lockOrLogout(false),
   onLogOut: () => store.lockOrLogout(true),
   onOpenSettings: () => {
-    mainWindow()?.focus();
+    reopenWindow(mainWindow());
     store.openSettings();
   },
   onQuit: () => Application.quit(),
 };
 
 let installed = false;
-let closeListenerInstalled = false;
 
 /**
  * Puts the tray on screen and makes the main window's close button hide it.
@@ -86,21 +145,33 @@ export function installTray(): void {
   // while hidden to the tray fires `reopen`; always bring the window forward.
   bindReopen(Application, mainWindow);
 
+  // Own `effect` tracking only `Window.get("main")`: `win.on()` registers its
+  // unsubscribe with the enclosing reactive owner, so sharing the tray effect
+  // caused the first `phase`/`state` update to unregister `closePress`.
+  bindCloseToTray(mainWindow);
+
+  // If the OS/WM brings the window back outside our tray/reopen paths,
+  // clear the hidden flag so the next tray click hides it again.
   effect(() => {
     const win = mainWindow();
-    if (win && !closeListenerInstalled) {
-      // With `closeOnPress: false` in nsh.json the button only asks: hiding
-      // keeps the process, the vault session and the tray alive.
-      closeListenerInstalled = true;
-      win.on("closePress", () => win.hide());
+    if (!win) {
+      return;
     }
+    return win.on("focusChange", ({ focused }) => {
+      if (focused) {
+        hiddenByApp.set(false);
+      }
+    });
+  });
 
+  effect(() => {
+    const win = mainWindow();
     Tray.set(
       buildTrayOptions(
         {
           phase: store.phase(),
           sshPrompt: store.sshPrompt() ?? null,
-          windowVisible: win?.state()?.visible ?? false,
+          windowVisible: isWindowVisible(win),
         },
         handlers,
       ),
