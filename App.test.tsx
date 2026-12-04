@@ -3529,6 +3529,51 @@ test("Ctrl+E edits the selected item in place", async () => {
   expect(app.value("id:inspector-form-name")).toBe("GitHub");
 });
 
+test("Ctrl+E edits selected Card and Identity items when cipher_mutation_v3 is advertised and exports SSH Key", async () => {
+  const app = await openMock({
+    phase: "unlocked",
+    items: [CARD_ITEM, IDENTITY_ITEM, SSH_ITEM],
+  });
+
+  await app.press("id:cipher-row-card1");
+  await app.keyboard.press("mod+e");
+  expect(app.shows("id:inspector-form")).toBe(true);
+  expect(app.shows("id:inspector-form-card-section")).toBe(true);
+  expect(app.value("id:inspector-form-name")).toBe("Travel Card");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:inspector-form", { state: "gone" });
+
+  await app.press("id:cipher-row-identity1");
+  await app.keyboard.press("mod+e");
+  expect(app.shows("id:inspector-form")).toBe(true);
+  expect(app.shows("id:inspector-form-identity-section")).toBe(true);
+  expect(app.value("id:inspector-form-name")).toBe("Passport");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:inspector-form", { state: "gone" });
+
+  await app.press("id:cipher-row-ssh1");
+  await app.keyboard.press("mod+e");
+  expect(app.shows("id:ssh-key-modal")).toBe(true);
+});
+
+test("Ctrl+E notifies when cipher_mutation_v3 is absent for Card and Identity items", async () => {
+  const app = await openMock({
+    phase: "unlocked",
+    items: [CARD_ITEM, IDENTITY_ITEM],
+    capabilities: ["shared_lock_epoch", "vault_get"],
+  });
+
+  await app.press("id:cipher-row-card1");
+  await app.keyboard.press("mod+e");
+  expect(app.shows("id:inspector-form")).toBe(false);
+  expect(app.texts()).toContain("Only logins and secure notes can be changed.");
+
+  await app.press("id:cipher-row-identity1");
+  await app.keyboard.press("mod+e");
+  expect(app.shows("id:inspector-form")).toBe(false);
+  expect(app.texts()).toContain("Only logins and secure notes can be changed.");
+});
+
 test("the open form keeps global shortcuts and the search to itself", async () => {
   const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
 
