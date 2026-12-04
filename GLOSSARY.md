@@ -217,11 +217,12 @@ vanishes with the process.
 
 Re-unlocking a retained session with system authentication (Polkit on Linux)
 instead of re-entering the master password. The engine reports
-`quick_unlock_ready` (system auth is available) and `quick_unlock_usable` (the
-user configured it); the app shows the quick-unlock action only when both
-hold. A host with no system-authentication helper — macOS today — reports both
-as false, and the interface hides the action rather than offering a button
-that cannot work.
+`quick_unlock_ready` (from daemon `ping.quick_unlock`) as the single source of
+truth for whether Quick Unlock can be invoked; the unlock screen shows the
+quick-unlock action solely when `quick_unlock_ready` is true. A host with no
+system-authentication helper — macOS today — reports `quick_unlock_ready` as
+false, and the interface hides the action rather than offering a button that
+cannot work.
 
 ## Login Step
 

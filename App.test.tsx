@@ -286,6 +286,87 @@ test("dependency check keeps offering the daemon when the source is missing", as
   expect(app.enabled("id:install-dependencies")).toBe(true);
 });
 
+test("dependency check offers installing polkit when pkcheck is missing on Linux", async () => {
+  const app = await openMock({
+    phase: "dependencyCheck",
+    host: "linux",
+    dependenciesMissing: ["polkit"],
+  });
+
+  expect(app.shows("id:dependency-polkit")).toBe(true);
+  expect(app.shows("id:dependency-status-note-polkit")).toBe(false);
+  expect(app.shows("id:register-polkit-policy")).toBe(false);
+  expect(app.texts()).toContain("⚡ Install Missing Packages (polkit)");
+  expect(app.enabled("id:install-dependencies")).toBe(true);
+});
+
+test("dependency check distinguishes missing polkit policy and registers it with one click", async () => {
+  const app = await openMock({
+    phase: "dependencyCheck",
+    host: "linux",
+    polkitPolicyRegistered: false,
+    polkitBundledPolicy: true,
+  });
+
+  expect(app.shows("id:dependency-polkit")).toBe(true);
+  expect(app.shows("id:dependency-status-note-polkit")).toBe(true);
+  expect(app.shows("id:register-polkit-policy")).toBe(true);
+  expect(app.texts()).toContain("! Policy Missing");
+  // polkit binary is already installed, so pacman -S polkit must not be offered.
+  expect(app.enabled("id:install-dependencies")).toBe(false);
+
+  await app.press("id:register-polkit-policy");
+  await app.waitFor("text:Polkit policy registered for Quick Unlock.");
+
+  expect(app.shows("id:register-polkit-policy")).toBe(false);
+  expect(app.shows("id:dependency-status-note-polkit")).toBe(false);
+});
+
+test("dependency check surfaces error when one-click polkit registration fails", async () => {
+  const app = await openMock({
+    phase: "dependencyCheck",
+    host: "linux",
+    polkitPolicyRegistered: false,
+    polkitBundledPolicy: true,
+    polkitRegisterError: "Polkit authorization was cancelled.",
+  });
+
+  expect(app.shows("id:register-polkit-policy")).toBe(true);
+  await app.press("id:register-polkit-policy");
+  await app.waitFor("text:Polkit authorization was cancelled.");
+
+  expect(app.shows("id:register-polkit-policy")).toBe(true);
+  expect(app.shows("id:dependency-status-note-polkit")).toBe(true);
+});
+
+test("dependency check hides register button when no bundled polkit policy exists", async () => {
+  const app = await openMock({
+    phase: "dependencyCheck",
+    host: "linux",
+    polkitPolicyRegistered: false,
+    polkitBundledPolicy: false,
+  });
+
+  expect(app.shows("id:dependency-polkit")).toBe(true);
+  expect(app.shows("id:dependency-status-note-polkit")).toBe(true);
+  expect(app.shows("id:register-polkit-policy")).toBe(false);
+  expect(app.enabled("id:install-dependencies")).toBe(false);
+});
+
+test("dependency check marks polkit unsupported on macOS", async () => {
+  const app = await openMock({
+    phase: "dependencyCheck",
+    host: "macos",
+  });
+
+  expect(app.shows("id:dependency-polkit")).toBe(true);
+  expect(app.shows("id:dependency-unsupported-polkit")).toBe(true);
+  expect(app.shows("id:register-polkit-policy")).toBe(false);
+  expect(
+    app.texts().some((text) => text.includes("Linux Polkit")),
+  ).toBe(true);
+});
+
 // ---------------------------------------------------------------------------
 // Daemon source
 // ---------------------------------------------------------------------------
@@ -736,6 +817,30 @@ test("locked vault offers quick unlock and master password unlock", async () => 
 
   await app.press("id:quick-unlock");
   await app.waitFor("id:vault-workspace");
+});
+
+test("unlock screen quick unlock button relies solely on quickUnlockReady without quickUnlockUsable", async () => {
+  const readyApp = await openMock({
+    phase: "locked",
+    email: "vault@example.com",
+    quickUnlockReady: true,
+    settings: { quickUnlock: false },
+  });
+  const readySnap = OmawardenBridge.boot(null) as unknown as Record<string, unknown>;
+  expect("quickUnlockUsable" in readySnap).toBe(false);
+  expect(readySnap.quickUnlockReady).toBe(true);
+  expect(readyApp.shows("id:quick-unlock")).toBe(true);
+
+  const notReadyApp = await openMock({
+    phase: "locked",
+    email: "vault@example.com",
+    quickUnlockReady: false,
+    settings: { quickUnlock: true },
+  });
+  const notReadySnap = OmawardenBridge.boot(null) as unknown as Record<string, unknown>;
+  expect("quickUnlockUsable" in notReadySnap).toBe(false);
+  expect(notReadySnap.quickUnlockReady).toBe(false);
+  expect(notReadyApp.shows("id:quick-unlock")).toBe(false);
 });
 
 test("locked vault unlocks with the master password and can log out", async () => {
@@ -2232,6 +2337,158 @@ test("settings modal exposes general, appearance, security, diagnose, logs, and 
   expect(app.texts()).toContain(
     "You are running the latest version. No newer release notes are available.",
   );
+});
+
+test("settings shows quick unlock disclosure on Linux and hides notice when ready", async () => {
+  const app = await openMock({
+    phase: "unlocked",
+    host: "linux",
+    polkitPolicyRegistered: true,
+    items: [LOGIN_ITEM],
+    settings: { quickUnlock: false },
+  });
+
+  await app.press("id:open-settings");
+  await app.press("id:settings-tab-security");
+
+  expect(app.shows("id:settings-quick-unlock")).toBe(true);
+  expect(app.shows("id:settings-quick-unlock-disclosure")).toBe(true);
+  expect(
+    app
+      .texts()
+      .some((text) => text.includes("locked memory") && text.includes("three denied prompts")),
+  ).toBe(true);
+  expect(app.shows("id:settings-quick-unlock-status")).toBe(false);
+  expect(app.shows("id:settings-register-polkit-policy")).toBe(false);
+});
+
+test("settings hides quick unlock toggle completely on macOS", async () => {
+  const app = await openMock({
+    phase: "unlocked",
+    host: "macos",
+    items: [LOGIN_ITEM],
+    settings: { quickUnlock: false },
+  });
+
+  await app.press("id:open-settings");
+  await app.press("id:settings-tab-security");
+
+  expect(app.shows("id:settings-security")).toBe(true);
+  expect(app.shows("id:settings-quick-unlock")).toBe(false);
+  expect(app.shows("id:settings-quick-unlock-disclosure")).toBe(false);
+  expect(app.shows("id:settings-quick-unlock-status")).toBe(false);
+});
+
+test("settings shows inline readiness notice when pkcheck or polkit policy is missing on Linux", async () => {
+  // Missing pkcheck: inline notice without register button.
+  const missingPkcheck = await openMock({
+    phase: "unlocked",
+    host: "linux",
+    dependenciesMissing: ["polkit"],
+    items: [LOGIN_ITEM],
+    settings: { quickUnlock: false },
+  });
+
+  await missingPkcheck.press("id:open-settings");
+  await missingPkcheck.press("id:settings-tab-security");
+  expect(missingPkcheck.shows("id:settings-quick-unlock")).toBe(true);
+  expect(missingPkcheck.shows("id:settings-quick-unlock-status")).toBe(true);
+  expect(missingPkcheck.shows("id:settings-register-polkit-policy")).toBe(false);
+  expect(
+    missingPkcheck.texts().some((text) => text.includes("pkcheck")),
+  ).toBe(true);
+
+  // Present pkcheck, missing policy, bundled file available: inline notice + register button.
+  const missingPolicy = await openMock({
+    phase: "unlocked",
+    host: "linux",
+    polkitPolicyRegistered: false,
+    polkitBundledPolicy: true,
+    items: [LOGIN_ITEM],
+    settings: { quickUnlock: false },
+  });
+
+  await missingPolicy.press("id:open-settings");
+  await missingPolicy.press("id:settings-tab-security");
+  expect(missingPolicy.shows("id:settings-quick-unlock-status")).toBe(true);
+  expect(missingPolicy.shows("id:settings-register-polkit-policy")).toBe(true);
+
+  await missingPolicy.press("id:settings-register-polkit-policy");
+  await missingPolicy.waitFor("text:Polkit policy registered for Quick Unlock.");
+  expect(missingPolicy.shows("id:settings-quick-unlock-status")).toBe(false);
+  expect(missingPolicy.shows("id:settings-register-polkit-policy")).toBe(false);
+});
+
+test("settings enabling quick unlock triggers pkexec registration and persists on success", async () => {
+  const app = await openMock({
+    phase: "unlocked",
+    host: "linux",
+    polkitPolicyRegistered: false,
+    polkitBundledPolicy: true,
+    items: [LOGIN_ITEM],
+    settings: { quickUnlock: false },
+  });
+
+  await app.press("id:open-settings");
+  await app.press("id:settings-tab-security");
+  expect(app.shows("id:settings-quick-unlock-status")).toBe(true);
+
+  await app.press("id:settings-quick-unlock");
+  await app.press("id:settings-save");
+  await app.waitFor("text:Settings saved.");
+
+  expect(app.shows("id:settings-quick-unlock-status")).toBe(false);
+  expect(app.shows("id:settings-register-polkit-policy")).toBe(false);
+});
+
+test("settings enabling quick unlock rolls back and surfaces error when pkexec fails", async () => {
+  const app = await openMock({
+    phase: "unlocked",
+    host: "linux",
+    polkitPolicyRegistered: false,
+    polkitBundledPolicy: true,
+    polkitRegisterError: "Polkit authorization was cancelled.",
+    items: [LOGIN_ITEM],
+    settings: { quickUnlock: false },
+  });
+
+  await app.press("id:open-settings");
+  await app.press("id:settings-tab-security");
+
+  await app.press("id:settings-quick-unlock");
+  await app.press("id:settings-save");
+  await app.waitFor("text:Polkit authorization was cancelled.");
+
+  // Readiness warning remains because registration did not succeed, and the
+  // toggle rolled back to Off rather than sticking On.
+  expect(app.shows("id:settings-quick-unlock-status")).toBe(true);
+  const texts = app.texts();
+  expect(texts[texts.indexOf("Polkit Quick Unlock") + 1]).toBe("Off");
+});
+
+test("settings shows non-blocking notice when quick unlock is already enabled with missing policy", async () => {
+  const app = await openMock({
+    phase: "unlocked",
+    host: "linux",
+    polkitPolicyRegistered: false,
+    polkitBundledPolicy: true,
+    items: [LOGIN_ITEM],
+    settings: { quickUnlock: true },
+  });
+
+  // Startup must not auto-register the policy; opening Settings shows the
+  // saved On toggle alongside the non-blocking inline notice and register button.
+  await app.press("id:open-settings");
+  await app.press("id:settings-tab-security");
+
+  const texts = app.texts();
+  expect(texts[texts.indexOf("Polkit Quick Unlock") + 1]).toBe("On");
+  expect(app.shows("id:settings-quick-unlock-status")).toBe(true);
+  expect(app.shows("id:settings-register-polkit-policy")).toBe(true);
+
+  await app.press("id:settings-register-polkit-policy");
+  await app.waitFor("text:Polkit policy registered for Quick Unlock.");
+  expect(app.shows("id:settings-quick-unlock-status")).toBe(false);
 });
 
 // Log Pipeline lines, in the format the app's `push_log` emits. Mock mode

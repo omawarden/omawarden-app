@@ -18,6 +18,7 @@ use omawarden::logging::sanitize_log_message;
 use serde_json::{Value, json};
 
 use crate::host::Host;
+use crate::polkit::{POLKIT_UNSUPPORTED_MACOS_REASON, PolkitReadiness, PolkitState};
 use crate::{
     DependencyStatusView, HealthCheckView, HealthSnapshotView, PackageStatusView, ReleaseNotesView,
     UpdateStatusView, daemon, load_config, sanitize_server_url, with_mock,
@@ -92,10 +93,12 @@ pub(crate) struct Mock;
 impl DiagnosticsEngine for Mock {
     fn dependencies(&self) -> DependencyStatusView {
         with_mock(|state| {
+            let polkit = crate::polkit::mock_readiness(state);
             mock_dependencies(
                 state.host,
                 &state.dependencies_missing,
                 &state.daemon_source,
+                &polkit,
             )
         })
     }
@@ -166,14 +169,34 @@ fn package_status(
         installed,
         version,
         unsupported: None,
+        policy_missing: false,
+        status_note: None,
+        can_register_policy: false,
     }
+}
+
+/// Package names eligible for the package-manager installer.
+///
+/// Excludes packages that are already installed, unsupported on this host, or
+/// installed as a binary but awaiting policy registration (where reinstalling
+/// `polkit` would be a no-op).
+fn missing_package_names(packages: &[PackageStatusView]) -> Vec<String> {
+    packages
+        .iter()
+        .filter(|package| {
+            !package.installed && package.unsupported.is_none() && !package.policy_missing
+        })
+        .map(|package| package.name.clone())
+        .collect()
 }
 
 /// The real dependency check.
 fn real_dependencies() -> DependencyStatusView {
+    let host = Host::current();
     let daemon_source = crate::daemon_source::view();
+    let polkit = crate::polkit::probe_readiness(host);
     let packages = dependency_rows(
-        Host::current(),
+        host,
         &PackageStatusView {
             name: "omawarden".to_string(),
             description: "Omawarden daemon".to_string(),
@@ -181,17 +204,14 @@ fn real_dependencies() -> DependencyStatusView {
             installed: daemon_source.resolved_path.is_some(),
             version: daemon_source.resolved_version.clone(),
             unsupported: None,
+            policy_missing: false,
+            status_note: None,
+            can_register_policy: false,
         },
+        &polkit,
         &package_status,
     );
-    // A package no install can provide is not "missing": listing it would put
-    // an unsatisfiable name in front of the installer, and the mock has to
-    // agree with the real path or the two views diverge.
-    let missing_packages: Vec<String> = packages
-        .iter()
-        .filter(|package| !package.installed && package.unsupported.is_none())
-        .map(|package| package.name.clone())
-        .collect();
+    let missing_packages = missing_package_names(&packages);
     let missing_required: Vec<String> = packages
         .iter()
         .filter(|package| package.required && !package.installed)
@@ -199,7 +219,7 @@ fn real_dependencies() -> DependencyStatusView {
         .collect();
     DependencyStatusView {
         all_required_installed: missing_required.is_empty(),
-        install_available: install_offered(Host::current()),
+        install_available: install_offered(host),
         packages,
         missing_packages,
         missing_required,
@@ -212,10 +232,11 @@ fn real_dependencies() -> DependencyStatusView {
 /// A macOS keyring and pasteboard are platform frameworks, not packages, so
 /// macOS lists neither `secret-tool` nor `wl-copy`; a working install would
 /// otherwise report two missing requirements it can never satisfy. The daemon
-/// is required on both, and the security-key tool is always optional.
+/// is required on both, while `libfido2` and `polkit` are always optional.
 fn dependency_rows(
     host: Host,
     daemon: &PackageStatusView,
+    polkit: &PolkitReadiness,
     probe: &dyn Fn(&str, &str, &str, bool) -> PackageStatusView,
 ) -> Vec<PackageStatusView> {
     let mut rows = vec![daemon.clone()];
@@ -247,6 +268,49 @@ fn dependency_rows(
         );
     }
     rows.push(fido2);
+
+    let mut polkit_row = probe(
+        "pkcheck",
+        "polkit",
+        "Polkit system authentication for Quick Unlock (optional)",
+        false,
+    );
+    match polkit.classify(host) {
+        PolkitState::Unsupported => {
+            polkit_row.installed = false;
+            polkit_row.version = None;
+            polkit_row.unsupported = Some(POLKIT_UNSUPPORTED_MACOS_REASON.to_string());
+            polkit_row.policy_missing = false;
+            polkit_row.status_note = None;
+            polkit_row.can_register_policy = false;
+        }
+        PolkitState::PkcheckMissing => {
+            polkit_row.installed = false;
+            polkit_row.version = None;
+            polkit_row.policy_missing = false;
+            polkit_row.status_note = None;
+            polkit_row.can_register_policy = false;
+        }
+        PolkitState::Ready => {
+            polkit_row.installed = true;
+            polkit_row.policy_missing = false;
+            polkit_row.status_note = None;
+            polkit_row.can_register_policy = false;
+        }
+        PolkitState::PolicyMissing { can_register } => {
+            polkit_row.installed = false;
+            polkit_row.policy_missing = true;
+            polkit_row.can_register_policy = can_register;
+            polkit_row.status_note = Some(if can_register {
+                "Polkit is installed, but the Quick Unlock policy is not registered yet. Register the bundled policy below."
+                    .to_string()
+            } else {
+                "Polkit is installed, but the Quick Unlock policy is not registered. Install omawarden-bin or register the policy manually."
+                    .to_string()
+            });
+        }
+    }
+    rows.push(polkit_row);
     rows
 }
 
@@ -255,6 +319,7 @@ fn mock_dependencies(
     host: Host,
     missing: &[String],
     stored: &crate::daemon_source::DaemonSource,
+    polkit: &PolkitReadiness,
 ) -> DependencyStatusView {
     let daemon_missing = missing.iter().any(|entry| entry == "omawarden");
     let daemon_source = crate::daemon_source::mock_view(stored, daemon_missing);
@@ -265,22 +330,27 @@ fn mock_dependencies(
         installed: !daemon_missing,
         version: Some("mock".to_string()),
         unsupported: None,
+        policy_missing: false,
+        status_note: None,
+        can_register_policy: false,
     };
-    let packages = dependency_rows(host, &daemon, &|_binary, name, description, required| {
-        PackageStatusView {
+    let packages = dependency_rows(
+        host,
+        &daemon,
+        polkit,
+        &|_binary, name, description, required| PackageStatusView {
             name: name.to_string(),
             description: description.to_string(),
             required,
             installed: !missing.iter().any(|entry| entry == name),
             version: Some("mock".to_string()),
             unsupported: None,
-        }
-    });
-    let missing_packages: Vec<String> = packages
-        .iter()
-        .filter(|package| !package.installed && package.unsupported.is_none())
-        .map(|package| package.name.clone())
-        .collect();
+            policy_missing: false,
+            status_note: None,
+            can_register_policy: false,
+        },
+    );
+    let missing_packages = missing_package_names(&packages);
     let missing_required: Vec<String> = packages
         .iter()
         .filter(|package| package.required && !package.installed)
@@ -828,6 +898,17 @@ mod tests {
             installed: true,
             version: Some(binary.to_string()),
             unsupported: None,
+            policy_missing: false,
+            status_note: None,
+            can_register_policy: false,
+        }
+    }
+
+    fn polkit_ready() -> PolkitReadiness {
+        PolkitReadiness {
+            pkcheck_installed: true,
+            policy_registered: true,
+            bundled_policy: None,
         }
     }
 
@@ -841,10 +922,16 @@ mod tests {
 
     #[test]
     fn linux_lists_both_runtime_packages_as_required() {
-        let rows = dependency_rows(Host::Linux, &daemon_row(), &all_installed);
+        let rows = dependency_rows(Host::Linux, &daemon_row(), &polkit_ready(), &all_installed);
         assert_eq!(
             row_names(&rows),
-            vec!["omawarden", "libsecret", "wl-clipboard", "libfido2"]
+            vec![
+                "omawarden",
+                "libsecret",
+                "wl-clipboard",
+                "libfido2",
+                "polkit"
+            ]
         );
         assert!(
             rows.iter()
@@ -858,8 +945,8 @@ mod tests {
 
     #[test]
     fn macos_lists_neither_secret_tool_nor_wl_copy() {
-        let rows = dependency_rows(Host::MacOs, &daemon_row(), &all_installed);
-        assert_eq!(row_names(&rows), vec!["omawarden", "libfido2"]);
+        let rows = dependency_rows(Host::MacOs, &daemon_row(), &polkit_ready(), &all_installed);
+        assert_eq!(row_names(&rows), vec!["omawarden", "libfido2", "polkit"]);
         assert!(!rows.iter().any(|row| row.name == "libsecret"));
         assert!(!rows.iter().any(|row| row.name == "wl-clipboard"));
     }
@@ -867,7 +954,7 @@ mod tests {
     #[test]
     fn the_daemon_row_is_required_on_both_hosts() {
         for host in [Host::Linux, Host::MacOs] {
-            let rows = dependency_rows(host, &daemon_row(), &all_installed);
+            let rows = dependency_rows(host, &daemon_row(), &polkit_ready(), &all_installed);
             let daemon = rows.iter().find(|row| row.name == "omawarden").unwrap();
             assert!(daemon.required, "{host:?} dropped the required daemon row");
         }
@@ -876,10 +963,134 @@ mod tests {
     #[test]
     fn the_security_key_row_is_never_required() {
         for host in [Host::Linux, Host::MacOs] {
-            let rows = dependency_rows(host, &daemon_row(), &all_installed);
+            let rows = dependency_rows(host, &daemon_row(), &polkit_ready(), &all_installed);
             let key = rows.iter().find(|row| row.name == "libfido2").unwrap();
             assert!(!key.required, "{host:?} made the optional row required");
         }
+    }
+
+    #[test]
+    fn polkit_row_is_never_required_on_either_host() {
+        for host in [Host::Linux, Host::MacOs] {
+            let rows = dependency_rows(host, &daemon_row(), &polkit_ready(), &all_installed);
+            let polkit = rows.iter().find(|row| row.name == "polkit").unwrap();
+            assert!(!polkit.required, "{host:?} made polkit required");
+        }
+    }
+
+    #[test]
+    fn linux_polkit_distinguishes_ready_missing_package_and_unregistered_policy() {
+        // 1. Ready: pkcheck installed and policy registered.
+        let ready_rows = dependency_rows(
+            Host::Linux,
+            &daemon_row(),
+            &PolkitReadiness {
+                pkcheck_installed: true,
+                policy_registered: true,
+                bundled_policy: None,
+            },
+            &all_installed,
+        );
+        let ready = ready_rows.iter().find(|row| row.name == "polkit").unwrap();
+        assert!(ready.installed);
+        assert!(ready.unsupported.is_none());
+        assert!(!ready.policy_missing);
+        assert!(ready.status_note.is_none());
+        assert!(!ready.can_register_policy);
+        assert!(missing_package_names(&ready_rows).is_empty());
+
+        // 2. Missing package: pkcheck absent -> included in missing_packages.
+        let missing_pkg_rows = dependency_rows(
+            Host::Linux,
+            &daemon_row(),
+            &PolkitReadiness {
+                pkcheck_installed: false,
+                policy_registered: false,
+                bundled_policy: Some(std::path::PathBuf::from("/opt/app/policy")),
+            },
+            &all_installed,
+        );
+        let missing_pkg = missing_pkg_rows
+            .iter()
+            .find(|row| row.name == "polkit")
+            .unwrap();
+        assert!(!missing_pkg.installed);
+        assert!(missing_pkg.unsupported.is_none());
+        assert!(!missing_pkg.policy_missing);
+        assert!(missing_pkg.status_note.is_none());
+        assert!(!missing_pkg.can_register_policy);
+        assert_eq!(
+            missing_package_names(&missing_pkg_rows),
+            vec!["polkit".to_string()]
+        );
+
+        // 3a. pkcheck present, policy missing, bundled policy present -> excluded
+        // from missing_packages with policy_missing, status_note, and one-click register enabled.
+        let unregistered_bundled_rows = dependency_rows(
+            Host::Linux,
+            &daemon_row(),
+            &PolkitReadiness {
+                pkcheck_installed: true,
+                policy_registered: false,
+                bundled_policy: Some(std::path::PathBuf::from("/opt/app/policy")),
+            },
+            &all_installed,
+        );
+        let unregistered_bundled = unregistered_bundled_rows
+            .iter()
+            .find(|row| row.name == "polkit")
+            .unwrap();
+        assert!(!unregistered_bundled.installed);
+        assert!(unregistered_bundled.unsupported.is_none());
+        assert!(unregistered_bundled.policy_missing);
+        assert!(
+            unregistered_bundled
+                .status_note
+                .as_deref()
+                .unwrap()
+                .contains("policy is not registered")
+        );
+        assert!(unregistered_bundled.can_register_policy);
+        assert!(missing_package_names(&unregistered_bundled_rows).is_empty());
+
+        // 3b. pkcheck present, policy missing, no bundled policy -> excluded
+        // from missing_packages, policy_missing + status_note present, no register button.
+        let unregistered_no_bundle_rows = dependency_rows(
+            Host::Linux,
+            &daemon_row(),
+            &PolkitReadiness {
+                pkcheck_installed: true,
+                policy_registered: false,
+                bundled_policy: None,
+            },
+            &all_installed,
+        );
+        let unregistered_no_bundle = unregistered_no_bundle_rows
+            .iter()
+            .find(|row| row.name == "polkit")
+            .unwrap();
+        assert!(!unregistered_no_bundle.installed);
+        assert!(unregistered_no_bundle.policy_missing);
+        assert!(unregistered_no_bundle.status_note.is_some());
+        assert!(!unregistered_no_bundle.can_register_policy);
+        assert!(missing_package_names(&unregistered_no_bundle_rows).is_empty());
+    }
+
+    #[test]
+    fn macos_marks_polkit_row_unsupported_and_excludes_from_missing_packages() {
+        let rows = dependency_rows(Host::MacOs, &daemon_row(), &polkit_ready(), &all_installed);
+        let polkit = rows.iter().find(|row| row.name == "polkit").unwrap();
+        assert!(!polkit.required);
+        assert!(!polkit.installed);
+        assert!(
+            polkit
+                .unsupported
+                .as_deref()
+                .unwrap()
+                .contains("Linux Polkit")
+        );
+        assert!(!polkit.can_register_policy);
+        assert!(missing_package_names(&rows).is_empty());
     }
 
     /// The row stays on macOS, and says why installing it would not help.
@@ -890,7 +1101,7 @@ mod tests {
     /// not have.
     #[test]
     fn macos_marks_the_security_key_row_unsupported_rather_than_missing() {
-        let rows = dependency_rows(Host::MacOs, &daemon_row(), &all_installed);
+        let rows = dependency_rows(Host::MacOs, &daemon_row(), &polkit_ready(), &all_installed);
         let key = rows.iter().find(|row| row.name == "libfido2").unwrap();
         assert!(
             key.unsupported.is_some(),
@@ -901,7 +1112,7 @@ mod tests {
 
     #[test]
     fn linux_leaves_the_security_key_row_supported() {
-        let rows = dependency_rows(Host::Linux, &daemon_row(), &all_installed);
+        let rows = dependency_rows(Host::Linux, &daemon_row(), &polkit_ready(), &all_installed);
         let key = rows.iter().find(|row| row.name == "libfido2").unwrap();
         assert!(
             key.unsupported.is_none(),
@@ -914,7 +1125,7 @@ mod tests {
         let mut daemon = daemon_row();
         daemon.installed = false;
         daemon.version = None;
-        let rows = dependency_rows(Host::MacOs, &daemon, &all_installed);
+        let rows = dependency_rows(Host::MacOs, &daemon, &polkit_ready(), &all_installed);
         assert!(!rows[0].installed);
         assert_eq!(rows[0].version, None);
     }

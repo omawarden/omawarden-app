@@ -116,6 +116,17 @@ pub struct PackageStatusView {
     /// and macOS has no such node, so telling the user to install `libfido2`
     /// there would be advice that cannot work.
     pub unsupported: Option<String>,
+    /// Whether the package binary is installed but its required policy is not
+    /// yet registered (e.g. Linux Polkit policy missing). Excluded from
+    /// `missing_packages` because reinstalling the package will not fix it.
+    pub policy_missing: bool,
+    /// Explanatory status when the binary is present but additional setup is
+    /// required (e.g. Polkit policy not yet registered).
+    pub status_note: Option<String>,
+    /// Whether a one-click "Register Polkit Policy" action is available on this
+    /// row (Linux only, `pkcheck` present, policy unregistered, bundled policy
+    /// found beside the app binary).
+    pub can_register_policy: bool,
 }
 
 /// The dependency check result.
@@ -295,8 +306,6 @@ pub struct VaultSnapshotView {
     pub identity_url: Option<String>,
     /// Whether system-auth quick unlock is ready.
     pub quick_unlock_ready: bool,
-    /// Whether quick unlock is configured at all.
-    pub quick_unlock_usable: bool,
     /// Whether the vault is unlocked.
     pub unlocked: bool,
     /// Whether a sync is running.

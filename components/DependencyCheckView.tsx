@@ -1,6 +1,6 @@
 import { Text, View } from "nsh";
 import * as store from "../store/appStore";
-import { tint } from "../theme/palette";
+import { textOnTint, tint } from "../theme/palette";
 import { Icon } from "./Icon";
 import { ActionButton, Chip } from "./ui";
 
@@ -47,8 +47,18 @@ export function DependencyCheckView() {
           ? palette().danger
           : palette().warning;
 
-  const stateLabel = (installed: boolean, unsupported?: string | null) =>
-    unsupported ? "— Unavailable" : installed ? "✓ Ready" : "✗ Missing";
+  const stateLabel = (
+    installed: boolean,
+    unsupported?: string | null,
+    policyMissing?: boolean,
+  ) =>
+    unsupported
+      ? "— Unavailable"
+      : installed
+        ? "✓ Ready"
+        : policyMissing
+          ? "! Policy Missing"
+          : "✗ Missing";
 
   const installLabel = () => {
     const names = missing();
@@ -157,6 +167,31 @@ export function DependencyCheckView() {
                         {pkg().unsupported}
                       </Text>
                     ) : null}
+                    {pkg().statusNote ? (
+                      <Text
+                        testID={`dependency-status-note-${pkg().name}`}
+                        style={{
+                          color: textOnTint(
+                            palette().warning,
+                            palette().menu.background,
+                            0.12,
+                          ),
+                          fontSize: store.type().sm,
+                        }}
+                      >
+                        {pkg().statusNote}
+                      </Text>
+                    ) : null}
+                    {pkg().canRegisterPolicy ? (
+                      <View style={{ alignSelf: "flex-start", marginTop: 4 }}>
+                        <ActionButton
+                          label="Register Polkit Policy"
+                          testID="register-polkit-policy"
+                          tone="primary"
+                          onPress={store.registerPolkitPolicy}
+                        />
+                      </View>
+                    ) : null}
                     {pkg().name === "omawarden" && status()?.daemonSource ? (
                       <Text
                         testID="dependency-daemon-source"
@@ -182,12 +217,16 @@ export function DependencyCheckView() {
                   >
                     <Text
                       style={{
-                        color: stateColor(pkg().installed, pkg().required, pkg().unsupported),
+                        color: textOnTint(
+                          stateColor(pkg().installed, pkg().required, pkg().unsupported),
+                          palette().menu.background,
+                          0.18,
+                        ),
                         fontSize: store.type().sm,
                         fontWeight: "bold",
                       }}
                     >
-                      {stateLabel(pkg().installed, pkg().unsupported)}
+                      {stateLabel(pkg().installed, pkg().unsupported, pkg().policyMissing)}
                     </Text>
                   </View>
                 </View>

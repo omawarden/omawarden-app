@@ -111,7 +111,6 @@ function emptySnapshot(phase: AppPhase): VaultSnapshotView {
     serverUrl: "",
     identityUrl: null,
     quickUnlockReady: false,
-    quickUnlockUsable: false,
     unlocked: phase === "unlocked",
     syncing: false,
     twoFactor: null,
@@ -1499,6 +1498,27 @@ export function installMissingDependencies(): void {
   });
 }
 
+export function registerPolkitPolicy(): void {
+  notify("Requesting authorization to register the Polkit policy…", "info");
+  defer(() => {
+    const outcome = OmawardenBridge.registerPolkitPolicy();
+    refreshDependencies();
+    if (settings()) {
+      const refreshed = OmawardenBridge.getSettings();
+      settings.set(refreshed);
+      health.set(refreshed.health);
+    }
+    if (outcome.ok) {
+      notify(outcome.message || "Polkit policy registered for Quick Unlock.", "success");
+    } else {
+      notify(
+        outcome.error ?? outcome.message ?? "Could not register the Polkit policy.",
+        "error",
+      );
+    }
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Daemon source
 // ---------------------------------------------------------------------------
@@ -2698,6 +2718,9 @@ export function saveSettings(): void {
     settings.set(result);
     health.set(result.health);
     if (result.error) {
+      if (settingsDraft().quickUnlock && !result.config.quickUnlock) {
+        settingsDraft.update((draft) => ({ ...draft, quickUnlock: result.config.quickUnlock }));
+      }
       notify(result.error, "error");
     } else {
       notify("Settings saved.", "success");
