@@ -1503,6 +1503,11 @@ export function registerPolkitPolicy(): void {
   defer(() => {
     const outcome = OmawardenBridge.registerPolkitPolicy();
     refreshDependencies();
+    if (settings()) {
+      const refreshed = OmawardenBridge.getSettings();
+      settings.set(refreshed);
+      health.set(refreshed.health);
+    }
     if (outcome.ok) {
       notify(outcome.message || "Polkit policy registered for Quick Unlock.", "success");
     } else {
@@ -2713,6 +2718,9 @@ export function saveSettings(): void {
     settings.set(result);
     health.set(result.health);
     if (result.error) {
+      if (settingsDraft().quickUnlock && !result.config.quickUnlock) {
+        settingsDraft.update((draft) => ({ ...draft, quickUnlock: result.config.quickUnlock }));
+      }
       notify(result.error, "error");
     } else {
       notify("Settings saved.", "success");

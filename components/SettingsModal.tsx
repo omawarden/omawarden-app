@@ -66,6 +66,7 @@ export function SettingsModal() {
       {(current) => {
         const config = () => current().config;
         const diagnostics = () => current().diagnostics;
+        const quickUnlockStatus = () => current().quickUnlockStatus;
         const percent = () => Math.round(store.appFontScale() * 100);
         const logLines = () => (diagnostics().logs ?? []).map(parseLogLine);
         const logCounts = () => {
@@ -287,12 +288,63 @@ export function SettingsModal() {
                   }
                 />
 
-                <DraftToggle
-                  label="Polkit Quick Unlock"
-                  testID="settings-quick-unlock"
-                  checked={draft().quickUnlock ?? config().quickUnlock}
-                  onChange={(value) => store.updateSettingsDraft({ quickUnlock: value })}
-                />
+                {quickUnlockStatus().supported ? (
+                  <View testID="settings-quick-unlock-section" style={{ gap: 6 }}>
+                    <DraftToggle
+                      label="Polkit Quick Unlock"
+                      testID="settings-quick-unlock"
+                      checked={draft().quickUnlock ?? config().quickUnlock}
+                      onChange={(value) => store.updateSettingsDraft({ quickUnlock: value })}
+                    />
+                    <Text
+                      testID="settings-quick-unlock-disclosure"
+                      style={{ color: palette().muted, fontSize: store.type().xs }}
+                    >
+                      After a screen lock or idle timeout, unlocking asks for your login password
+                      or fingerprint via Polkit instead of your master password. The vault key
+                      stays in locked memory only: suspend, logout, and three denied prompts wipe
+                      it. Requires a registered Polkit policy.
+                    </Text>
+                    {quickUnlockStatus().statusMessage ? (
+                      <View
+                        testID="settings-quick-unlock-status"
+                        style={{
+                          gap: 6,
+                          padding: 8,
+                          borderRadius: 6,
+                          backgroundColor: tint(
+                            palette().warning,
+                            palette().popups.background,
+                            0.14,
+                          ),
+                          borderColor: tint(
+                            palette().warning,
+                            palette().popups.background,
+                            0.4,
+                          ),
+                          borderWidth: 1,
+                        }}
+                      >
+                        <Text
+                          testID="settings-quick-unlock-status-message"
+                          style={{ color: palette().warning, fontSize: store.type().sm }}
+                        >
+                          {quickUnlockStatus().statusMessage}
+                        </Text>
+                        {quickUnlockStatus().canRegisterPolicy ? (
+                          <View style={{ alignSelf: "flex-start" }}>
+                            <ActionButton
+                              label="Register Polkit Policy"
+                              testID="settings-register-polkit-policy"
+                              tone="primary"
+                              onPress={store.registerPolkitPolicy}
+                            />
+                          </View>
+                        ) : null}
+                      </View>
+                    ) : null}
+                  </View>
+                ) : null}
                 <DraftToggle
                   label="SSH Agent"
                   testID="settings-ssh-agent"

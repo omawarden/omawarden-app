@@ -41,7 +41,9 @@ pub use daemon_source::{
     DaemonCandidateView, DaemonCapabilitiesView, DaemonSourceMode, DaemonSourceUpdateInput,
     DaemonSourceView,
 };
-pub use settings::{SettingsSnapshotView, SettingsUpdateInput, SettingsView};
+pub use settings::{
+    QuickUnlockStatusView, SettingsSnapshotView, SettingsUpdateInput, SettingsView,
+};
 pub use ui_prefs::{UiPrefsUpdateInput, UiPrefsView};
 
 /// Pins Linux rendering to one lightweight GPU driver before GTK or `wgpu`

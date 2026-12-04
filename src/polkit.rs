@@ -72,7 +72,7 @@ pub(crate) enum PolicyRegisterOutcome {
 
 impl PolicyRegisterOutcome {
     /// Whether the policy is now registered.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn is_ok(&self) -> bool {
         matches!(self, Self::AlreadyRegistered | Self::Registered)
     }
@@ -119,22 +119,29 @@ pub(crate) struct Mock;
 
 impl PolkitEngine for Mock {
     fn register_policy(&self) -> ActionOutcomeView {
-        with_mock(|state| {
-            let readiness = mock_readiness(state);
-            let error = state.polkit_register_error.clone();
-            let outcome = ensure_policy_registered_with(state.host, &readiness, |_, _| {
-                if let Some(reason) = error {
-                    Err(PolicyExecError::Failed(reason))
-                } else {
-                    Ok(())
-                }
-            });
-            if matches!(outcome, PolicyRegisterOutcome::Registered) {
-                state.polkit_policy_registered = true;
-            }
-            outcome.into_action_outcome()
-        })
+        with_mock(|state| mock_ensure_policy_registered(state).into_action_outcome())
     }
+}
+
+/// Runs the mock Polkit policy-registration flow against [`MockState`].
+///
+/// Shared by `PolkitEngine::register_policy` and `SettingsEngine::update` so
+/// one-click registration and just-in-time enablement stay identical in mock
+/// mode.
+pub(crate) fn mock_ensure_policy_registered(state: &mut MockState) -> PolicyRegisterOutcome {
+    let readiness = mock_readiness(state);
+    let error = state.polkit_register_error.clone();
+    let outcome = ensure_policy_registered_with(state.host, &readiness, |_, _| {
+        if let Some(reason) = error {
+            Err(PolicyExecError::Failed(reason))
+        } else {
+            Ok(())
+        }
+    });
+    if matches!(outcome, PolicyRegisterOutcome::Registered) {
+        state.polkit_policy_registered = true;
+    }
+    outcome
 }
 
 /// Derives mock [`PolkitReadiness`] from [`MockState`].
@@ -249,6 +256,10 @@ where
 
 /// Registers the bundled Polkit policy on the current host using `pkexec`.
 pub(crate) fn register_policy() -> PolicyRegisterOutcome {
+    #[cfg(test)]
+    if let Some(outcome) = test_seam::run() {
+        return outcome;
+    }
     let host = Host::current();
     let readiness = probe_readiness(host);
     let outcome = ensure_policy_registered_with(host, &readiness, run_pkexec_install);
@@ -270,6 +281,46 @@ pub(crate) fn register_policy() -> PolicyRegisterOutcome {
         }
     }
     outcome
+}
+
+/// Thread-local override for [`register_policy`], compiled only in unit tests.
+///
+/// Mirrors `crate::daemon::test_seam` so `SettingsEngine::update` unit tests
+/// exercise the real `InProcess` path without invoking real `pkcheck` or
+/// `pkexec` binaries.
+#[cfg(test)]
+pub(crate) mod test_seam {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::PolicyRegisterOutcome;
+
+    thread_local! {
+        static SEAM: RefCell<Option<Rc<dyn Fn() -> PolicyRegisterOutcome>>> = RefCell::new(None);
+    }
+
+    /// Installs `f` as the policy-registration handler for the duration of the test.
+    pub(crate) fn set<F>(f: F) -> SeamGuard
+    where
+        F: Fn() -> PolicyRegisterOutcome + 'static,
+    {
+        SEAM.with(|seam| *seam.borrow_mut() = Some(Rc::new(f)));
+        SeamGuard
+    }
+
+    /// Returns `Some(outcome)` when an override is installed on this thread.
+    pub(crate) fn run() -> Option<PolicyRegisterOutcome> {
+        SEAM.with(|seam| seam.borrow().as_ref().map(|f| f()))
+    }
+
+    /// Drops the installed override.
+    pub(crate) struct SeamGuard;
+
+    impl Drop for SeamGuard {
+        fn drop(&mut self) {
+            SEAM.with(|seam| *seam.borrow_mut() = None);
+        }
+    }
 }
 
 /// Executes `pkexec install -Dm644 <bundled> <target>` directly via argv.

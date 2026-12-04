@@ -11,6 +11,11 @@ use omawarden::storage::StorageManager;
 use nsh_core::prelude::*;
 
 use crate::diagnostics::{process_rss_mb, recent_logs};
+use crate::host::Host;
+use crate::polkit::{
+    PolicyRegisterOutcome, PolkitReadiness, mock_ensure_policy_registered, mock_readiness,
+    probe_readiness, register_policy,
+};
 use crate::{
     DiagnosticsView, HealthSnapshotView, MockState, SshAgentPolicy, config_manager, load_config,
     sanitize_server_url, validate_server_url, with_mock,
@@ -53,6 +58,63 @@ pub struct SettingsView {
     pub client_key_path: String,
 }
 
+/// Host Polkit readiness shown alongside the Quick Unlock setting.
+#[derive(Clone, Debug, JsObject)]
+pub struct QuickUnlockStatusView {
+    /// Whether this host supports Linux Polkit Quick Unlock (`true` on Linux,
+    /// `false` on macOS).
+    pub supported: bool,
+    /// Whether `pkcheck` is available on the host.
+    pub pkcheck_installed: bool,
+    /// Whether `POLKIT_ACTION_ID` is registered in a Polkit actions directory.
+    pub policy_registered: bool,
+    /// Whether a one-click "Register Polkit Policy" button can be offered
+    /// (Linux only, `pkcheck` installed, policy unregistered, bundled policy present).
+    pub can_register_policy: bool,
+    /// Inline readiness notice when Polkit or the policy is missing on Linux;
+    /// `None` when ready or unsupported (hidden on macOS).
+    pub status_message: Option<String>,
+}
+
+/// Derives the Settings Quick Unlock readiness view from host + Polkit probe.
+fn quick_unlock_status_from(host: Host, readiness: &PolkitReadiness) -> QuickUnlockStatusView {
+    if host != Host::Linux {
+        return QuickUnlockStatusView {
+            supported: false,
+            pkcheck_installed: false,
+            policy_registered: false,
+            can_register_policy: false,
+            status_message: None,
+        };
+    }
+    let can_register_policy = readiness.can_register_policy();
+    let status_message = if readiness.is_ready() {
+        None
+    } else if !readiness.pkcheck_installed {
+        Some(
+            "Polkit (pkcheck) is not installed. Install the polkit package to use Quick Unlock."
+                .to_string(),
+        )
+    } else if can_register_policy {
+        Some(
+            "Polkit policy is not registered yet. Register it below or save with Quick Unlock enabled."
+                .to_string(),
+        )
+    } else {
+        Some(
+            "Polkit policy is not registered and no bundled policy file was found beside the app binary. Install omawarden-bin or register the policy manually."
+                .to_string(),
+        )
+    };
+    QuickUnlockStatusView {
+        supported: true,
+        pkcheck_installed: readiness.pkcheck_installed,
+        policy_registered: readiness.policy_registered,
+        can_register_policy,
+        status_message,
+    }
+}
+
 /// The full settings snapshot.
 #[derive(Clone, Debug, JsObject)]
 pub struct SettingsSnapshotView {
@@ -62,6 +124,8 @@ pub struct SettingsSnapshotView {
     pub health: HealthSnapshotView,
     /// The diagnostic report.
     pub diagnostics: DiagnosticsView,
+    /// Host Polkit readiness for Quick Unlock.
+    pub quick_unlock_status: QuickUnlockStatusView,
     /// The error, when loading failed.
     pub error: Option<String>,
 }
@@ -143,6 +207,8 @@ fn real_settings() -> SettingsSnapshotView {
     let config = load_config();
     let health = crate::engine::diagnostics().health();
     let engine_version = health.engine_version.clone();
+    let host = Host::current();
+    let quick_unlock_status = quick_unlock_status_from(host, &probe_readiness(host));
     SettingsSnapshotView {
         config: SettingsView {
             server_url: config.server_url.clone(),
@@ -176,12 +242,28 @@ fn real_settings() -> SettingsSnapshotView {
             build_date: option_env!("BUILD_DATE").unwrap_or("unknown").to_string(),
             memory_rss_mb: process_rss_mb(),
         },
+        quick_unlock_status,
         error: None,
     }
 }
 
 /// Applies `input` to the real config and returns the refreshed snapshot.
 fn real_update(input: SettingsUpdateInput) -> SettingsSnapshotView {
+    // Just-in-time Polkit policy registration on `false -> true` enablement.
+    // Checking before writing config ensures a cancelled or failed `pkexec`
+    // prompt never persists `quick_unlock: true` or notifies the daemon.
+    let previous_quick_unlock = load_config().quick_unlock;
+    if !previous_quick_unlock && input.quick_unlock == Some(true) {
+        match register_policy() {
+            PolicyRegisterOutcome::AlreadyRegistered | PolicyRegisterOutcome::Registered => {}
+            PolicyRegisterOutcome::Cancelled(reason) | PolicyRegisterOutcome::Failed(reason) => {
+                let mut snapshot = real_settings();
+                snapshot.error = Some(reason);
+                return snapshot;
+            }
+        }
+    }
+
     // Captured before `input` is moved into `ConfigUpdateOptions`: the daemon
     // has to be told about these, and `ConfigManager::update_config` only
     // writes `config.json`. Reading them here keeps the values available after
@@ -310,6 +392,7 @@ fn mock_snapshot(state: &MockState) -> SettingsSnapshotView {
         client_cert_path: settings.client_cert_path.clone(),
         client_key_path: settings.client_key_path.clone(),
     };
+    let quick_unlock_status = quick_unlock_status_from(state.host, &mock_readiness(state));
     SettingsSnapshotView {
         config,
         health: crate::diagnostics::mock_health(state.host, &settings.server_url),
@@ -322,12 +405,23 @@ fn mock_snapshot(state: &MockState) -> SettingsSnapshotView {
             build_date: "mock".to_string(),
             memory_rss_mb: 0.0,
         },
+        quick_unlock_status,
         error: None,
     }
 }
 
 /// Applies `input` to the mock state and returns the refreshed snapshot.
 fn mock_update(state: &mut MockState, input: SettingsUpdateInput) -> SettingsSnapshotView {
+    if !state.settings.quick_unlock && input.quick_unlock == Some(true) {
+        match mock_ensure_policy_registered(state) {
+            PolicyRegisterOutcome::AlreadyRegistered | PolicyRegisterOutcome::Registered => {}
+            PolicyRegisterOutcome::Cancelled(reason) | PolicyRegisterOutcome::Failed(reason) => {
+                let mut snapshot = mock_snapshot(state);
+                snapshot.error = Some(reason);
+                return snapshot;
+            }
+        }
+    }
     let mut error = None;
     if let Some(server_url) = &input.server_url {
         match validate_server_url(server_url, "server URL") {
@@ -565,6 +659,9 @@ mod tests {
     fn saving_quick_unlock_notifies_the_daemon() {
         let home = tempfile::tempdir().unwrap();
         let _config = ConfigHome::new(home.path());
+        let _polkit = crate::polkit::test_seam::set(|| {
+            crate::polkit::PolicyRegisterOutcome::AlreadyRegistered
+        });
 
         let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Value>::new()));
         let recorder = seen.clone();
@@ -611,6 +708,9 @@ mod tests {
     fn saving_quick_unlock_persists_and_warns_when_daemon_fails() {
         let home = tempfile::tempdir().unwrap();
         let _config = ConfigHome::new(home.path());
+        let _polkit = crate::polkit::test_seam::set(|| {
+            crate::polkit::PolicyRegisterOutcome::AlreadyRegistered
+        });
 
         let count_warnings = |logs: &[String]| {
             logs.iter()
@@ -657,5 +757,278 @@ mod tests {
                 "expected warning log when daemon rejects set_quick_unlock"
             );
         }
+    }
+
+    #[test]
+    fn enabling_quick_unlock_when_policy_already_registered_persists_without_pkexec() {
+        let home = tempfile::tempdir().unwrap();
+        let _config = ConfigHome::new(home.path());
+
+        let pkexec_called = std::rc::Rc::new(std::cell::Cell::new(false));
+        let pkexec_flag = pkexec_called.clone();
+        let _polkit = crate::polkit::test_seam::set(move || {
+            let readiness = crate::polkit::PolkitReadiness {
+                pkcheck_installed: true,
+                policy_registered: true,
+                bundled_policy: Some(std::path::PathBuf::from("/opt/app/bundled.policy")),
+            };
+            crate::polkit::ensure_policy_registered_with(
+                crate::host::Host::Linux,
+                &readiness,
+                |_, _| {
+                    pkexec_flag.set(true);
+                    Ok(())
+                },
+            )
+        });
+
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Value>::new()));
+        let recorder = seen.clone();
+        let _daemon = crate::daemon::test_seam::set(move |action: Value| {
+            recorder.borrow_mut().push(action);
+            Some(json!({ "ok": true }))
+        });
+
+        let mut input = base_input();
+        input.quick_unlock = Some(true);
+        let snapshot = InProcess.update(input);
+
+        assert!(snapshot.error.is_none());
+        assert!(snapshot.config.quick_unlock);
+        assert!(
+            !pkexec_called.get(),
+            "pkexec must not run when already registered"
+        );
+        assert!(
+            seen.borrow()
+                .iter()
+                .any(|action| action["action"] == "set_quick_unlock" && action["enabled"] == true)
+        );
+    }
+
+    #[test]
+    fn enabling_quick_unlock_invokes_pkexec_and_persists_on_authorization() {
+        let home = tempfile::tempdir().unwrap();
+        let _config = ConfigHome::new(home.path());
+
+        let pkexec_called = std::rc::Rc::new(std::cell::Cell::new(false));
+        let pkexec_flag = pkexec_called.clone();
+        let _polkit = crate::polkit::test_seam::set(move || {
+            let readiness = crate::polkit::PolkitReadiness {
+                pkcheck_installed: true,
+                policy_registered: false,
+                bundled_policy: Some(std::path::PathBuf::from("/opt/app/bundled.policy")),
+            };
+            crate::polkit::ensure_policy_registered_with(
+                crate::host::Host::Linux,
+                &readiness,
+                |_, _| {
+                    pkexec_flag.set(true);
+                    Ok(())
+                },
+            )
+        });
+
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Value>::new()));
+        let recorder = seen.clone();
+        let _daemon = crate::daemon::test_seam::set(move |action: Value| {
+            recorder.borrow_mut().push(action);
+            Some(json!({ "ok": true }))
+        });
+
+        let mut input = base_input();
+        input.quick_unlock = Some(true);
+        let snapshot = InProcess.update(input);
+
+        assert!(snapshot.error.is_none());
+        assert!(snapshot.config.quick_unlock);
+        assert!(
+            pkexec_called.get(),
+            "pkexec must run on false -> true when policy is missing"
+        );
+        assert!(
+            seen.borrow()
+                .iter()
+                .any(|action| action["action"] == "set_quick_unlock" && action["enabled"] == true)
+        );
+    }
+
+    #[test]
+    fn enabling_quick_unlock_refuses_to_persist_when_pkexec_cancelled_or_failed() {
+        let home = tempfile::tempdir().unwrap();
+        let _config = ConfigHome::new(home.path());
+
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Value>::new()));
+        let recorder = seen.clone();
+        let _daemon = crate::daemon::test_seam::set(move |action: Value| {
+            recorder.borrow_mut().push(action);
+            Some(json!({ "ok": true }))
+        });
+
+        {
+            let _polkit = crate::polkit::test_seam::set(|| {
+                let readiness = crate::polkit::PolkitReadiness {
+                    pkcheck_installed: true,
+                    policy_registered: false,
+                    bundled_policy: Some(std::path::PathBuf::from("/opt/app/bundled.policy")),
+                };
+                crate::polkit::ensure_policy_registered_with(
+                    crate::host::Host::Linux,
+                    &readiness,
+                    |_, _| Err(crate::polkit::PolicyExecError::Cancelled),
+                )
+            });
+
+            let mut input = base_input();
+            input.quick_unlock = Some(true);
+            let snapshot = InProcess.update(input);
+
+            assert!(
+                snapshot
+                    .error
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains("cancelled"),
+                "expected cancellation error, got {:?}",
+                snapshot.error
+            );
+            assert!(
+                !snapshot.config.quick_unlock,
+                "cancelled pkexec must refuse to persist quick_unlock: true"
+            );
+            assert!(
+                !load_config().quick_unlock,
+                "config on disk must remain false after cancelled pkexec"
+            );
+        }
+
+        {
+            let _polkit = crate::polkit::test_seam::set(|| {
+                let readiness = crate::polkit::PolkitReadiness {
+                    pkcheck_installed: true,
+                    policy_registered: false,
+                    bundled_policy: Some(std::path::PathBuf::from("/opt/app/bundled.policy")),
+                };
+                crate::polkit::ensure_policy_registered_with(
+                    crate::host::Host::Linux,
+                    &readiness,
+                    |_, _| {
+                        Err(crate::polkit::PolicyExecError::Failed(
+                            "authorization denied".to_string(),
+                        ))
+                    },
+                )
+            });
+
+            let mut input = base_input();
+            input.quick_unlock = Some(true);
+            let snapshot = InProcess.update(input);
+
+            assert_eq!(snapshot.error.as_deref(), Some("authorization denied"));
+            assert!(!snapshot.config.quick_unlock);
+            assert!(!load_config().quick_unlock);
+        }
+
+        assert!(
+            seen.borrow()
+                .iter()
+                .all(|action| action["action"] != "set_quick_unlock"),
+            "failed/cancelled registration must not dispatch set_quick_unlock"
+        );
+    }
+
+    #[test]
+    fn enabling_quick_unlock_refuses_to_persist_when_prerequisites_missing() {
+        let home = tempfile::tempdir().unwrap();
+        let _config = ConfigHome::new(home.path());
+
+        let pkexec_called = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Value>::new()));
+        let recorder = seen.clone();
+        let _daemon = crate::daemon::test_seam::set(move |action: Value| {
+            recorder.borrow_mut().push(action);
+            Some(json!({ "ok": true }))
+        });
+
+        for readiness in [
+            crate::polkit::PolkitReadiness {
+                pkcheck_installed: false,
+                policy_registered: false,
+                bundled_policy: Some(std::path::PathBuf::from("/opt/app/bundled.policy")),
+            },
+            crate::polkit::PolkitReadiness {
+                pkcheck_installed: true,
+                policy_registered: false,
+                bundled_policy: None,
+            },
+        ] {
+            let flag = pkexec_called.clone();
+            let _polkit = crate::polkit::test_seam::set(move || {
+                crate::polkit::ensure_policy_registered_with(
+                    crate::host::Host::Linux,
+                    &readiness,
+                    |_, _| {
+                        flag.set(true);
+                        Ok(())
+                    },
+                )
+            });
+
+            let mut input = base_input();
+            input.quick_unlock = Some(true);
+            let snapshot = InProcess.update(input);
+
+            assert!(snapshot.error.is_some());
+            assert!(!snapshot.config.quick_unlock);
+            assert!(!load_config().quick_unlock);
+        }
+
+        assert!(!pkexec_called.get());
+        assert!(
+            seen.borrow()
+                .iter()
+                .all(|action| action["action"] != "set_quick_unlock")
+        );
+    }
+
+    #[test]
+    fn saving_settings_when_quick_unlock_already_enabled_does_not_invoke_pkexec() {
+        let home = tempfile::tempdir().unwrap();
+        let _config = ConfigHome::new(home.path());
+        let _daemon = crate::daemon::test_seam::set(|_action: Value| Some(json!({ "ok": true })));
+
+        // First persist quick_unlock = true while registered.
+        {
+            let _polkit = crate::polkit::test_seam::set(|| {
+                crate::polkit::PolicyRegisterOutcome::AlreadyRegistered
+            });
+            let mut input = base_input();
+            input.quick_unlock = Some(true);
+            let snapshot = InProcess.update(input);
+            assert!(snapshot.error.is_none());
+            assert!(snapshot.config.quick_unlock);
+        }
+
+        // Now simulate missing policy: saving settings again (even with quick_unlock: Some(true))
+        // is not a false -> true transition and must not invoke pkexec.
+        let registration_called = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = registration_called.clone();
+        let _polkit = crate::polkit::test_seam::set(move || {
+            flag.set(true);
+            crate::polkit::PolicyRegisterOutcome::Cancelled("unexpected prompt".to_string())
+        });
+
+        let mut input = base_input();
+        input.quick_unlock = Some(true);
+        input.clipboard_clear_seconds = Some(60);
+        let snapshot = InProcess.update(input);
+
+        assert!(snapshot.error.is_none());
+        assert!(snapshot.config.quick_unlock);
+        assert_eq!(snapshot.config.clipboard_clear_seconds, 60);
+        assert!(
+            !registration_called.get(),
+            "already-enabled quick_unlock must not trigger pkexec on save"
+        );
     }
 }
