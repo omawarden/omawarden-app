@@ -62,9 +62,11 @@ only delete the active vault offers.
 
 It applies to every cipher type. The daemon's `cipher_delete` takes no type at
 all, so a Card, an Identity or an SSH key is Trash-able exactly like a Login.
-This is deliberately unlike authoring, which is Login-and-Secure-Note only: the
-two used to share one predicate, and that made three of the five types
-undeletable in the GUI while the daemon would have accepted them.
+This stays distinct from authoring — which covers `Login`, `Secure Note`,
+`Card`, and `Identity` in the Inspector Form (with `Card` and `Identity` gated
+by `cipher_mutation_v3`) plus `SSH Key` via its dedicated modal — because the
+two used to share one predicate, and that kept non-authorable types undeletable
+in the GUI while the daemon would have accepted them.
 
 ## Permanent Delete
 
@@ -91,16 +93,19 @@ an SSH key can be favorited even though it cannot be authored in the form.
 ## Mutable vs Authorable
 
 Two different questions the GUI must not answer with one predicate. *Authorable*
-means the Inspector Form can write the item's fields, which is Login and Secure
-Note only. *Mutable* means the daemon will accept a favorite or a soft delete,
-which is every type. `editableCipher()` answers the first and `mutableCipher()`
-the second. Collapsing them is what once kept Cards, Identities and SSH keys
-out of the Trash and off the favorites list.
+means the Inspector Form can write the item's fields — `Login` and `Secure Note`
+unconditionally, plus `Card` and `Identity` when the daemon advertises
+`cipher_mutation_v3` (while `SSH Key` is authored via its dedicated modal).
+*Mutable* means the daemon will accept a favorite or a soft delete, which is
+every type. `editableCipher()` answers the first and `mutableCipher()` the
+second. Collapsing them is what once kept Cards, Identities and SSH keys out of
+the Trash and off the favorites list.
 
 ## Inspector Form
 
-The create/edit view that takes the Inspector pane's place while a Login or a
-Secure Note is being written. It is the third state of that pane, beside the
+The create/edit view that takes the Inspector pane's place while a `Login`,
+`Secure Note`, `Card`, or `Identity` is being written (`SSH Key` uses its
+dedicated modal). It is the third state of that pane, beside the
 item view and the empty state, so the list and the search stay where they are
 instead of being covered by a dialog. A draft is a snapshot of the fields as
 the form opened plus the live edits; "unsaved changes" means the two differ.
@@ -112,10 +117,12 @@ when the draft has changed.
 
 ## Type Picker
 
-The `Ctrl+N` step that asks which kind of item to create, because that shortcut
-is the only create entry point that does not already know. It offers Login and
-Secure Note and hands the answer to the Inspector Form. The `+` buttons and the
-palette's create rows name their type themselves, so they skip it.
+The `Ctrl+N` (and `All`-tab `+`) step that asks which kind of item to create,
+because those entry points do not already pick a type. It offers `Login`,
+`Secure Note`, `Card` and `Identity` (when `cipher_mutation_v3` is advertised),
+and `SSH Key`, handing the first four to the Inspector Form and `SSH Key` to its
+dedicated modal. The type-specific `+` buttons and the palette's per-type create
+rows name their type themselves, so they skip it.
 
 ## In-Process Engine
 

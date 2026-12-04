@@ -272,11 +272,11 @@ keymap.bind({
     const category = store.selectedCipher()?.category;
     if (category === "sshKey") {
       store.openSshKey("export");
-    } else if (category === "login" || category === "secureNote") {
+    } else if (category && store.canAuthorCategory(category)) {
       store.openCipherEdit();
     } else if (category) {
-      // Authoring is login-and-note only. Say so rather than swallowing the
-      // key: a silent Ctrl+E on a card reads as a broken shortcut, not as a
+      // Say so rather than swallowing the key: a silent Ctrl+E on an item the
+      // active daemon cannot author reads as a broken shortcut, not as a
       // deliberate limit.
       store.notifyEditableOnly();
     }
