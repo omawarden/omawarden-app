@@ -2,14 +2,14 @@
 
 ## 1. Overview & Repository Role
 
-`omawarden-app` (GitHub: `https://github.com/omawarden/omawarden-app`) is the standalone cross-platform Native Shell (`nsh` `0.6.1`) frontend for the `@omawarden` ecosystem:
+`omawarden-app` (GitHub: `https://github.com/omawarden/omawarden-app`) is the standalone cross-platform Native Shell (`nsh` `0.8.1`) frontend for the `@omawarden` ecosystem:
 
 1. **`omawarden-engine`** (sibling checkout `../omawarden`): The Rust cryptographic engine, keyring bridge, SSH agent, and Unix socket daemon. The resident `omawarden` binary is the `omawarden-cli` member.
 2. **`omawarden-app`** (this repository): a 100% **TSX + Tailwind + `nsh/base`** UI backed by a thin Rust native module (`#[native_module("omawarden-app/native")]`) that links directly against the `omawarden-engine` crate, renamed to `omawarden` in `Cargo.toml` (`path = "../omawarden/omawarden-engine"`).
 3. **`omarchy-bitwarden-plugin`**: Thin Quickshell/Omarchy Shell wrapper (to be slimmed down in a later phase; **DO NOT modify the plugin checkout `../omarchy-bitwarden` in this phase**).
 
 ### Toolchain Paths
-- `nsh` binary: `~/.local/share/mise/installs/github-longbridge-nsh/latest/bin/nsh` (version `0.6.1`, installed via `mise`).
+- `nsh` binary: `~/.local/share/mise/installs/github-longbridge-nsh/latest/bin/nsh` (version `0.8.1`, installed via `mise`).
 - Primary desktop target: Linux GTK 4 (`--target linux`). GPUI is a development and embedding backend (`nsh run --target gpui`), not a package target; the web build uses `--target web`.
 - Reference implementation for 1:1 behavioral parity: `../omarchy-bitwarden/OmarchyBitwarden.qml` and `../omarchy-bitwarden/components/*.qml`.
 

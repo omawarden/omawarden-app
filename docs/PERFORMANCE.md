@@ -281,6 +281,39 @@ print('exit=%d wall=%.3fs peak_rss=%.1f MB' % (
 "
 ```
 
+## NSH 0.8.1 re-measurement (2026-12-04)
+
+Measured on the same machine (`7.2.15-4-omarchy`, Hyprland `0.56.2`, GTK `4.24.1`,
+outputs at scale 2 / 1.8, session unlocked and displays on) using a fresh
+`nsh package --target linux` release build of `omawarden-app` `0.6.0` on NSH
+`0.8.1` at `948 × 1046` logical pixels. The daemon was already unlocked, so only
+the unlocked state was sampled (we did not lock the active session); locked-row
+comparison is left for a paired run.
+
+### Binary size and direct links
+
+| Build | text | data | bss | file | Direct `DT_NEEDED` UI libs |
+| --- | --- | --- | --- | --- | --- |
+| `0.4.0` (NSH 0.4.0, local Arch) | 39.79 MB | 2.13 MB | 12.7 KB | 41.9 MB | GTK 4, WebKitGTK 6.0, GStreamer |
+| `0.6.0` (NSH 0.8.1, local Arch) | 36.06 MB | 1.69 MB | 16.4 KB | 37.8 MB | GTK 4 only (`readelf -d`) |
+
+Even with the features added between `0.4.0` and `0.6.0`, NSH 0.8.0's selective
+release-runner linking and fat LTO cut the stripped binary by **4.1 MB (−9.8%)**
+and dropped direct links to `libwebkitgtk-6.0` and `libgstreamer-1.0`.
+
+### Resident memory (unlocked, fresh process, painted)
+
+| Build | State | Processes | RSS | PSS | Pss_Anon | `[heap]` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `0.4.0` (NSH 0.4.0) | unlocked, fresh process | 1 | 213.9 MB | 118.9 MB | 78.0 MB | 22.6 MB |
+| `0.6.0` (NSH 0.8.1) | unlocked, fresh process | 1 | 180.0 MB | 153.5 MB | 59.1 MB | 24.5 MB |
+
+Values are converted from `/proc/<pid>/smaps_rollup` (`184,268 kB` RSS,
+`157,202 kB` PSS, `60,528 kB` `Pss_Anon`, `25,120 kB` `[heap]`) at 1024 kB/MB
+to match the baseline table. RSS dropped by **33.9 MB** and `Pss_Anon` by
+**18.9 MB**; PSS is higher only because fewer other GTK 4 processes shared
+library pages in this session (as noted in Method above).
+
 ## Pending
 
 - The Bitwarden desktop and `bw serve` rows, which have only ever been single

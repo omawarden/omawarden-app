@@ -411,8 +411,8 @@ so an app release that changes nothing in the framework moves only the
 The version of Native Shell the app is built on and run by: the `nsh` CLI
 pinned in `mise.toml` and installed by CI, moved together with the `nsh-core`
 and `nsh-base` crates in `Cargo.toml`. It is deliberately independent of the
-`App Version`: NSH `0.5.1` carried `omawarden-app` `0.5.0`, and NSH `0.6.1`
-carries `0.6.0`.
+`App Version`: NSH `0.5.1` carried `omawarden-app` `0.5.0`, NSH `0.6.1`
+carried `0.6.0`, and NSH `0.8.1` still carries `0.6.0`.
 
 ## Dev Release
 
