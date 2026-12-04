@@ -5,6 +5,10 @@
   "build": 1,
   "icon": "assets/icon.png",
   "rust": ".",
+  "singleInstance": true,
+  "application": {
+    "quitMode": "explicit"
+  },
   "window": {
     "closeOnPress": false
   },

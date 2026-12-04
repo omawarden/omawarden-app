@@ -10,6 +10,11 @@ export interface TrayWindow {
   focus(): void;
 }
 
+/** The part of `Application` that delivers OS reopen requests. */
+export interface ReopenSource {
+  on(event: "reopen", listener: () => void): () => void;
+}
+
 /**
  * Shows the window when it is hidden, hides it when it is on screen. `focus`
  * rather than `show`: a window brought back from the tray should take the
@@ -21,6 +26,25 @@ export function toggleWindow(win: TrayWindow): void {
   } else {
     win.focus();
   }
+}
+
+/**
+ * Brings the main window forward when the OS asks the app to show itself
+ * (clicking the macOS Dock icon or launching a second instance on Linux).
+ * Unlike `toggleWindow`, a reopen never hides an already-visible window.
+ */
+export function reopenWindow(win: TrayWindow | null): void {
+  win?.focus();
+}
+
+/**
+ * Subscribes once to OS `reopen` requests and focuses the current main window.
+ */
+export function bindReopen(
+  app: ReopenSource,
+  getWindow: () => TrayWindow | null,
+): () => void {
+  return app.on("reopen", () => reopenWindow(getWindow()));
 }
 
 function mainWindow(): WindowRef | null {
@@ -57,6 +81,10 @@ export function installTray(): void {
     return;
   }
   installed = true;
+
+  // Clicking the macOS Dock icon or launching a second instance on Linux
+  // while hidden to the tray fires `reopen`; always bring the window forward.
+  bindReopen(Application, mainWindow);
 
   effect(() => {
     const win = mainWindow();
