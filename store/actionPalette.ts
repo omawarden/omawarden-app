@@ -217,12 +217,19 @@ export function globalActions(): PaletteAction[] {
       run: store.openGenerator,
     },
     {
+      id: "create-item",
+      label: "Create Item",
+      hint: "Choose a vault item type to add",
+      icon: "plus",
+      shortcut: "Ctrl+N",
+      keystroke: "mod+n",
+      run: store.openTypePicker,
+    },
+    {
       id: "create-login",
       label: "Create Login",
       hint: "Add a new login to the vault",
       icon: "key",
-      shortcut: "Ctrl+N",
-      keystroke: "mod+n",
       run: () => store.openCipherForm("login"),
     },
     {
@@ -232,6 +239,24 @@ export function globalActions(): PaletteAction[] {
       icon: "file-text",
       run: () => store.openCipherForm("note"),
     },
+    ...(store.hasDaemonCapability("cipher_mutation_v3")
+      ? [
+          {
+            id: "create-card",
+            label: "Create Card",
+            hint: "Add a new payment card to the vault",
+            icon: "credit-card" as IconName,
+            run: () => store.openCipherForm("card"),
+          },
+          {
+            id: "create-identity",
+            label: "Create Identity",
+            hint: "Add a new identity to the vault",
+            icon: "user" as IconName,
+            run: () => store.openCipherForm("identity"),
+          },
+        ]
+      : []),
     {
       id: "create-ssh-key",
       label: "Create SSH Key",

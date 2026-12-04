@@ -3695,16 +3695,18 @@ export function keepCipherFormEditing(): void {
 // Type Picker
 // ---------------------------------------------------------------------------
 
+export type TypePickerChoice = AuthorableCipherType | "sshKey";
+
 /** Opens the Type Picker: the "which kind?" step behind `Ctrl+N`. */
 export function openTypePicker(): void {
   typePickerIndex.set(0);
   openModal("typePicker");
 }
 
-function typePickerChoices(): AuthorableCipherType[] {
+function typePickerChoices(): TypePickerChoice[] {
   return hasDaemonCapability("cipher_mutation_v3")
-    ? ["login", "note", "card", "identity"]
-    : ["login", "note"];
+    ? ["login", "note", "card", "identity", "sshKey"]
+    : ["login", "note", "sshKey"];
 }
 
 /** Moves the highlighted choice, keeping it inside the available options. */
@@ -3724,11 +3726,15 @@ export function chooseTypePickerSelection(): void {
   selectTypePicker(choices[typePickerIndex()] ?? choices[0]);
 }
 
-/** Closes the picker and opens the Inspector Form for the chosen type. */
-export function selectTypePicker(cipherType: AuthorableCipherType): void {
+/** Closes the picker and opens the Inspector Form or SSH Key modal for the chosen type. */
+export function selectTypePicker(choice: TypePickerChoice): void {
   activeModal.set("none");
   clearActionFocus();
-  openCipherForm(cipherType);
+  if (choice === "sshKey") {
+    openSshKey("create");
+  } else {
+    openCipherForm(choice);
+  }
 }
 
 /** Opens the "go to item" resolver, which targets a cipher by name or id. */

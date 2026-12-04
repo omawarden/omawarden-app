@@ -7,7 +7,7 @@ import { Icon, type IconName } from "./Icon";
 import { ModalShell } from "./ui";
 
 interface TypeOption {
-  cipherType: "login" | "note" | "card" | "identity";
+  cipherType: store.TypePickerChoice;
   label: string;
   hint: string;
   key: string;
@@ -46,6 +46,13 @@ const ALL_OPTIONS: TypeOption[] = [
     icon: "user",
     requiresCapability: "cipher_mutation_v3",
   },
+  {
+    cipherType: "sshKey",
+    label: "SSH Key",
+    hint: "Generate or import an SSH key pair.",
+    key: "S",
+    icon: "terminal",
+  },
 ];
 
 /**
@@ -70,6 +77,7 @@ export function TypePickerModal() {
     const bindings: Record<string, () => void> = {
       l: () => store.selectTypePicker("login"),
       n: () => store.selectTypePicker("note"),
+      s: () => store.selectTypePicker("sshKey"),
       up: () => store.moveTypePicker(-1),
       down: () => store.moveTypePicker(1),
       enter: () => store.chooseTypePickerSelection(),
