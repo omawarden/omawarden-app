@@ -1499,6 +1499,22 @@ export function installMissingDependencies(): void {
   });
 }
 
+export function registerPolkitPolicy(): void {
+  notify("Requesting authorization to register the Polkit policy…", "info");
+  defer(() => {
+    const outcome = OmawardenBridge.registerPolkitPolicy();
+    refreshDependencies();
+    if (outcome.ok) {
+      notify(outcome.message || "Polkit policy registered for Quick Unlock.", "success");
+    } else {
+      notify(
+        outcome.error ?? outcome.message ?? "Could not register the Polkit policy.",
+        "error",
+      );
+    }
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Daemon source
 // ---------------------------------------------------------------------------

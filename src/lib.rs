@@ -29,6 +29,7 @@ mod generator;
 mod host;
 mod inspector;
 mod platform;
+mod polkit;
 mod projection;
 mod settings;
 mod ssh;
@@ -303,6 +304,9 @@ pub(crate) struct MockState {
     quick_unlock_ready: bool,
     quick_unlock_usable: bool,
     dependencies_missing: Vec<String>,
+    pub(crate) polkit_policy_registered: bool,
+    pub(crate) polkit_bundled_policy: bool,
+    pub(crate) polkit_register_error: Option<String>,
     two_factor_required: bool,
     two_factor: Option<TwoFactorChallengeView>,
     items: Vec<MockItem>,
@@ -400,6 +404,9 @@ impl Default for MockState {
             quick_unlock_ready: false,
             quick_unlock_usable: true,
             dependencies_missing: Vec::new(),
+            polkit_policy_registered: true,
+            polkit_bundled_policy: true,
+            polkit_register_error: None,
             two_factor_required: false,
             two_factor: None,
             items: Vec::new(),
@@ -909,6 +916,16 @@ fn configure_mock_from_json(state: &mut MockState, value: &Value) {
             .filter_map(|entry| entry.as_str().map(str::to_string))
             .collect();
     }
+    if let Some(registered) = value
+        .get("polkitPolicyRegistered")
+        .and_then(|v| v.as_bool())
+    {
+        state.polkit_policy_registered = registered;
+    }
+    if let Some(bundled) = value.get("polkitBundledPolicy").and_then(|v| v.as_bool()) {
+        state.polkit_bundled_policy = bundled;
+    }
+    state.polkit_register_error = json_string(value, "polkitRegisterError");
     if let Some(two_factor) = value.get("twoFactor") {
         // Providers go through the same constructor the real path uses, so a
         // host-dependent field cannot be overridden here and derived there.
@@ -1204,7 +1221,7 @@ impl OmawardenBridge {
         vault::real_snapshot(VaultFilterInput::default())
     }
 
-    /// Re-check this host's system dependencies (the daemon, plus libsecret, wl-clipboard and libfido2 on Linux).
+    /// Re-check this host's system dependencies (the daemon, plus libsecret, wl-clipboard, libfido2 and polkit on Linux).
     pub fn check_dependencies() -> DependencyStatusView {
         engine::diagnostics().dependencies()
     }
@@ -1212,6 +1229,11 @@ impl OmawardenBridge {
     /// Launch a floating terminal to install missing system packages.
     pub fn install_missing_dependencies(packages: Vec<String>) -> bool {
         engine::diagnostics().install_missing(packages)
+    }
+
+    /// Register the bundled Polkit policy via `pkexec` into `/usr/local/share/polkit-1/actions/`.
+    pub fn register_polkit_policy() -> ActionOutcomeView {
+        engine::polkit().register_policy()
     }
 
     /// Authenticate or unlock the vault (password, API key, 2FA, OTP, master password, quick unlock).

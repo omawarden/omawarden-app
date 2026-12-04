@@ -116,6 +116,14 @@ pub struct PackageStatusView {
     /// and macOS has no such node, so telling the user to install `libfido2`
     /// there would be advice that cannot work.
     pub unsupported: Option<String>,
+    /// Explanatory status when the binary is present but additional setup is
+    /// required (e.g. Polkit policy not yet registered). Rows with a status
+    /// note are excluded from `missing_packages`.
+    pub status_note: Option<String>,
+    /// Whether a one-click "Register Polkit Policy" action is available on this
+    /// row (Linux only, `pkcheck` present, policy unregistered, bundled policy
+    /// found beside the app binary).
+    pub can_register_policy: bool,
 }
 
 /// The dependency check result.

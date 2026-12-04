@@ -47,8 +47,18 @@ export function DependencyCheckView() {
           ? palette().danger
           : palette().warning;
 
-  const stateLabel = (installed: boolean, unsupported?: string | null) =>
-    unsupported ? "— Unavailable" : installed ? "✓ Ready" : "✗ Missing";
+  const stateLabel = (
+    installed: boolean,
+    unsupported?: string | null,
+    statusNote?: string | null,
+  ) =>
+    unsupported
+      ? "— Unavailable"
+      : installed
+        ? "✓ Ready"
+        : statusNote
+          ? "! Policy Missing"
+          : "✗ Missing";
 
   const installLabel = () => {
     const names = missing();
@@ -157,6 +167,24 @@ export function DependencyCheckView() {
                         {pkg().unsupported}
                       </Text>
                     ) : null}
+                    {pkg().statusNote ? (
+                      <Text
+                        testID={`dependency-status-note-${pkg().name}`}
+                        style={{ color: palette().warning, fontSize: store.type().sm }}
+                      >
+                        {pkg().statusNote}
+                      </Text>
+                    ) : null}
+                    {pkg().canRegisterPolicy ? (
+                      <View style={{ alignSelf: "flex-start", marginTop: 4 }}>
+                        <ActionButton
+                          label="Register Polkit Policy"
+                          testID="register-polkit-policy"
+                          tone="primary"
+                          onPress={store.registerPolkitPolicy}
+                        />
+                      </View>
+                    ) : null}
                     {pkg().name === "omawarden" && status()?.daemonSource ? (
                       <Text
                         testID="dependency-daemon-source"
@@ -187,7 +215,7 @@ export function DependencyCheckView() {
                         fontWeight: "bold",
                       }}
                     >
-                      {stateLabel(pkg().installed, pkg().unsupported)}
+                      {stateLabel(pkg().installed, pkg().unsupported, pkg().statusNote)}
                     </Text>
                   </View>
                 </View>

@@ -286,6 +286,87 @@ test("dependency check keeps offering the daemon when the source is missing", as
   expect(app.enabled("id:install-dependencies")).toBe(true);
 });
 
+test("dependency check offers installing polkit when pkcheck is missing on Linux", async () => {
+  const app = await openMock({
+    phase: "dependencyCheck",
+    host: "linux",
+    dependenciesMissing: ["polkit"],
+  });
+
+  expect(app.shows("id:dependency-polkit")).toBe(true);
+  expect(app.shows("id:dependency-status-note-polkit")).toBe(false);
+  expect(app.shows("id:register-polkit-policy")).toBe(false);
+  expect(app.texts()).toContain("⚡ Install Missing Packages (polkit)");
+  expect(app.enabled("id:install-dependencies")).toBe(true);
+});
+
+test("dependency check distinguishes missing polkit policy and registers it with one click", async () => {
+  const app = await openMock({
+    phase: "dependencyCheck",
+    host: "linux",
+    polkitPolicyRegistered: false,
+    polkitBundledPolicy: true,
+  });
+
+  expect(app.shows("id:dependency-polkit")).toBe(true);
+  expect(app.shows("id:dependency-status-note-polkit")).toBe(true);
+  expect(app.shows("id:register-polkit-policy")).toBe(true);
+  expect(app.texts()).toContain("! Policy Missing");
+  // polkit binary is already installed, so pacman -S polkit must not be offered.
+  expect(app.enabled("id:install-dependencies")).toBe(false);
+
+  await app.press("id:register-polkit-policy");
+  await app.waitFor("text:Polkit policy registered for Quick Unlock.");
+
+  expect(app.shows("id:register-polkit-policy")).toBe(false);
+  expect(app.shows("id:dependency-status-note-polkit")).toBe(false);
+});
+
+test("dependency check surfaces error when one-click polkit registration fails", async () => {
+  const app = await openMock({
+    phase: "dependencyCheck",
+    host: "linux",
+    polkitPolicyRegistered: false,
+    polkitBundledPolicy: true,
+    polkitRegisterError: "Polkit authorization was cancelled.",
+  });
+
+  expect(app.shows("id:register-polkit-policy")).toBe(true);
+  await app.press("id:register-polkit-policy");
+  await app.waitFor("text:Polkit authorization was cancelled.");
+
+  expect(app.shows("id:register-polkit-policy")).toBe(true);
+  expect(app.shows("id:dependency-status-note-polkit")).toBe(true);
+});
+
+test("dependency check hides register button when no bundled polkit policy exists", async () => {
+  const app = await openMock({
+    phase: "dependencyCheck",
+    host: "linux",
+    polkitPolicyRegistered: false,
+    polkitBundledPolicy: false,
+  });
+
+  expect(app.shows("id:dependency-polkit")).toBe(true);
+  expect(app.shows("id:dependency-status-note-polkit")).toBe(true);
+  expect(app.shows("id:register-polkit-policy")).toBe(false);
+  expect(app.enabled("id:install-dependencies")).toBe(false);
+});
+
+test("dependency check marks polkit unsupported on macOS", async () => {
+  const app = await openMock({
+    phase: "dependencyCheck",
+    host: "macos",
+  });
+
+  expect(app.shows("id:dependency-polkit")).toBe(true);
+  expect(app.shows("id:dependency-unsupported-polkit")).toBe(true);
+  expect(app.shows("id:register-polkit-policy")).toBe(false);
+  expect(
+    app.texts().some((text) => text.includes("Linux Polkit")),
+  ).toBe(true);
+});
+
 // ---------------------------------------------------------------------------
 // Daemon source
 // ---------------------------------------------------------------------------
