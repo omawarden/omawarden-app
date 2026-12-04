@@ -5423,7 +5423,7 @@ async function assertScrollBounded(app: App, selector: string): Promise<void> {
   await app.scroll(selector, -5000);
 }
 
-test("tall Identity and Card inspector forms scroll smoothly and keep the action footer pinned at minimum window height", async () => {
+test("tall Identity create form scrolls smoothly and keeps the action footer pinned at minimum window height", async () => {
   const app = await openMockAt(900, 620, {
     phase: "unlocked",
     items: [LOGIN_ITEM, CARD_ITEM, IDENTITY_ITEM],
@@ -5449,6 +5449,13 @@ test("tall Identity and Card inspector forms scroll smoothly and keep the action
   expect(app.shows("id:inspector-form-discard-confirm")).toBe(true);
   await app.press("id:inspector-form-discard");
   await app.waitFor("id:inspector-form", { state: "gone" });
+});
+
+test("tall Card create form scrolls smoothly and submits with a pinned action footer at minimum window height", async () => {
+  const app = await openMockAt(900, 620, {
+    phase: "unlocked",
+    items: [LOGIN_ITEM, CARD_ITEM, IDENTITY_ITEM],
+  });
 
   // Open the Card create form and verify it scrolls and submits cleanly at minimum height.
   await app.keyboard.press("mod+n");
@@ -5463,6 +5470,13 @@ test("tall Identity and Card inspector forms scroll smoothly and keep the action
   await app.press("id:inspector-form-submit");
   await app.waitFor("id:inspector-form", { state: "gone" });
   await app.waitFor("text:Pinned Footer Card");
+});
+
+test("tall Identity edit form scrolls smoothly and keeps the action footer pinned at minimum window height", async () => {
+  const app = await openMockAt(900, 620, {
+    phase: "unlocked",
+    items: [LOGIN_ITEM, CARD_ITEM, IDENTITY_ITEM],
+  });
 
   // Edit-mode tall Identity form also scrolls with its pinned footer.
   await app.press("id:cipher-row-identity1");
@@ -5474,7 +5488,7 @@ test("tall Identity and Card inspector forms scroll smoothly and keep the action
   await app.waitFor("id:inspector-form", { state: "gone" });
 });
 
-test("inspector form, item inspector, and trash inspector stay scroll-bounded in the expanded workspace at minimum height", async () => {
+test("item inspector and trash inspector stay scroll-bounded in the expanded workspace at minimum height", async () => {
   const tallNotes = Array.from({ length: 24 }, (_, idx) => `Line ${idx + 1} of tall vault notes`).join("\n");
   const tallLogin: Record<string, unknown> = {
     ...LOGIN_ITEM,
@@ -5511,6 +5525,31 @@ test("inspector form, item inspector, and trash inspector stay scroll-bounded in
   await app.waitFor("id:item-inspector-scroll");
   await assertScrollBounded(app, "id:item-inspector-scroll");
 
+  // Trash Inspector also stays scroll-bounded inside the expanded workspace.
+  await app.press("id:nav-trash");
+  await app.press("id:cipher-row-tall-trashed");
+  await app.waitFor("id:trash-inspector-scroll");
+  await assertScrollBounded(app, "id:trash-inspector-scroll");
+});
+
+test("tall Identity inspector form stays scroll-bounded in the expanded workspace at minimum height", async () => {
+  const app = await open("./App.tsx", {
+    width: 1440,
+    height: 620,
+    platform: "linux",
+    host: {
+      params: {
+        mock: true,
+        mockState: {
+          host: MOCK_HOST,
+          phase: "unlocked",
+          uiPrefs: { sidebarCollapsed: false },
+          items: [LOGIN_ITEM],
+        },
+      },
+    },
+  });
+
   // Tall Identity Inspector Form scrolls and keeps its footer pinned in the expanded workspace.
   await app.keyboard.press("mod+n");
   await app.waitFor("id:type-picker");
@@ -5520,10 +5559,4 @@ test("inspector form, item inspector, and trash inspector stay scroll-bounded in
   await assertScrollBounded(app, "id:inspector-form-scroll");
   await app.press("id:inspector-form-cancel");
   await app.waitFor("id:inspector-form", { state: "gone" });
-
-  // Trash Inspector also stays scroll-bounded inside the expanded workspace.
-  await app.press("id:nav-trash");
-  await app.press("id:cipher-row-tall-trashed");
-  await app.waitFor("id:trash-inspector-scroll");
-  await assertScrollBounded(app, "id:trash-inspector-scroll");
 });
