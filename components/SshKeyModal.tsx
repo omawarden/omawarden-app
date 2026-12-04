@@ -1,7 +1,6 @@
 import { Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { signal } from "nsh";
-import type { SshKeyMode } from "omawarden-app/native";
 import * as store from "../store/appStore";
 import { tint } from "../theme/palette";
 import { TabButton, inputStyle } from "./AuthView";
@@ -19,12 +18,6 @@ const exportToSsh = signal(false);
 const exportDir = signal("~/.ssh");
 const revealPrivate = signal(false);
 
-const MODE_LABELS: Array<{ mode: SshKeyMode; label: string; testID: string }> = [
-  { mode: "create", label: "Create", testID: "ssh-mode-create" },
-  { mode: "import", label: "Import", testID: "ssh-mode-import" },
-  { mode: "export", label: "Export", testID: "ssh-mode-export" },
-];
-
 export function SshKeyModal() {
   const palette = store.palette;
   const mode = store.sshKeyMode;
@@ -32,17 +25,14 @@ export function SshKeyModal() {
   const item = store.inspector;
   const sshItem = () => item()?.ssh ?? null;
 
-  const switchMode = (next: SshKeyMode) => {
-    store.sshKeyMode.set(next);
-    store.sshPreview.set(null);
-    store.sshSaveError.set(null);
-    revealPrivate.set(false);
-    if (next === "export" && sshItem()) {
-      algorithm.set(sshItem()!.keyType.toLowerCase());
-      name.set(item()?.title ?? name());
-      comment.set(item()?.title ?? comment());
-    }
-  };
+  const modalTitle = () =>
+    mode() === "import" ? "Import SSH Key" : mode() === "export" ? "Export SSH Key" : "Create SSH Key";
+  const modalSubtitle = () =>
+    mode() === "import"
+      ? "Import an existing SSH private key."
+      : mode() === "export"
+        ? "Export the selected SSH key to disk."
+        : "Generate a new SSH key.";
 
   const generatePreview = () => {
     store.previewSshKey(mode(), algorithm(), comment(), importedPem());
@@ -80,24 +70,11 @@ export function SshKeyModal() {
 
   return (
     <ModalShell
-      title="SSH Key"
+      title={modalTitle()}
       testID="ssh-key-modal"
-      subtitle="Generate, import, or export an SSH key."
+      subtitle={modalSubtitle()}
       width={640}
     >
-      <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
-        <Each of={MODE_LABELS} key="index">
-          {(entry) => (
-            <TabButton
-              label={entry().label}
-              testID={entry().testID}
-              active={mode() === entry().mode}
-              onPress={() => switchMode(entry().mode)}
-            />
-          )}
-        </Each>
-      </View>
-
       {mode() === "export" ? (
         <Panel testID="ssh-export-panel">
           <SectionTitle hint="Write the selected SSH key to a file under ~/.ssh.">

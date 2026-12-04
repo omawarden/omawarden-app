@@ -2670,12 +2670,17 @@ test("SSH key modal previews, reveals, copies, and saves a generated key", async
   expect(app.texts()).toContain("Saved SSH key to the vault.");
 });
 
-test("SSH key modal rejects an invalid imported key and blocks empty export", async () => {
+test("SSH key modal rejects an invalid imported key and hides mode switcher buttons", async () => {
   const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
 
   await app.press("id:category-sshKey");
-  await app.press("id:open-ssh-key");
-  await app.press("id:ssh-mode-import");
+  expect(app.shows("id:import-ssh-key")).toBe(true);
+  expect(app.shows("id:open-ssh-key")).toBe(true);
+
+  await app.press("id:import-ssh-key");
+  expect(app.shows("id:ssh-mode-create")).toBe(false);
+  expect(app.shows("id:ssh-mode-import")).toBe(false);
+  expect(app.shows("id:ssh-mode-export")).toBe(false);
   expect(app.shows("id:ssh-private-key-input")).toBe(true);
   expect(app.enabled("id:ssh-save")).toBe(false);
 
@@ -2691,24 +2696,23 @@ test("SSH key modal rejects an invalid imported key and blocks empty export", as
   await app.waitFor(`text:Could not prepare the SSH key.`);
   expect(app.shows("id:ssh-save-error")).toBe(true);
   expect(app.texts().join("\n")).toContain("Unable to parse OpenSSH private key");
-
-  await app.press("id:ssh-mode-export");
-  expect(app.shows("id:ssh-export-panel")).toBe(true);
-  expect(app.shows("id:ssh-export-empty")).toBe(true);
-  expect(app.enabled("id:ssh-export-save")).toBe(false);
-  expect(app.shows("id:ssh-save-error")).toBe(false);
 });
 
 test("SSH key modal imports a key file and picks an export directory", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
+  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM, SSH_ITEM] });
 
   await app.press("id:category-sshKey");
-  await app.press("id:open-ssh-key");
-  await app.press("id:ssh-mode-import");
+  await app.press("id:import-ssh-key");
   await app.press("id:ssh-import-browse");
   expect(app.value("id:ssh-private-key-input")).toContain("BEGIN OPENSSH PRIVATE KEY");
+  await app.keyboard.press("escape");
 
-  await app.press("id:ssh-mode-export");
+  await app.press("id:cipher-row-ssh1");
+  await app.keyboard.press("mod+e");
+  await app.waitFor("id:ssh-export-panel");
+  expect(app.shows("id:ssh-mode-create")).toBe(false);
+  expect(app.shows("id:ssh-mode-import")).toBe(false);
+  expect(app.shows("id:ssh-mode-export")).toBe(false);
   expect(app.value("id:ssh-export-dir")).toBe("~/.ssh");
   await app.press("id:ssh-export-dir-browse");
   expect(app.value("id:ssh-export-dir")).toBe("/tmp/omawarden-mock/folder");
@@ -2975,9 +2979,11 @@ test("SSH key saves to the vault and its inspector reveals the saved private key
   await app.press("id:open-ssh-key");
   expect(app.shows("id:ssh-key-modal")).toBe(true);
   expect(app.shows("id:ssh-create-panel")).toBe(true);
+  expect(app.shows("id:ssh-mode-create")).toBe(false);
+  await app.keyboard.press("escape");
 
   // Import a real OpenSSH key so the preview carries parseable material.
-  await app.press("id:ssh-mode-import");
+  await app.press("id:import-ssh-key");
   await app.paste("id:ssh-private-key-input", { text: IMPORTED_SSH_KEY_PEM });
   expect(app.value("id:ssh-private-key-input")).toBe(IMPORTED_SSH_KEY_PEM);
 

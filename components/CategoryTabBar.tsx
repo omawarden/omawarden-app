@@ -47,16 +47,16 @@ export function CategoryTabBar() {
       {store.category() === "sshKey" ? (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
           <GhostIconButton
-            testID="open-ssh-key"
-            label="Create SSH key"
-            icon="plus"
-            onPress={() => store.openSshKey("create")}
-          />
-          <GhostIconButton
             testID="import-ssh-key"
             label="Import SSH key"
             icon="download"
             onPress={() => store.openSshKey("import")}
+          />
+          <GhostIconButton
+            testID="open-ssh-key"
+            label="Create SSH key"
+            icon="plus"
+            onPress={() => store.openSshKey("create")}
           />
         </View>
       ) : null}
