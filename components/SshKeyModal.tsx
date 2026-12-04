@@ -4,7 +4,7 @@ import { signal } from "nsh";
 import * as store from "../store/appStore";
 import { tint } from "../theme/palette";
 import { TabButton, inputStyle } from "./AuthView";
-import { ActionButton, Chip, FieldRow, ModalShell, Panel, SectionTitle } from "./ui";
+import { ActionButton, Chip, FieldRow, ModalShell, Panel } from "./ui";
 
 const ALGORITHMS = ["ed25519", "rsa-2048", "rsa-4096", "ecdsa-p256", "ecdsa-p384"];
 
@@ -29,10 +29,10 @@ export function SshKeyModal() {
     mode() === "import" ? "Import SSH Key" : mode() === "export" ? "Export SSH Key" : "Create SSH Key";
   const modalSubtitle = () =>
     mode() === "import"
-      ? "Import an existing SSH private key."
+      ? "Import an existing OpenSSH private key locally."
       : mode() === "export"
-        ? "Export the selected SSH key to disk."
-        : "Generate a new SSH key.";
+        ? "Write the selected SSH key to a file under ~/.ssh."
+        : "Keys are generated locally; the private key never leaves this machine.";
 
   const generatePreview = () => {
     store.previewSshKey(mode(), algorithm(), comment(), importedPem());
@@ -77,9 +77,6 @@ export function SshKeyModal() {
     >
       {mode() === "export" ? (
         <Panel testID="ssh-export-panel">
-          <SectionTitle hint="Write the selected SSH key to a file under ~/.ssh.">
-            Export SSH Key
-          </SectionTitle>
           {sshItem() ? (
             <View style={{ gap: 4 }}>
               <FieldRow label="Item" value={item()?.title ?? ""} />
@@ -121,10 +118,6 @@ export function SshKeyModal() {
         </Panel>
       ) : (
         <Panel testID="ssh-create-panel">
-          <SectionTitle hint="Keys are generated locally; the private key never leaves this machine.">
-            {mode() === "import" ? "Import SSH Key" : "Generate SSH Key"}
-          </SectionTitle>
-
           {mode() === "create" ? (
             <View style={{ gap: 4 }}>
               <Text style={{ color: palette().muted, fontSize: store.type().base }}>Algorithm</Text>

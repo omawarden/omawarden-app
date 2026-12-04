@@ -2566,7 +2566,9 @@ export function browseClientKey(): void {
 }
 
 export function browseSshImport(): string | null {
-  const path = pickFile("Select SSH Private Key", "SSH keys", ["pem", "key"]);
+  // OpenSSH private keys in ~/.ssh (id_ed25519, id_rsa, …) typically have no
+  // extension, so omit the extension filter to keep all key files selectable.
+  const path = pickFile("Select SSH Private Key");
   if (!path) {
     return null;
   }
