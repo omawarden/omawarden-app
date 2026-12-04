@@ -65,4 +65,17 @@ entries but does not change the id scheme: reads use ids too.
   the app's assumptions.
 - `docs/specs/engine_surface_spec.md`, Stage D.
 - `docs/specs/navigation_sidebar_spec.md` — the testID contract keys vault rows
-  by `org:<id>` / `collection:<id>`, not by display name.
+  by `org:<id>` and collection rows by engine id (`nav-collection-<id>`), not by
+  display name.
+
+## Amendment (2026-12-03)
+
+Collections moved out of `VAULTS` (`ScopeOptionView`) into their own conditional
+`COLLECTIONS` group below `FOLDERS` in the Navigation Sidebar (and mirrored in
+the collapsed `ScopeDropdown`), filtered via a dedicated `collectionId` signal
+that is mutually exclusive with folder filtering. `ScopeOptionView.id` therefore
+carries only `all`, `personal`, and `org:<organization id>`.
+
+The core decision of this ADR is unchanged: collections remain keyed strictly by
+their stable engine id (`nav-collection-<id>` in the sidebar,
+`scope-collection-<id>` in `ScopeDropdown`) and never by display name.

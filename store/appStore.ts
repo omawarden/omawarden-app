@@ -638,6 +638,7 @@ const actionEntries = new Map<string, ActionEntry>();
 export const category = signal<ItemCategory>("all");
 export const scopeId = signal<string>("all");
 export const folderId = signal<string | null>(null);
+export const collectionId = signal<string | null>(null);
 export const search = signal("");
 export const scopeOpen = signal(false);
 export const sshKeyMode = signal<SshKeyMode>("create");
@@ -698,6 +699,7 @@ function filterRows(
   cat: ItemCategory,
   activeScope: string,
   activeFolder: string | null,
+  activeCollection: string | null,
   queryText: string,
 ): CipherRowView[] {
   const scored: Array<{ score: number; row: CipherRowView }> = [];
@@ -708,6 +710,11 @@ function filterRows(
       if (row.folderId) {
         if (row.folderId !== activeFolder && row.folder !== folderNameOf(activeFolder)) continue;
       } else if (row.folder !== folderNameOf(activeFolder)) {
+        continue;
+      }
+    }
+    if (activeCollection !== null) {
+      if (!Array.isArray(row.collectionIds) || !row.collectionIds.includes(activeCollection)) {
         continue;
       }
     }
@@ -725,6 +732,11 @@ function filterRows(
   return scored.map((entry) => entry.row);
 }
 
+/** Extracts the organization id from an `"org:<id>"` scope key, or null otherwise. */
+function parseOrgScopeId(scope: string): string | null {
+  return scope.startsWith("org:") ? scope.slice(4) : null;
+}
+
 /** Whether a row belongs to the active scope, matching the projection's rule. */
 function rowInScope(row: CipherRowView, activeScope: string): boolean {
   if (activeScope === "personal") {
@@ -733,24 +745,19 @@ function rowInScope(row: CipherRowView, activeScope: string): boolean {
   if (activeScope === "all" || activeScope === "") {
     return true;
   }
-  if (activeScope.startsWith("org:")) {
-    const target = activeScope.slice(4);
+  const targetOrgId = parseOrgScopeId(activeScope);
+  if (targetOrgId !== null) {
     if (row.organizationId) {
-      return row.organizationId === target;
+      return row.organizationId === targetOrgId;
     }
-    return row.organization === target;
-  }
-  if (activeScope.startsWith("collection:")) {
-    const target = activeScope.slice(11);
-    return Array.isArray(row.collectionIds) && row.collectionIds.includes(target);
+    return row.organization === targetOrgId;
   }
   return true;
 }
 
 export const scopeOptions = computed<ScopeOptionView[]>(() => {
   const orgs = engineOrgs();
-  const cols = engineCollections();
-  if (orgs.length === 0 && cols.length === 0) {
+  if (orgs.length === 0) {
     return snapshot().scopes;
   }
   const rows = rawItems();
@@ -768,15 +775,6 @@ export const scopeOptions = computed<ScopeOptionView[]>(() => {
     result.push({
       id: scopeKey,
       name: org.name,
-      kind: "organization",
-      count: rows.filter((r) => rowInScope(r, scopeKey)).length,
-    });
-  }
-  for (const col of cols) {
-    const scopeKey = `collection:${col.id}`;
-    result.push({
-      id: scopeKey,
-      name: col.name,
       kind: "organization",
       count: rows.filter((r) => rowInScope(r, scopeKey)).length,
     });
@@ -838,7 +836,7 @@ function filterTrashRows(
 export const filteredItems = computed<CipherRowView[]>(() =>
   vaultView() === "trash"
     ? filterTrashRows(trashItems() ?? [], category(), search())
-    : filterRows(rawItems(), category(), scopeId(), folderId(), search()),
+    : filterRows(rawItems(), category(), scopeId(), folderId(), collectionId(), search()),
 );
 
 /**
@@ -871,6 +869,45 @@ export const folderOptions = computed<FolderOptionView[]>(() => {
   }
   return foldersInScope(rows, activeScope);
 });
+
+export interface CollectionOptionView {
+  id: string;
+  name: string;
+  count: number;
+}
+
+/**
+ * The collections belonging to the active Vault, with live counts of matching
+ * active items (including 0-item collections). Personal has no collections.
+ */
+function collectionsInScope(rows: CipherRowView[], activeScope: string): CollectionOptionView[] {
+  if (activeScope === "personal") {
+    return [];
+  }
+  const targetOrgId = parseOrgScopeId(activeScope);
+  const cols =
+    targetOrgId !== null
+      ? engineCollections().filter((col) => col.organizationId === targetOrgId)
+      : engineCollections();
+  return cols.map((col) => {
+    let count = 0;
+    for (const row of rows) {
+      if (!rowInScope(row, activeScope)) continue;
+      if (Array.isArray(row.collectionIds) && row.collectionIds.includes(col.id)) {
+        count += 1;
+      }
+    }
+    return {
+      id: col.id,
+      name: col.name,
+      count,
+    };
+  });
+}
+
+export const collectionOptions = computed<CollectionOptionView[]>(() =>
+  collectionsInScope(rawItems(), scopeId()),
+);
 
 /**
  * How many items the active vault holds, before the folder and search narrow
@@ -906,7 +943,7 @@ export const categoryCounts = computed<CategoryCountsView>(() => {
   const rows =
     vaultView() === "trash"
       ? filterTrashRows(trashItems() ?? [], "all", search())
-      : filterRows(rawItems(), "all", scopeId(), folderId(), search());
+      : filterRows(rawItems(), "all", scopeId(), folderId(), collectionId(), search());
   for (const row of rows) {
     counts.all += 1;
     switch (row.category) {
@@ -1232,6 +1269,7 @@ function applySnapshot(next: VaultSnapshotView): void {
     repromptError.set(null);
     vaultView.set("active");
     trashItems.set(null);
+    collectionId.set(null);
     // A new session re-reads the active rows on unlock, so neither a pending
     // Trash refresh nor an in-flight restore or delete survives the lock.
     activeRowsStale = false;
@@ -1775,6 +1813,7 @@ export function setScope(next: string): void {
   // must not leave it hanging over the form's discard strip.
   scopeOpen.set(false);
   if (guardCipherFormLeave(() => setScope(next))) return;
+  const sameScope = scopeId() === next;
   scopeId.set(next);
   // A folder belongs to the vaults that hold it, so a folder the new vault
   // does not carry is dropped rather than kept: leaving it active would filter
@@ -1782,6 +1821,13 @@ export function setScope(next: string): void {
   const active = folderId();
   if (active !== null && !foldersInScope(rawItems(), next).some((folder) => folder.id === active)) {
     folderId.set(null);
+  }
+  const activeCollection = collectionId();
+  if (
+    activeCollection !== null &&
+    (sameScope || !collectionsInScope(rawItems(), next).some((col) => col.id === activeCollection))
+  ) {
+    collectionId.set(null);
   }
   // A scope belongs to the active vault: picking one leaves the Trash.
   leaveTrash();
@@ -1792,6 +1838,21 @@ export function setFolder(next: string | null): void {
   scopeOpen.set(false);
   if (guardCipherFormLeave(() => setFolder(next))) return;
   folderId.set(next);
+  collectionId.set(null);
+  leaveTrash();
+  query();
+}
+
+export function setCollection(next: string | null): void {
+  scopeOpen.set(false);
+  if (guardCipherFormLeave(() => setCollection(next))) return;
+  const wasInTrash = vaultView() === "trash";
+  if (next !== null && !wasInTrash && collectionId() === next) {
+    collectionId.set(null);
+  } else {
+    collectionId.set(next);
+  }
+  folderId.set(null);
   leaveTrash();
   query();
 }
@@ -2808,6 +2869,15 @@ function keepSelectionOn(id: string): void {
   }
 }
 
+/** Resets the search, category, scope, folder, and collection filters. */
+function resetFilters(): void {
+  search.set("");
+  category.set("all");
+  scopeId.set("all");
+  folderId.set(null);
+  collectionId.set(null);
+}
+
 /**
  * Selects a row that was just added locally, clearing the filters that hide it.
  *
@@ -2818,10 +2888,7 @@ function selectLocalRow(id: string): void {
   const find = () => filteredItems().findIndex((row) => row.id === id);
   let index = find();
   if (index < 0) {
-    search.set("");
-    category.set("all");
-    scopeId.set("all");
-    folderId.set(null);
+    resetFilters();
     index = find();
   }
   if (index >= 0) {
@@ -3679,8 +3746,8 @@ export function updateCipherResolveQuery(value: string): void {
 }
 
 /**
- * Selects the row with `id`, clearing the search, category, scope, and folder
- * when one of them hides it. Returns false when no row has that id.
+ * Selects the row with `id`, clearing the search, category, scope, folder, and
+ * collection when one of them hides it. Returns false when no row has that id.
  */
 export function selectCipherById(id: string): boolean {
   // The resolver targets the active vault, so a hit there has to leave the
@@ -3691,10 +3758,7 @@ export function selectCipherById(id: string): boolean {
   const find = () => filteredItems().findIndex((row) => row.id === id);
   let index = find();
   if (index < 0) {
-    search.set("");
-    category.set("all");
-    scopeId.set("all");
-    folderId.set(null);
+    resetFilters();
     query();
     index = find();
   }

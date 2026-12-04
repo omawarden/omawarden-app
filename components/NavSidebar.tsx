@@ -195,8 +195,10 @@ export function NavSidebar() {
         </Text>
       </View>
 
-      {/* Middle: the two groups. Both always render, so a sync cannot move the
-          sidebar's shape under the pointer. */}
+      {/* Middle: VAULTS, FOLDERS, and the conditional COLLECTIONS group below
+          FOLDERS. VAULTS and FOLDERS always render so a sync cannot move the
+          sidebar's shape under the pointer; COLLECTIONS renders only when the
+          active Vault has at least one collection. */}
       <Scroll style={{ flex: 1 }} contentStyle={{ paddingHorizontal: 6, paddingVertical: 4 }}>
         <View style={{ gap: 4 }}>
           <GroupTitle label="VAULTS" />
@@ -268,7 +270,7 @@ export function NavSidebar() {
             name="All Folders"
             icon="folder"
             count={store.scopeRowCount()}
-            active={!inTrash() && store.folderId() === null}
+            active={!inTrash() && store.folderId() === null && store.collectionId() === null}
             dimmed={inTrash()}
             onPress={() => store.setFolder(null)}
           />
@@ -301,6 +303,24 @@ export function NavSidebar() {
               </View>
             )}
           </Each>
+
+          <If when={store.collectionOptions().length > 0}>
+            <View style={{ height: 8 }} />
+            <GroupTitle label="COLLECTIONS" />
+            <Each of={store.collectionOptions()} key="index">
+              {(col) => (
+                <SidebarRow
+                  testID={`nav-collection-${col().id}`}
+                  name={col().name}
+                  icon="playing-cards-fan"
+                  count={col().count}
+                  active={!inTrash() && store.collectionId() === col().id}
+                  dimmed={inTrash()}
+                  onPress={() => store.setCollection(col().id)}
+                />
+              )}
+            </Each>
+          </If>
         </View>
       </Scroll>
 
