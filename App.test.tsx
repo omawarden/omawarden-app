@@ -5317,7 +5317,7 @@ test("Type Picker lists SSH Key, cycles through all available types, and opens t
 });
 
 test("Action Palette includes Create Item (Ctrl+N), Create Card, and Create Identity and removes Ctrl+N from Create Login", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
+  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM, CARD_ITEM, IDENTITY_ITEM] });
 
   await app.keyboard.press("mod+k");
   await app.waitFor("id:action-palette-modal");
@@ -5366,10 +5366,27 @@ test("Action Palette includes Create Item (Ctrl+N), Create Card, and Create Iden
   await app.waitFor("id:inspector-form-identity-section");
   await app.keyboard.press("escape");
 
-  // Without cipher_mutation_v3, Create Card and Create Identity are hidden.
+  // Selecting a Card or Identity shows Edit Item in the Action Palette when cipher_mutation_v3 is advertised.
+  await app.press("id:cipher-row-card1");
+  await app.keyboard.press("mod+k");
+  await app.waitFor("id:action-palette-modal");
+  expect(app.shows("id:action-edit-cipher")).toBe(true);
+  await app.press("id:action-edit-cipher");
+  await app.waitFor("id:inspector-form-card-section");
+  await app.keyboard.press("escape");
+
+  await app.press("id:cipher-row-identity1");
+  await app.keyboard.press("mod+k");
+  await app.waitFor("id:action-palette-modal");
+  expect(app.shows("id:action-edit-cipher")).toBe(true);
+  await app.press("id:action-edit-cipher");
+  await app.waitFor("id:inspector-form-identity-section");
+  await app.keyboard.press("escape");
+
+  // Without cipher_mutation_v3, Create Card, Create Identity, and Edit Item on Card/Identity are hidden.
   const legacy = await openMock({
     phase: "unlocked",
-    items: [LOGIN_ITEM],
+    items: [LOGIN_ITEM, CARD_ITEM, IDENTITY_ITEM],
     capabilities: ["shared_lock_epoch", "vault_get"],
   });
   await legacy.keyboard.press("mod+k");
@@ -5380,7 +5397,25 @@ test("Action Palette includes Create Item (Ctrl+N), Create Card, and Create Iden
   expect(legacy.shows("id:action-create-ssh-key")).toBe(true);
   expect(legacy.shows("id:action-create-card")).toBe(false);
   expect(legacy.shows("id:action-create-identity")).toBe(false);
+  await legacy.press("id:action-palette-close");
+
+  await legacy.press("id:cipher-row-card1");
+  await legacy.keyboard.press("mod+k");
+  await legacy.waitFor("id:action-palette-modal");
+  expect(legacy.shows("id:action-edit-cipher")).toBe(false);
+  await legacy.press("id:action-palette-close");
+
+  await legacy.press("id:cipher-row-identity1");
+  await legacy.keyboard.press("mod+k");
+  await legacy.waitFor("id:action-palette-modal");
+  expect(legacy.shows("id:action-edit-cipher")).toBe(false);
 });
+
+async function assertScrollBounded(app: App, selector: string): Promise<void> {
+  await app.scroll(selector, 5000);
+  await expect(app.scroll(selector, 100)).rejects.toThrow();
+  await app.scroll(selector, -5000);
+}
 
 test("tall Identity and Card inspector forms scroll smoothly and keep the action footer pinned at minimum window height", async () => {
   const app = await openMockAt(900, 620, {
@@ -5400,9 +5435,7 @@ test("tall Identity and Card inspector forms scroll smoothly and keep the action
   expect(app.shows("id:inspector-form-submit")).toBe(true);
 
   // The Identity form body overflows a 620-point window and has a bounded scroll range.
-  await app.scroll("id:inspector-form-scroll", 5000);
-  await expect(app.scroll("id:inspector-form-scroll", 100)).rejects.toThrow();
-  await app.scroll("id:inspector-form-scroll", -5000);
+  await assertScrollBounded(app, "id:inspector-form-scroll");
 
   // Dirtying the form and pressing Cancel reveals the discard confirmation inside the pinned footer.
   await app.type("id:inspector-form-name", "Draft Identity");
@@ -5418,14 +5451,21 @@ test("tall Identity and Card inspector forms scroll smoothly and keep the action
   await app.waitFor("id:inspector-form-card-section");
   expect(app.shows("id:inspector-form-footer")).toBe(true);
 
-  await app.scroll("id:inspector-form-scroll", 5000);
-  await expect(app.scroll("id:inspector-form-scroll", 100)).rejects.toThrow();
-  await app.scroll("id:inspector-form-scroll", -5000);
+  await assertScrollBounded(app, "id:inspector-form-scroll");
 
   await app.type("id:inspector-form-name", "Pinned Footer Card");
   await app.press("id:inspector-form-submit");
   await app.waitFor("id:inspector-form", { state: "gone" });
   await app.waitFor("text:Pinned Footer Card");
+
+  // Edit-mode tall Identity form also scrolls with its pinned footer.
+  await app.press("id:cipher-row-identity1");
+  await app.keyboard.press("mod+e");
+  await app.waitFor("id:inspector-form-identity-section");
+  expect(app.shows("id:inspector-form-footer")).toBe(true);
+  await assertScrollBounded(app, "id:inspector-form-scroll");
+  await app.press("id:inspector-form-cancel");
+  await app.waitFor("id:inspector-form", { state: "gone" });
 });
 
 test("inspector form, item inspector, and trash inspector stay scroll-bounded in the expanded workspace at minimum height", async () => {
@@ -5463,9 +5503,7 @@ test("inspector form, item inspector, and trash inspector stay scroll-bounded in
   // Active Item Inspector scrolls within the ResizablePanelGroup at minimum height.
   await app.press("id:cipher-row-tall-login");
   await app.waitFor("id:item-inspector-scroll");
-  await app.scroll("id:item-inspector-scroll", 5000);
-  await expect(app.scroll("id:item-inspector-scroll", 100)).rejects.toThrow();
-  await app.scroll("id:item-inspector-scroll", -5000);
+  await assertScrollBounded(app, "id:item-inspector-scroll");
 
   // Tall Identity Inspector Form scrolls and keeps its footer pinned in the expanded workspace.
   await app.keyboard.press("mod+n");
@@ -5473,9 +5511,7 @@ test("inspector form, item inspector, and trash inspector stay scroll-bounded in
   await app.press("id:type-picker-option-identity");
   await app.waitFor("id:inspector-form-identity-section");
   expect(app.shows("id:inspector-form-footer")).toBe(true);
-  await app.scroll("id:inspector-form-scroll", 5000);
-  await expect(app.scroll("id:inspector-form-scroll", 100)).rejects.toThrow();
-  await app.scroll("id:inspector-form-scroll", -5000);
+  await assertScrollBounded(app, "id:inspector-form-scroll");
   await app.press("id:inspector-form-cancel");
   await app.waitFor("id:inspector-form", { state: "gone" });
 
@@ -5483,7 +5519,5 @@ test("inspector form, item inspector, and trash inspector stay scroll-bounded in
   await app.press("id:nav-trash");
   await app.press("id:cipher-row-tall-trashed");
   await app.waitFor("id:trash-inspector-scroll");
-  await app.scroll("id:trash-inspector-scroll", 5000);
-  await expect(app.scroll("id:trash-inspector-scroll", 100)).rejects.toThrow();
-  await app.scroll("id:trash-inspector-scroll", -5000);
+  await assertScrollBounded(app, "id:trash-inspector-scroll");
 });

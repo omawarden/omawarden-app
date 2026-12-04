@@ -3703,10 +3703,16 @@ export function openTypePicker(): void {
   openModal("typePicker");
 }
 
-function typePickerChoices(): TypePickerChoice[] {
-  return hasDaemonCapability("cipher_mutation_v3")
-    ? ["login", "note", "card", "identity", "sshKey"]
-    : ["login", "note", "sshKey"];
+export function typePickerChoices(): TypePickerChoice[] {
+  const choices: TypePickerChoice[] = ["login", "note"];
+  if (canAuthorCategory("card")) {
+    choices.push("card");
+  }
+  if (canAuthorCategory("identity")) {
+    choices.push("identity");
+  }
+  choices.push("sshKey");
+  return choices;
 }
 
 /** Moves the highlighted choice, keeping it inside the available options. */

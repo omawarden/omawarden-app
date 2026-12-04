@@ -68,7 +68,7 @@ export function CategoryTabBar() {
           onPress={() => store.openCipherForm("login")}
         />
       ) : null}
-      {store.category() === "card" && store.hasDaemonCapability("cipher_mutation_v3") ? (
+      {store.category() === "card" && store.canAuthorCategory("card") ? (
         <GhostIconButton
           testID="create-card"
           label="Create card"
@@ -76,7 +76,7 @@ export function CategoryTabBar() {
           onPress={() => store.openCipherForm("card")}
         />
       ) : null}
-      {store.category() === "identity" && store.hasDaemonCapability("cipher_mutation_v3") ? (
+      {store.category() === "identity" && store.canAuthorCategory("identity") ? (
         <GhostIconButton
           testID="create-identity"
           label="Create identity"

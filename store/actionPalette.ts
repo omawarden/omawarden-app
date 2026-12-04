@@ -142,7 +142,7 @@ export function contextActions(): PaletteAction[] {
       run: () => store.openUrl(first.uri),
     });
   }
-  if (current.category === "login" || current.category === "secureNote") {
+  if (store.canAuthorCategory(current.category)) {
     actions.push({
       id: "edit-cipher",
       label: "Edit Item",
@@ -221,7 +221,7 @@ export function globalActions(): PaletteAction[] {
       label: "Create Item",
       hint: "Choose a vault item type to add",
       icon: "plus",
-      shortcut: "Ctrl+N",
+      shortcut: keymap.label("mod+n"),
       keystroke: "mod+n",
       run: store.openTypePicker,
     },
@@ -239,7 +239,7 @@ export function globalActions(): PaletteAction[] {
       icon: "file-text",
       run: () => store.openCipherForm("note"),
     },
-    ...(store.hasDaemonCapability("cipher_mutation_v3")
+    ...(store.canAuthorCategory("card")
       ? [
           {
             id: "create-card",
@@ -248,6 +248,10 @@ export function globalActions(): PaletteAction[] {
             icon: "credit-card" as IconName,
             run: () => store.openCipherForm("card"),
           },
+        ]
+      : []),
+    ...(store.canAuthorCategory("identity")
+      ? [
           {
             id: "create-identity",
             label: "Create Identity",
