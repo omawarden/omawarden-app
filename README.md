@@ -50,11 +50,11 @@ omawarden Rust crate ── Unix socket ── omawarden daemon (separate proces
 ## Prerequisites
 
 - **Rust** `1.99.1` — pinned by [`rust-toolchain.toml`](rust-toolchain.toml).
-- **`nsh`** `0.6.1` — the Native Shell CLI.
+- **`nsh`** `0.8.1` — the Native Shell CLI.
 - **`mise`** — recommended for running the project tasks.
 - A sibling checkout of the engine workspace at `../omawarden` is used when present: `Cargo.toml` pins the engine by revision and `.cargo/config.toml` patches its `omawarden-engine` member to that checkout. Without the checkout, remove that `[patch]` table (CI does) and Cargo fetches the pinned revision.
 
-On **Linux**, the native UI needs GTK 4 and WebKitGTK 6.0, and the engine's
+On **Linux**, the native UI needs GTK 4, and the engine's
 features use `secret-tool` (libsecret) for the keyring and `wl-copy`
 (wl-clipboard) for the Wayland clipboard, with `fido2-token` (libfido2)
 optional for security keys and `pkcheck` (`polkit`) optional for Quick Unlock
@@ -68,7 +68,7 @@ the floor `nsh.json` declares.
 On Arch Linux:
 
 ```sh
-sudo pacman -S --needed gtk4 webkitgtk-6.0 libsecret wl-clipboard
+sudo pacman -S --needed gtk4 libsecret wl-clipboard
 sudo pacman -S --needed libfido2   # optional, for FIDO2 security keys
 sudo pacman -S --needed polkit     # optional, for Quick Unlock with system authentication
 ```
@@ -197,7 +197,7 @@ worth pinning — so it prints the block to edit and the rest is a human step.
 
 ### GPUI preview
 
-NSH 0.6.1 packages Linux with GTK 4 only. GPUI is a development and embedding
+NSH 0.8.1 packages Linux with GTK 4 only. GPUI is a development and embedding
 backend (`nsh run --target gpui`), not a package target: `nsh package` has no
 GPUI runner, so `mise run gpui` opens the app as GPUI apps that embed it draw
 it but does not produce a release artifact. NSH ships only the host platform's

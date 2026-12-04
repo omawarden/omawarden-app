@@ -65,7 +65,7 @@ pkgdesc="Omawarden desktop app for Bitwarden/Vaultwarden (prebuilt development b
 arch=('x86_64' 'aarch64')
 url="https://github.com/$GITHUB_REPOSITORY"
 license=('MIT')
-depends=('gtk4' 'webkitgtk-6.0' 'libsecret' 'wl-clipboard' 'omawarden-bin')
+depends=('gtk4' 'libsecret' 'wl-clipboard' 'omawarden-bin')
 optdepends=(
   'libfido2: WebAuthn / Passkey / FIDO2 security key support'
   'polkit: Quick Unlock with system authentication'
