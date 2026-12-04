@@ -65,8 +65,11 @@ pkgdesc="Omawarden desktop app for Bitwarden/Vaultwarden (prebuilt development b
 arch=('x86_64' 'aarch64')
 url="https://github.com/$GITHUB_REPOSITORY"
 license=('MIT')
-depends=('gtk4' 'webkitgtk-6.0' 'libsecret' 'polkit' 'wl-clipboard' 'omawarden-bin')
-optdepends=('libfido2: WebAuthn / Passkey / FIDO2 security key support')
+depends=('gtk4' 'webkitgtk-6.0' 'libsecret' 'wl-clipboard' 'omawarden-bin')
+optdepends=(
+  'libfido2: WebAuthn / Passkey / FIDO2 security key support'
+  'polkit: Quick Unlock with system authentication'
+)
 # The package was called omawarden-app-dev-bin before the rename. Naming the
 # old package in conflicts makes pacman replace it on upgrade instead of
 # failing with "exists in filesystem".

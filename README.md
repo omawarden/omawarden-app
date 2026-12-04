@@ -57,7 +57,8 @@ omawarden Rust crate ── Unix socket ── omawarden daemon (separate proces
 On **Linux**, the native UI needs GTK 4 and WebKitGTK 6.0, and the engine's
 features use `secret-tool` (libsecret) for the keyring and `wl-copy`
 (wl-clipboard) for the Wayland clipboard, with `fido2-token` (libfido2)
-optional for security keys.
+optional for security keys and `pkcheck` (`polkit`) optional for Quick Unlock
+with system authentication.
 
 On **macOS**, the same frameworks ship with the system: the build needs only
 the Xcode command line tools (`xcode-select --install`), and the Keychain and
@@ -69,7 +70,38 @@ On Arch Linux:
 ```sh
 sudo pacman -S --needed gtk4 webkitgtk-6.0 libsecret wl-clipboard
 sudo pacman -S --needed libfido2   # optional, for FIDO2 security keys
+sudo pacman -S --needed polkit     # optional, for Quick Unlock with system authentication
 ```
+
+### Polkit Quick Unlock (Linux, optional)
+
+Quick Unlock uses Linux Polkit (`pkcheck`) so you can re-unlock a soft-locked
+session with your login password or fingerprint instead of re-entering your
+master password. Polkit is optional — the app runs without it, and Quick Unlock
+is hidden on macOS where Polkit is unavailable.
+
+- **AUR (`omawarden-app-git-bin`)**: `polkit` is listed in `optdepends`. The
+  `omawarden-bin` dependency already installs the Polkit policy under
+  `/usr/share/polkit-1/actions/`, so installing `polkit` is all that is needed.
+- **Standalone release tarball**: the archive ships
+  `org.omarchy.plugin.icyleaf.omarchy-bitwarden.policy` beside the `Omawarden`
+  binary.
+  - **In-app registration**: enable **Polkit Quick Unlock** in
+    **Settings → Security** (or click **Register Polkit Policy** in Settings or
+    Dependency Check). The app invokes `pkexec` to install the bundled policy
+    into `/usr/local/share/polkit-1/actions/`.
+  - **Manual registration fallback**: from the extracted tarball directory,
+    install the policy into `/usr/local/share/polkit-1/actions/` (preferred so
+    it does not conflict with `omawarden-bin` under `/usr/share/polkit-1/actions/`):
+
+    ```sh
+    sudo install -Dm644 org.omarchy.plugin.icyleaf.omarchy-bitwarden.policy \
+      /usr/local/share/polkit-1/actions/org.omarchy.plugin.icyleaf.omarchy-bitwarden.policy
+    ```
+
+    If your distribution's `polkitd` does not scan `/usr/local/share/polkit-1/actions/`,
+    install the file to `/usr/share/polkit-1/actions/org.omarchy.plugin.icyleaf.omarchy-bitwarden.policy`
+    instead.
 
 ### Daemon Source
 

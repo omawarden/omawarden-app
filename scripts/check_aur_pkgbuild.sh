@@ -9,6 +9,8 @@
 #    dev channel uses one stable name per target, with no commit SHA.
 # 3. Installing the daemon from the shared tarball, or forgetting to depend on
 #    the package that owns it.
+# 4. Listing polkit as a hard dependency instead of an optional dependency for
+#    Quick Unlock.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -45,6 +47,29 @@ fi
 
 if grep -q '/usr/lib/omawarden-app/omawarden"' "$WORK/out/PKGBUILD"; then
   echo "::error::the app package installs a daemon; omawarden-bin owns that path"
+  status=1
+fi
+
+if ! (
+  # shellcheck disable=SC1090,SC1091
+  source "$WORK/out/PKGBUILD"
+  for dep in "${depends[@]:-}"; do
+    if [ "$dep" = "polkit" ]; then
+      echo "::error::polkit must not be in depends; list it under optdepends for Quick Unlock"
+      exit 1
+    fi
+  done
+  found_opt=0
+  for dep in "${optdepends[@]:-}"; do
+    case "$dep" in
+      polkit|polkit:*) found_opt=1 ;;
+    esac
+  done
+  if [ "$found_opt" -ne 1 ]; then
+    echo "::error::polkit must be listed in optdepends for Quick Unlock"
+    exit 1
+  fi
+); then
   status=1
 fi
 
