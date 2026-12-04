@@ -8,7 +8,7 @@ import type {
   ThemeAppearance,
 } from "omawarden-app/native";
 import * as store from "../store/appStore";
-import { tint } from "../theme/palette";
+import { textOnTint, tint } from "../theme/palette";
 import { TabButton, inputStyle } from "./AuthView";
 import { ActionButton, Chip, ModalShell, Panel, SectionTitle } from "./ui";
 import {
@@ -327,7 +327,14 @@ export function SettingsModal() {
                       >
                         <Text
                           testID="settings-quick-unlock-status-message"
-                          style={{ color: palette().warning, fontSize: store.type().sm }}
+                          style={{
+                            color: textOnTint(
+                              palette().warning,
+                              palette().popups.background,
+                              0.14,
+                            ),
+                            fontSize: store.type().sm,
+                          }}
                         >
                           {quickUnlockStatus().statusMessage}
                         </Text>

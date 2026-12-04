@@ -13,8 +13,8 @@ use nsh_core::prelude::*;
 use crate::diagnostics::{process_rss_mb, recent_logs};
 use crate::host::Host;
 use crate::polkit::{
-    PolicyRegisterOutcome, PolkitReadiness, mock_ensure_policy_registered, mock_readiness,
-    probe_readiness, register_policy,
+    PolicyRegisterOutcome, PolkitReadiness, PolkitState, mock_ensure_policy_registered,
+    mock_readiness, probe_readiness, register_policy,
 };
 use crate::{
     DiagnosticsView, HealthSnapshotView, MockState, SshAgentPolicy, config_manager, load_config,
@@ -78,40 +78,44 @@ pub struct QuickUnlockStatusView {
 
 /// Derives the Settings Quick Unlock readiness view from host + Polkit probe.
 fn quick_unlock_status_from(host: Host, readiness: &PolkitReadiness) -> QuickUnlockStatusView {
-    if host != Host::Linux {
-        return QuickUnlockStatusView {
+    match readiness.classify(host) {
+        PolkitState::Unsupported => QuickUnlockStatusView {
             supported: false,
             pkcheck_installed: false,
             policy_registered: false,
             can_register_policy: false,
             status_message: None,
-        };
-    }
-    let can_register_policy = readiness.can_register_policy();
-    let status_message = if readiness.is_ready() {
-        None
-    } else if !readiness.pkcheck_installed {
-        Some(
-            "Polkit (pkcheck) is not installed. Install the polkit package to use Quick Unlock."
-                .to_string(),
-        )
-    } else if can_register_policy {
-        Some(
-            "Polkit policy is not registered yet. Register it below or save with Quick Unlock enabled."
-                .to_string(),
-        )
-    } else {
-        Some(
-            "Polkit policy is not registered and no bundled policy file was found beside the app binary. Install omawarden-bin or register the policy manually."
-                .to_string(),
-        )
-    };
-    QuickUnlockStatusView {
-        supported: true,
-        pkcheck_installed: readiness.pkcheck_installed,
-        policy_registered: readiness.policy_registered,
-        can_register_policy,
-        status_message,
+        },
+        PolkitState::Ready => QuickUnlockStatusView {
+            supported: true,
+            pkcheck_installed: true,
+            policy_registered: true,
+            can_register_policy: false,
+            status_message: None,
+        },
+        PolkitState::PkcheckMissing => QuickUnlockStatusView {
+            supported: true,
+            pkcheck_installed: false,
+            policy_registered: false,
+            can_register_policy: false,
+            status_message: Some(
+                "Polkit (pkcheck) is not installed. Install the polkit package to use Quick Unlock."
+                    .to_string(),
+            ),
+        },
+        PolkitState::PolicyMissing { can_register } => QuickUnlockStatusView {
+            supported: true,
+            pkcheck_installed: true,
+            policy_registered: false,
+            can_register_policy: can_register,
+            status_message: Some(if can_register {
+                "Polkit policy is not registered yet. Register it below or save with Quick Unlock enabled."
+                    .to_string()
+            } else {
+                "Polkit policy is not registered and no bundled policy file was found beside the app binary. Install omawarden-bin or register the policy manually."
+                    .to_string()
+            }),
+        },
     }
 }
 
@@ -247,21 +251,41 @@ fn real_settings() -> SettingsSnapshotView {
     }
 }
 
+/// Ensures the Polkit policy is registered before enabling Quick Unlock
+/// (`false -> true`). Returns `Err(reason)` when registration is cancelled or
+/// fails so callers abort before persisting config or notifying the daemon.
+fn gate_quick_unlock_enablement<F>(
+    previous: bool,
+    requested: Option<bool>,
+    register: F,
+) -> Result<(), String>
+where
+    F: FnOnce() -> PolicyRegisterOutcome,
+{
+    if !previous && requested == Some(true) {
+        match register() {
+            PolicyRegisterOutcome::AlreadyRegistered | PolicyRegisterOutcome::Registered => Ok(()),
+            PolicyRegisterOutcome::Cancelled(reason) | PolicyRegisterOutcome::Failed(reason) => {
+                Err(reason)
+            }
+        }
+    } else {
+        Ok(())
+    }
+}
+
 /// Applies `input` to the real config and returns the refreshed snapshot.
 fn real_update(input: SettingsUpdateInput) -> SettingsSnapshotView {
     // Just-in-time Polkit policy registration on `false -> true` enablement.
     // Checking before writing config ensures a cancelled or failed `pkexec`
     // prompt never persists `quick_unlock: true` or notifies the daemon.
     let previous_quick_unlock = load_config().quick_unlock;
-    if !previous_quick_unlock && input.quick_unlock == Some(true) {
-        match register_policy() {
-            PolicyRegisterOutcome::AlreadyRegistered | PolicyRegisterOutcome::Registered => {}
-            PolicyRegisterOutcome::Cancelled(reason) | PolicyRegisterOutcome::Failed(reason) => {
-                let mut snapshot = real_settings();
-                snapshot.error = Some(reason);
-                return snapshot;
-            }
-        }
+    if let Err(reason) =
+        gate_quick_unlock_enablement(previous_quick_unlock, input.quick_unlock, register_policy)
+    {
+        let mut snapshot = real_settings();
+        snapshot.error = Some(reason);
+        return snapshot;
     }
 
     // Captured before `input` is moved into `ConfigUpdateOptions`: the daemon
@@ -270,7 +294,9 @@ fn real_update(input: SettingsUpdateInput) -> SettingsSnapshotView {
     // the move.
     let auto_lock_minutes = input.auto_lock_minutes;
     let ssh_agent_changed = input.ssh_agent_enabled.is_some() || input.ssh_agent_confirm.is_some();
-    let quick_unlock = input.quick_unlock;
+    let quick_unlock_changed = input
+        .quick_unlock
+        .filter(|&value| value != previous_quick_unlock);
     let options = ConfigUpdateOptions {
         server_url: input.server_url,
         identity_url: input.identity_url,
@@ -301,7 +327,7 @@ fn real_update(input: SettingsUpdateInput) -> SettingsSnapshotView {
     );
     match result {
         Ok(_) => {
-            apply_daemon_side_effects(auto_lock_minutes, ssh_agent_changed, quick_unlock);
+            apply_daemon_side_effects(auto_lock_minutes, ssh_agent_changed, quick_unlock_changed);
             real_settings()
         }
         Err(error) => {
@@ -309,6 +335,19 @@ fn real_update(input: SettingsUpdateInput) -> SettingsSnapshotView {
             snapshot.error = Some(error.to_string());
             snapshot
         }
+    }
+}
+
+/// Dispatches one daemon notification and logs a warning if not accepted.
+fn notify_daemon(action: serde_json::Value, require_ok: bool, warning: &str) {
+    let response = crate::daemon::daemon(action);
+    let accepted = if require_ok {
+        response.and_then(|resp| resp.get("ok").and_then(serde_json::Value::as_bool)) == Some(true)
+    } else {
+        response.is_some()
+    };
+    if !accepted {
+        crate::diagnostics::push_log(crate::diagnostics::LogLevel::Warn, "app:settings", warning);
     }
 }
 
@@ -331,43 +370,31 @@ fn apply_daemon_side_effects(
     quick_unlock: Option<bool>,
 ) {
     if let Some(minutes) = auto_lock_minutes {
-        let action = serde_json::json!({
-            "action": "set_auto_lock",
-            "auto_lock_minutes": minutes,
-        });
-        if crate::daemon::daemon(action).is_none() {
-            crate::diagnostics::push_log(
-                crate::diagnostics::LogLevel::Warn,
-                "app:settings",
-                "The auto-lock timeout was saved but the daemon did not take it; it will apply on the next daemon start.",
-            );
-        }
+        notify_daemon(
+            serde_json::json!({
+                "action": "set_auto_lock",
+                "auto_lock_minutes": minutes,
+            }),
+            false,
+            "The auto-lock timeout was saved but the daemon did not take it; it will apply on the next daemon start.",
+        );
     }
     if ssh_agent_changed {
-        let action = serde_json::json!({ "action": "ssh_agent_apply" });
-        if crate::daemon::daemon(action).is_none() {
-            crate::diagnostics::push_log(
-                crate::diagnostics::LogLevel::Warn,
-                "app:settings",
-                "The SSH-agent setting was saved but the daemon did not take it; it will apply on the next daemon start.",
-            );
-        }
+        notify_daemon(
+            serde_json::json!({ "action": "ssh_agent_apply" }),
+            false,
+            "The SSH-agent setting was saved but the daemon did not take it; it will apply on the next daemon start.",
+        );
     }
     if let Some(enabled) = quick_unlock {
-        let action = serde_json::json!({
-            "action": "set_quick_unlock",
-            "enabled": enabled,
-        });
-        let acknowledged = crate::daemon::daemon(action)
-            .and_then(|resp| resp.get("ok").and_then(serde_json::Value::as_bool))
-            == Some(true);
-        if !acknowledged {
-            crate::diagnostics::push_log(
-                crate::diagnostics::LogLevel::Warn,
-                "app:settings",
-                "The Quick Unlock setting was saved but the daemon did not acknowledge it; it will apply on the next daemon start.",
-            );
-        }
+        notify_daemon(
+            serde_json::json!({
+                "action": "set_quick_unlock",
+                "enabled": enabled,
+            }),
+            true,
+            "The Quick Unlock setting was saved but the daemon did not acknowledge it; it will apply on the next daemon start.",
+        );
     }
 }
 
@@ -412,15 +439,14 @@ fn mock_snapshot(state: &MockState) -> SettingsSnapshotView {
 
 /// Applies `input` to the mock state and returns the refreshed snapshot.
 fn mock_update(state: &mut MockState, input: SettingsUpdateInput) -> SettingsSnapshotView {
-    if !state.settings.quick_unlock && input.quick_unlock == Some(true) {
-        match mock_ensure_policy_registered(state) {
-            PolicyRegisterOutcome::AlreadyRegistered | PolicyRegisterOutcome::Registered => {}
-            PolicyRegisterOutcome::Cancelled(reason) | PolicyRegisterOutcome::Failed(reason) => {
-                let mut snapshot = mock_snapshot(state);
-                snapshot.error = Some(reason);
-                return snapshot;
-            }
-        }
+    if let Err(reason) =
+        gate_quick_unlock_enablement(state.settings.quick_unlock, input.quick_unlock, || {
+            mock_ensure_policy_registered(state)
+        })
+    {
+        let mut snapshot = mock_snapshot(state);
+        snapshot.error = Some(reason);
+        return snapshot;
     }
     let mut error = None;
     if let Some(server_url) = &input.server_url {
@@ -1029,6 +1055,66 @@ mod tests {
         assert!(
             !registration_called.get(),
             "already-enabled quick_unlock must not trigger pkexec on save"
+        );
+    }
+
+    /// `SettingsModal` always submits the full draft, including the current
+    /// `quick_unlock` value. Saving an unrelated setting when `quick_unlock`
+    /// has not changed must not dispatch `set_quick_unlock` to the daemon.
+    #[test]
+    fn saving_unchanged_quick_unlock_does_not_notify_daemon() {
+        let home = tempfile::tempdir().unwrap();
+        let _config = ConfigHome::new(home.path());
+        let _polkit = crate::polkit::test_seam::set(|| {
+            crate::polkit::PolicyRegisterOutcome::AlreadyRegistered
+        });
+
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Value>::new()));
+        let recorder = seen.clone();
+        let _seam = crate::daemon::test_seam::set(move |action: Value| {
+            recorder.borrow_mut().push(action);
+            Some(json!({ "ok": true }))
+        });
+
+        // Current value is `false`: sending `quick_unlock = Some(false)` with
+        // an unrelated change must not dispatch `set_quick_unlock`.
+        let mut unchanged_false = base_input();
+        unchanged_false.quick_unlock = Some(false);
+        unchanged_false.clipboard_clear_seconds = Some(45);
+        let snapshot = InProcess.update(unchanged_false);
+        assert!(snapshot.error.is_none());
+        assert!(!snapshot.config.quick_unlock);
+        assert!(
+            seen.borrow()
+                .iter()
+                .all(|action| action["action"] != "set_quick_unlock"),
+            "unchanged quick_unlock=false must not dispatch set_quick_unlock, got {:?}",
+            seen.borrow()
+        );
+
+        // Enable quick_unlock (`false -> true`), which dispatches once.
+        let mut enable = base_input();
+        enable.quick_unlock = Some(true);
+        let snapshot = InProcess.update(enable);
+        assert!(snapshot.error.is_none());
+        assert!(snapshot.config.quick_unlock);
+        seen.borrow_mut().clear();
+
+        // Current value is `true`: sending `quick_unlock = Some(true)` with
+        // an unrelated change must not dispatch `set_quick_unlock`.
+        let mut unchanged_true = base_input();
+        unchanged_true.quick_unlock = Some(true);
+        unchanged_true.clipboard_clear_seconds = Some(60);
+        let snapshot = InProcess.update(unchanged_true);
+        assert!(snapshot.error.is_none());
+        assert!(snapshot.config.quick_unlock);
+        assert_eq!(snapshot.config.clipboard_clear_seconds, 60);
+        assert!(
+            seen.borrow()
+                .iter()
+                .all(|action| action["action"] != "set_quick_unlock"),
+            "unchanged quick_unlock=true must not dispatch set_quick_unlock, got {:?}",
+            seen.borrow()
         );
     }
 }

@@ -70,18 +70,19 @@ key retention and Polkit policy availability.
 
 ### 2. Live daemon synchronization on Settings save
 
-In `src/settings.rs`, `real_update` captures `input.quick_unlock` before writing
-`config.json` and passes it to `apply_daemon_side_effects`. When present, it
-dispatches:
+In `src/settings.rs`, `real_update` compares `input.quick_unlock` against the
+previously persisted value before writing `config.json` and passes the changed
+value (`Option<bool>`) to `apply_daemon_side_effects`. When `quick_unlock`
+actually changed, it dispatches:
 
 ```json
 { "action": "set_quick_unlock", "enabled": true }
 ```
 
-Unrelated settings saves send no `set_quick_unlock` message. If the daemon is
-unreachable or does not return `{"ok": true}`, a warning is recorded in the
-diagnostic log ring while the saved config remains intact for the next daemon
-start.
+Unrelated settings saves (including full-draft saves where `quick_unlock` is
+unchanged) send no `set_quick_unlock` message. If the daemon is unreachable or
+does not return `{"ok": true}`, a warning is recorded in the diagnostic log ring
+while the saved config remains intact for the next daemon start.
 
 ### 3. Polkit readiness and `pkexec` registration seam (`src/polkit.rs`)
 
@@ -101,8 +102,9 @@ adapters) exposed via `OmawardenBridge.registerPolkitPolicy()`.
   while remaining in `polkitd`'s and `omawarden::polkit::POLKIT_ACTION_DIRS`'s
   search paths.
 - `install_policy_args` builds direct argv (`install`, `-Dm644`, `<src>`,
-  `<dest>`) with zero shell interpolation. Exit code `126` or `127` from
-  `pkexec` maps to `PolicyExecError::Cancelled`.
+  `<dest>`) with zero shell interpolation. Exit code `126` from `pkexec` maps
+  to `PolicyExecError::Cancelled`, and exit code `127` maps to
+  `PolicyExecError::Failed` (authorization failed or denied).
 
 ### 4. Just-in-time registration on `false -> true` enablement
 
@@ -129,11 +131,11 @@ config file:
 | Linux, `pkcheck` present, policy missing (bundled file present) | `false` | `None` | Register below | `true` | No |
 | Linux, `pkcheck` present, policy missing (no bundled file) | `false` | `None` | Install `omawarden-bin` or register manually | `false` | No |
 
-`missing_package_names` excludes rows with `status_note.is_some()` so the
+`missing_package_names` excludes rows with `policy_missing == true` so the
 package installer does not offer to reinstall `polkit` when only the policy is
-unregistered. `components/DependencyCheckView.tsx` renders `! Policy Missing`
-and a one-click **Register Polkit Policy** action when `canRegisterPolicy` is
-true.
+unregistered. `components/DependencyCheckView.tsx` checks `pkg().policyMissing`
+to render `! Policy Missing` and a one-click **Register Polkit Policy** action
+when `canRegisterPolicy` is true.
 
 ### 6. Platform-appropriate Settings UX
 
@@ -170,8 +172,9 @@ true.
 ## Testing & Verification
 
 - **Rust unit tests (`cargo test`)**:
-  - `src/settings.rs`: config persistence and fake Unix-socket daemon dispatch
-    for `set_quick_unlock` (and no-op on unrelated changes); injected
+  - `src/settings.rs`: config persistence and `daemon::test_seam` closure-seam
+    dispatch for `set_quick_unlock` (including no-op when `quick_unlock` is
+    unchanged or unrelated settings are saved); injected `polkit::test_seam`
     registration outcomes on `false -> true` transitions.
   - `src/polkit.rs`: bundled policy detection, direct-argv `pkexec` args, and
     `ensure_policy_registered_with` across Linux/macOS and success/cancel/error

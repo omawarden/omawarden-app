@@ -25,6 +25,22 @@ pub(crate) const LOCAL_POLKIT_ACTIONS_DIR: &str = "/usr/local/share/polkit-1/act
 pub(crate) const POLKIT_UNSUPPORTED_MACOS_REASON: &str =
     "Quick Unlock currently relies on Linux Polkit, which macOS does not have.";
 
+/// Classified host Polkit readiness state shared by Settings and Dependency Check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PolkitState {
+    /// Non-Linux host where Linux Polkit does not exist.
+    Unsupported,
+    /// Linux host where `pkcheck` is not installed.
+    PkcheckMissing,
+    /// Linux host where `pkcheck` is installed and the policy is registered.
+    Ready,
+    /// Linux host where `pkcheck` is installed but the policy is not registered.
+    PolicyMissing {
+        /// Whether a bundled `.policy` file is available for one-click registration.
+        can_register: bool,
+    },
+}
+
 /// Snapshot of host Polkit readiness for Quick Unlock.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PolkitReadiness {
@@ -37,14 +53,20 @@ pub(crate) struct PolkitReadiness {
 }
 
 impl PolkitReadiness {
-    /// Whether Polkit prerequisites for Quick Unlock are fully satisfied.
-    pub(crate) fn is_ready(&self) -> bool {
-        self.pkcheck_installed && self.policy_registered
-    }
-
-    /// Whether one-click `pkexec` policy registration can be offered.
-    pub(crate) fn can_register_policy(&self) -> bool {
-        self.pkcheck_installed && !self.policy_registered && self.bundled_policy.is_some()
+    /// Classifies `Host × PolkitReadiness` into a single canonical state.
+    pub(crate) fn classify(&self, host: Host) -> PolkitState {
+        if host != Host::Linux {
+            return PolkitState::Unsupported;
+        }
+        if !self.pkcheck_installed {
+            return PolkitState::PkcheckMissing;
+        }
+        if self.policy_registered {
+            return PolkitState::Ready;
+        }
+        PolkitState::PolicyMissing {
+            can_register: self.bundled_policy.is_some(),
+        }
     }
 }
 
@@ -265,11 +287,7 @@ pub(crate) fn register_policy() -> PolicyRegisterOutcome {
     let outcome = ensure_policy_registered_with(host, &readiness, run_pkexec_install);
     match &outcome {
         PolicyRegisterOutcome::Registered => {
-            push_log(
-                LogLevel::Info,
-                "app:polkit",
-                "registered Polkit policy into /usr/local/share/polkit-1/actions",
-            );
+            push_log(LogLevel::Info, "app:polkit", "registered Polkit policy");
         }
         PolicyRegisterOutcome::AlreadyRegistered => {}
         PolicyRegisterOutcome::Cancelled(reason) | PolicyRegisterOutcome::Failed(reason) => {
@@ -361,6 +379,49 @@ fn run_pkexec_install(bundled_policy: &Path, target_path: &Path) -> Result<(), P
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn classify_covers_all_host_and_readiness_states() {
+        let ready = PolkitReadiness {
+            pkcheck_installed: true,
+            policy_registered: true,
+            bundled_policy: None,
+        };
+        assert_eq!(ready.classify(Host::MacOs), PolkitState::Unsupported);
+        assert_eq!(ready.classify(Host::Linux), PolkitState::Ready);
+
+        let no_pkcheck = PolkitReadiness {
+            pkcheck_installed: false,
+            policy_registered: false,
+            bundled_policy: Some(PathBuf::from("/opt/app/bundled.policy")),
+        };
+        assert_eq!(
+            no_pkcheck.classify(Host::Linux),
+            PolkitState::PkcheckMissing
+        );
+
+        let bundled = PolkitReadiness {
+            pkcheck_installed: true,
+            policy_registered: false,
+            bundled_policy: Some(PathBuf::from("/opt/app/bundled.policy")),
+        };
+        assert_eq!(
+            bundled.classify(Host::Linux),
+            PolkitState::PolicyMissing { can_register: true }
+        );
+
+        let manual = PolkitReadiness {
+            pkcheck_installed: true,
+            policy_registered: false,
+            bundled_policy: None,
+        };
+        assert_eq!(
+            manual.classify(Host::Linux),
+            PolkitState::PolicyMissing {
+                can_register: false
+            }
+        );
+    }
 
     #[test]
     fn target_policy_path_uses_usr_local_actions_dir_and_engine_filename() {

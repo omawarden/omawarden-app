@@ -1,6 +1,6 @@
 import { Text, View } from "nsh";
 import * as store from "../store/appStore";
-import { tint } from "../theme/palette";
+import { textOnTint, tint } from "../theme/palette";
 import { Icon } from "./Icon";
 import { ActionButton, Chip } from "./ui";
 
@@ -50,13 +50,13 @@ export function DependencyCheckView() {
   const stateLabel = (
     installed: boolean,
     unsupported?: string | null,
-    statusNote?: string | null,
+    policyMissing?: boolean,
   ) =>
     unsupported
       ? "— Unavailable"
       : installed
         ? "✓ Ready"
-        : statusNote
+        : policyMissing
           ? "! Policy Missing"
           : "✗ Missing";
 
@@ -170,7 +170,14 @@ export function DependencyCheckView() {
                     {pkg().statusNote ? (
                       <Text
                         testID={`dependency-status-note-${pkg().name}`}
-                        style={{ color: palette().warning, fontSize: store.type().sm }}
+                        style={{
+                          color: textOnTint(
+                            palette().warning,
+                            palette().menu.background,
+                            0.12,
+                          ),
+                          fontSize: store.type().sm,
+                        }}
                       >
                         {pkg().statusNote}
                       </Text>
@@ -210,12 +217,16 @@ export function DependencyCheckView() {
                   >
                     <Text
                       style={{
-                        color: stateColor(pkg().installed, pkg().required, pkg().unsupported),
+                        color: textOnTint(
+                          stateColor(pkg().installed, pkg().required, pkg().unsupported),
+                          palette().menu.background,
+                          0.18,
+                        ),
                         fontSize: store.type().sm,
                         fontWeight: "bold",
                       }}
                     >
-                      {stateLabel(pkg().installed, pkg().unsupported, pkg().statusNote)}
+                      {stateLabel(pkg().installed, pkg().unsupported, pkg().policyMissing)}
                     </Text>
                   </View>
                 </View>

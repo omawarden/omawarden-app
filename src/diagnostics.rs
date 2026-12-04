@@ -18,7 +18,7 @@ use omawarden::logging::sanitize_log_message;
 use serde_json::{Value, json};
 
 use crate::host::Host;
-use crate::polkit::{POLKIT_UNSUPPORTED_MACOS_REASON, PolkitReadiness};
+use crate::polkit::{POLKIT_UNSUPPORTED_MACOS_REASON, PolkitReadiness, PolkitState};
 use crate::{
     DependencyStatusView, HealthCheckView, HealthSnapshotView, PackageStatusView, ReleaseNotesView,
     UpdateStatusView, daemon, load_config, sanitize_server_url, with_mock,
@@ -169,6 +169,7 @@ fn package_status(
         installed,
         version,
         unsupported: None,
+        policy_missing: false,
         status_note: None,
         can_register_policy: false,
     }
@@ -177,13 +178,13 @@ fn package_status(
 /// Package names eligible for the package-manager installer.
 ///
 /// Excludes packages that are already installed, unsupported on this host, or
-/// installed as a binary but awaiting non-package setup (such as Polkit policy
-/// registration, where reinstalling `polkit` would be a no-op).
+/// installed as a binary but awaiting policy registration (where reinstalling
+/// `polkit` would be a no-op).
 fn missing_package_names(packages: &[PackageStatusView]) -> Vec<String> {
     packages
         .iter()
         .filter(|package| {
-            !package.installed && package.unsupported.is_none() && package.status_note.is_none()
+            !package.installed && package.unsupported.is_none() && !package.policy_missing
         })
         .map(|package| package.name.clone())
         .collect()
@@ -203,6 +204,7 @@ fn real_dependencies() -> DependencyStatusView {
             installed: daemon_source.resolved_path.is_some(),
             version: daemon_source.resolved_version.clone(),
             unsupported: None,
+            policy_missing: false,
             status_note: None,
             can_register_policy: false,
         },
@@ -273,31 +275,40 @@ fn dependency_rows(
         "Polkit system authentication for Quick Unlock (optional)",
         false,
     );
-    if host == Host::MacOs {
-        polkit_row.installed = false;
-        polkit_row.version = None;
-        polkit_row.unsupported = Some(POLKIT_UNSUPPORTED_MACOS_REASON.to_string());
-        polkit_row.status_note = None;
-        polkit_row.can_register_policy = false;
-    } else if !polkit.pkcheck_installed {
-        polkit_row.installed = false;
-        polkit_row.version = None;
-        polkit_row.status_note = None;
-        polkit_row.can_register_policy = false;
-    } else if polkit.is_ready() {
-        polkit_row.installed = true;
-        polkit_row.status_note = None;
-        polkit_row.can_register_policy = false;
-    } else {
-        polkit_row.installed = false;
-        polkit_row.can_register_policy = polkit.can_register_policy();
-        polkit_row.status_note = Some(if polkit.can_register_policy() {
-            "Polkit is installed, but the Quick Unlock policy is not registered yet. Register the bundled policy below."
-                .to_string()
-        } else {
-            "Polkit is installed, but the Quick Unlock policy is not registered. Install omawarden-bin or register the policy manually."
-                .to_string()
-        });
+    match polkit.classify(host) {
+        PolkitState::Unsupported => {
+            polkit_row.installed = false;
+            polkit_row.version = None;
+            polkit_row.unsupported = Some(POLKIT_UNSUPPORTED_MACOS_REASON.to_string());
+            polkit_row.policy_missing = false;
+            polkit_row.status_note = None;
+            polkit_row.can_register_policy = false;
+        }
+        PolkitState::PkcheckMissing => {
+            polkit_row.installed = false;
+            polkit_row.version = None;
+            polkit_row.policy_missing = false;
+            polkit_row.status_note = None;
+            polkit_row.can_register_policy = false;
+        }
+        PolkitState::Ready => {
+            polkit_row.installed = true;
+            polkit_row.policy_missing = false;
+            polkit_row.status_note = None;
+            polkit_row.can_register_policy = false;
+        }
+        PolkitState::PolicyMissing { can_register } => {
+            polkit_row.installed = false;
+            polkit_row.policy_missing = true;
+            polkit_row.can_register_policy = can_register;
+            polkit_row.status_note = Some(if can_register {
+                "Polkit is installed, but the Quick Unlock policy is not registered yet. Register the bundled policy below."
+                    .to_string()
+            } else {
+                "Polkit is installed, but the Quick Unlock policy is not registered. Install omawarden-bin or register the policy manually."
+                    .to_string()
+            });
+        }
     }
     rows.push(polkit_row);
     rows
@@ -319,6 +330,7 @@ fn mock_dependencies(
         installed: !daemon_missing,
         version: Some("mock".to_string()),
         unsupported: None,
+        policy_missing: false,
         status_note: None,
         can_register_policy: false,
     };
@@ -333,6 +345,7 @@ fn mock_dependencies(
             installed: !missing.iter().any(|entry| entry == name),
             version: Some("mock".to_string()),
             unsupported: None,
+            policy_missing: false,
             status_note: None,
             can_register_policy: false,
         },
@@ -885,6 +898,7 @@ mod tests {
             installed: true,
             version: Some(binary.to_string()),
             unsupported: None,
+            policy_missing: false,
             status_note: None,
             can_register_policy: false,
         }
@@ -980,6 +994,7 @@ mod tests {
         let ready = ready_rows.iter().find(|row| row.name == "polkit").unwrap();
         assert!(ready.installed);
         assert!(ready.unsupported.is_none());
+        assert!(!ready.policy_missing);
         assert!(ready.status_note.is_none());
         assert!(!ready.can_register_policy);
         assert!(missing_package_names(&ready_rows).is_empty());
@@ -1001,6 +1016,7 @@ mod tests {
             .unwrap();
         assert!(!missing_pkg.installed);
         assert!(missing_pkg.unsupported.is_none());
+        assert!(!missing_pkg.policy_missing);
         assert!(missing_pkg.status_note.is_none());
         assert!(!missing_pkg.can_register_policy);
         assert_eq!(
@@ -1009,7 +1025,7 @@ mod tests {
         );
 
         // 3a. pkcheck present, policy missing, bundled policy present -> excluded
-        // from missing_packages with status_note and one-click register enabled.
+        // from missing_packages with policy_missing, status_note, and one-click register enabled.
         let unregistered_bundled_rows = dependency_rows(
             Host::Linux,
             &daemon_row(),
@@ -1026,6 +1042,7 @@ mod tests {
             .unwrap();
         assert!(!unregistered_bundled.installed);
         assert!(unregistered_bundled.unsupported.is_none());
+        assert!(unregistered_bundled.policy_missing);
         assert!(
             unregistered_bundled
                 .status_note
@@ -1037,7 +1054,7 @@ mod tests {
         assert!(missing_package_names(&unregistered_bundled_rows).is_empty());
 
         // 3b. pkcheck present, policy missing, no bundled policy -> excluded
-        // from missing_packages, status_note present, no register button.
+        // from missing_packages, policy_missing + status_note present, no register button.
         let unregistered_no_bundle_rows = dependency_rows(
             Host::Linux,
             &daemon_row(),
@@ -1053,6 +1070,7 @@ mod tests {
             .find(|row| row.name == "polkit")
             .unwrap();
         assert!(!unregistered_no_bundle.installed);
+        assert!(unregistered_no_bundle.policy_missing);
         assert!(unregistered_no_bundle.status_note.is_some());
         assert!(!unregistered_no_bundle.can_register_policy);
         assert!(missing_package_names(&unregistered_no_bundle_rows).is_empty());
