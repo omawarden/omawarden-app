@@ -465,3 +465,24 @@ asserting settled states without waiting for them, and the faster machine won
 the race every time. This is worth keeping as a rule — **a green run on fast
 hardware is not evidence that a test is not racing**, which is why the guard for
 this class is an exaggerated delay rather than a rerun.
+
+---
+
+## Native Title Bar (`TitleBar` from `nsh/base`)
+
+On macOS (`platform.os === "macos"`), `configureWindowTitleBar()` in
+`store/trayWiring.ts` sets `titleBar: { style: "hidden" }` on the main window.
+Linux stays on the system default so tiling window managers such as Hyprland do
+not gain CSD window buttons.
+
+Three top-row surfaces wrap their content in `<TitleBar>` (keeping app padding
+on an inner `<View>` so it never replaces NSH's control-inset padding):
+
+- `NavSidebar` (`testID="nav-title-bar"`): steps past the macOS traffic lights
+  when the sidebar is expanded.
+- `SearchHeader` (`testID="search-header"`): adds no left inset while the
+  sidebar is expanded, and steps past the traffic lights automatically when the
+  sidebar collapses (and removes the inset in full screen).
+- Non-`unlocked` shell phases (`testID="auth-title-bar"` in `App.tsx`): provides
+  a draggable top strip and traffic-light clearance above `AuthView` and
+  `DependencyCheckView` on macOS, while collapsing to zero height on Linux.

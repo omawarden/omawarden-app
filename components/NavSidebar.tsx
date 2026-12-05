@@ -1,5 +1,5 @@
 import { Image, Scroll, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Button, Input, TitleBar } from "nsh/base";
 import * as store from "../store/appStore";
 import { extractHost } from "../store/IconPolicy";
 import { tint } from "../theme/palette";
@@ -168,32 +168,37 @@ export function NavSidebar() {
         borderRightColor: palette().popups.border,
       }}
     >
-      {/* Head: the mark and the name. Neither is a control. */}
-      <View
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 8,
-          paddingHorizontal: 12,
-          paddingVertical: 12,
-        }}
-      >
-        <Image
-          testID="nav-app-icon"
-          src={logo}
+      {/* Head: the mark and the name. Neither is a control. Wrapped in
+          TitleBar so macOS pads past the traffic lights while Linux keeps
+          a plain row. Padding lives on the inner view per NSH TitleBar docs. */}
+      <TitleBar testID="nav-title-bar" style={{ backgroundColor: palette().menu.background }}>
+        <View
           style={{
-            width: scaleLength(APP_ICON_SIZE, store.totalScale()),
-            height: scaleLength(APP_ICON_SIZE, store.totalScale()),
-            borderRadius: 6,
+            flex: 1,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            paddingHorizontal: 12,
+            paddingVertical: 12,
           }}
-        />
-        <Text
-          testID="nav-app-name"
-          style={{ color: palette().menu.text, fontSize: store.type().lg, fontWeight: "bold" }}
         >
-          Omawarden
-        </Text>
-      </View>
+          <Image
+            testID="nav-app-icon"
+            src={logo}
+            style={{
+              width: scaleLength(APP_ICON_SIZE, store.totalScale()),
+              height: scaleLength(APP_ICON_SIZE, store.totalScale()),
+              borderRadius: 6,
+            }}
+          />
+          <Text
+            testID="nav-app-name"
+            style={{ color: palette().menu.text, fontSize: store.type().lg, fontWeight: "bold" }}
+          >
+            Omawarden
+          </Text>
+        </View>
+      </TitleBar>
 
       {/* Middle: VAULTS, FOLDERS, and the conditional COLLECTIONS group below
           FOLDERS. VAULTS and FOLDERS always render so a sync cannot move the

@@ -1,4 +1,4 @@
-import { effect, signal } from "nsh";
+import { effect, platform, signal } from "nsh";
 import { Application, isAvailable, Tray, Window, type WindowRef } from "nsh/desktop";
 import * as store from "./appStore";
 import { buildTrayOptions, type TrayHandlers } from "./tray";
@@ -8,6 +8,23 @@ export interface TrayWindow {
   state(): { visible: boolean } | null;
   hide(): void;
   focus(): void;
+}
+
+/** The part of a window that accepts title-bar configuration. */
+export interface TitleBarWindow {
+  set(attributes: { titleBar: { style: "default" | "hidden" } }): void;
+}
+
+/**
+ * Enables a hidden title bar on macOS so `<TitleBar>` owns the top row and
+ * pads around the traffic lights; leaves Linux and other platforms on the
+ * system default so tiling WMs like Hyprland stay borderless without CSD
+ * window buttons.
+ */
+export function configureWindowTitleBar(win: TitleBarWindow | null, os: string): void {
+  if (win && os === "macos") {
+    win.set({ titleBar: { style: "hidden" } });
+  }
 }
 
 /** The part of `Application` that delivers OS reopen requests. */
@@ -149,6 +166,11 @@ export function installTray(): void {
   // unsubscribe with the enclosing reactive owner, so sharing the tray effect
   // caused the first `phase`/`state` update to unregister `closePress`.
   bindCloseToTray(mainWindow);
+
+  // Configure a hidden title bar on macOS only; Linux stays on the default.
+  effect(() => {
+    configureWindowTitleBar(mainWindow(), platform.os);
+  });
 
   // If the OS/WM brings the window back outside our tray/reopen paths,
   // clear the hidden flag so the next tray click hides it again.
