@@ -9,9 +9,10 @@ use serde_json::json;
 use crate::diagnostics::{LogLevel, push_log};
 use crate::host::Host;
 use crate::{
-    ActionOutcomeView, AppPhase, AuthActionInput, AuthKind, MockState, TwoFactorChallengeView,
-    TwoFactorProviderView, VaultFilterInput, VaultSnapshotView, config_manager, daemon,
-    default_two_factor_providers, ensure_app_daemon_running, load_config, vault, with_mock,
+    ActionOutcomeView, AppPhase, AuthActionInput, AuthKind, KeychainReadinessStateView,
+    KeychainReadinessView, MockState, TwoFactorChallengeView, TwoFactorProviderView,
+    VaultFilterInput, VaultSnapshotView, config_manager, daemon, default_two_factor_providers,
+    ensure_app_daemon_running, load_config, vault, with_mock,
 };
 
 /// The authentication capabilities the bridge exposes.
@@ -216,6 +217,69 @@ fn snapshot_from_auth_result(
     snapshot
 }
 
+/// Builds an actionable macOS Keychain sign-in error when `readiness` is
+/// `Locked` or `InteractionNotAllowed`. Returns `None` on Linux or when ready.
+fn macos_keychain_sign_in_error(host: Host, readiness: &KeychainReadinessView) -> Option<String> {
+    if host != Host::MacOs {
+        return None;
+    }
+    match readiness.state {
+        KeychainReadinessStateView::Ready | KeychainReadinessStateView::Unsupported => None,
+        KeychainReadinessStateView::Locked => {
+            let status_tag = match readiness.os_status {
+                Some(code) if !readiness.detail.contains(&format!("OSStatus {code}")) => {
+                    format!(" ({})", omawarden::keyring::format_os_status(code))
+                }
+                _ => String::new(),
+            };
+            Some(format!(
+                "Failed to store access token in system keyring. {}{status_tag}",
+                readiness.detail
+            ))
+        }
+        KeychainReadinessStateView::InteractionNotAllowed => {
+            let code = readiness
+                .os_status
+                .unwrap_or(omawarden::keyring::ERR_SEC_INTERACTION_NOT_ALLOWED);
+            let status_tag = if readiness.detail.contains(&format!("OSStatus {code}")) {
+                String::new()
+            } else {
+                format!(" ({})", omawarden::keyring::format_os_status(code))
+            };
+            let cmd_hint = match &readiness.unlock_command {
+                Some(cmd) if !readiness.detail.contains(cmd) => {
+                    format!(" Unlock it in a terminal with: {cmd}")
+                }
+                _ => String::new(),
+            };
+            Some(format!(
+                "Failed to store access token in system keyring. {}{status_tag}{cmd_hint}",
+                readiness.detail
+            ))
+        }
+    }
+}
+
+/// Preserves an engine-provided macOS Keychain explanation verbatim, and
+/// enriches a bare generic keyring failure on macOS with live `Keychain Readiness`
+/// detail and `OSStatus`. Linux errors pass through unchanged.
+fn enrich_macos_keychain_auth_error(
+    host: Host,
+    error: String,
+    readiness: &KeychainReadinessView,
+) -> String {
+    if host != Host::MacOs {
+        return error;
+    }
+    if error.contains("macOS Keychain") || error.contains("OSStatus") {
+        return error;
+    }
+    if !error.to_ascii_lowercase().contains("keyring") {
+        return error;
+    }
+    macos_keychain_sign_in_error(host, readiness).unwrap_or(error)
+}
+
 /// Signs in through the real auth manager, starting the daemon first.
 fn real_authenticate(input: AuthActionInput) -> VaultSnapshotView {
     // The engine maps a launch failure into the authentication error, so the
@@ -223,7 +287,7 @@ fn real_authenticate(input: AuthActionInput) -> VaultSnapshotView {
     let _ = ensure_app_daemon_running();
 
     let auth = auth_manager();
-    let result = match input.kind {
+    let mut result = match input.kind {
         AuthKind::Password | AuthKind::TwoFactor | AuthKind::NewDevice => {
             let code = input.code.trim();
             let code = if code.is_empty() { None } else { Some(code) };
@@ -269,6 +333,16 @@ fn real_authenticate(input: AuthActionInput) -> VaultSnapshotView {
         };
         push_log(LogLevel::Info, "app:auth", &message);
     } else {
+        if let Some(error) = result.error.take() {
+            let host = Host::current();
+            let enriched = if host == Host::MacOs {
+                let readiness = crate::keychain::probe_readiness(host);
+                enrich_macos_keychain_auth_error(host, error, &readiness)
+            } else {
+                error
+            };
+            result.error = Some(enriched);
+        }
         push_log(
             LogLevel::Error,
             "app:auth",
@@ -331,6 +405,10 @@ fn mock_authenticate(state: &mut MockState, input: AuthActionInput) -> VaultSnap
                         new_device: false,
                     });
                 }
+            } else if let Some(keychain_error) =
+                macos_keychain_sign_in_error(state.host, &crate::keychain::mock_readiness(state))
+            {
+                state.error = Some(keychain_error);
             } else {
                 state.email = input.email.clone();
                 state.phase = AppPhase::Unlocked;
@@ -342,6 +420,10 @@ fn mock_authenticate(state: &mut MockState, input: AuthActionInput) -> VaultSnap
                 state.error = Some("Client ID and client secret are required.".to_string());
             } else if state.two_factor_required {
                 state.phase = AppPhase::TwoFactor;
+            } else if let Some(keychain_error) =
+                macos_keychain_sign_in_error(state.host, &crate::keychain::mock_readiness(state))
+            {
+                state.error = Some(keychain_error);
             } else {
                 state.phase = AppPhase::Unlocked;
             }
@@ -358,6 +440,10 @@ fn mock_authenticate(state: &mut MockState, input: AuthActionInput) -> VaultSnap
                 );
             } else if !fido2 && input.code.trim().is_empty() && input.new_device_otp.is_none() {
                 state.error = Some("Enter a verification code.".to_string());
+            } else if let Some(keychain_error) =
+                macos_keychain_sign_in_error(state.host, &crate::keychain::mock_readiness(state))
+            {
+                state.error = Some(keychain_error);
             } else {
                 state.phase = AppPhase::Unlocked;
                 state.two_factor = None;
@@ -440,4 +526,142 @@ fn mock_lock_or_logout(state: &mut MockState, logout: bool) -> VaultSnapshotView
         if logout { "signed out" } else { "vault locked" },
     );
     state.snapshot()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{KeychainReadinessStateView, KeychainReadinessView};
+
+    fn password_input() -> AuthActionInput {
+        AuthActionInput {
+            kind: AuthKind::Password,
+            email: "user@example.com".to_string(),
+            password: "correct horse battery staple".to_string(),
+            client_id: String::new(),
+            client_secret: String::new(),
+            code: String::new(),
+            provider: None,
+            new_device_otp: None,
+            remember_email: None,
+        }
+    }
+
+    fn locked_view(os_status: Option<i32>) -> KeychainReadinessView {
+        KeychainReadinessView {
+            state: KeychainReadinessStateView::Locked,
+            os_status,
+            detail: crate::keychain::LOCKED_DETAIL.to_string(),
+            unlock_command: Some(omawarden::keyring::MACOS_KEYCHAIN_UNLOCK_COMMAND.to_string()),
+        }
+    }
+
+    fn interaction_not_allowed_view() -> KeychainReadinessView {
+        KeychainReadinessView {
+            state: KeychainReadinessStateView::InteractionNotAllowed,
+            os_status: Some(omawarden::keyring::ERR_SEC_INTERACTION_NOT_ALLOWED),
+            detail: crate::keychain::INTERACTION_NOT_ALLOWED_DETAIL.to_string(),
+            unlock_command: Some(omawarden::keyring::MACOS_KEYCHAIN_UNLOCK_COMMAND.to_string()),
+        }
+    }
+
+    #[test]
+    fn enrich_preserves_engine_actionable_error_and_leaves_linux_unchanged() {
+        let engine_msg = "Failed to store access token in system keyring. macOS Keychain cannot prompt in a non-interactive background session (OSStatus -25308: User interaction is not allowed.). Unlock it in a terminal with: security unlock-keychain ~/Library/Keychains/login.keychain-db";
+        assert_eq!(
+            enrich_macos_keychain_auth_error(
+                Host::MacOs,
+                engine_msg.to_string(),
+                &interaction_not_allowed_view(),
+            ),
+            engine_msg
+        );
+
+        let generic = "Failed to store access token in system keyring.";
+        assert_eq!(
+            enrich_macos_keychain_auth_error(
+                Host::Linux,
+                generic.to_string(),
+                &interaction_not_allowed_view(),
+            ),
+            generic
+        );
+
+        let enriched_blocked = enrich_macos_keychain_auth_error(
+            Host::MacOs,
+            generic.to_string(),
+            &interaction_not_allowed_view(),
+        );
+        assert!(enriched_blocked.contains("OSStatus -25308"));
+        assert!(enriched_blocked.contains("non-interactive"));
+        assert!(enriched_blocked.contains(omawarden::keyring::MACOS_KEYCHAIN_UNLOCK_COMMAND));
+
+        let enriched_locked = enrich_macos_keychain_auth_error(
+            Host::MacOs,
+            generic.to_string(),
+            &locked_view(Some(omawarden::keyring::ERR_SEC_USER_CANCELED)),
+        );
+        assert!(enriched_locked.contains("locked"));
+        assert!(enriched_locked.contains("OSStatus -128"));
+    }
+
+    #[test]
+    fn mock_macos_sign_in_fails_with_actionable_error_and_sanitized_log_when_keychain_locked() {
+        let mut state = MockState {
+            host: Host::MacOs,
+            phase: AppPhase::Login,
+            keychain_readiness: Some(KeychainReadinessStateView::Locked),
+            keychain_os_status: Some(omawarden::keyring::ERR_SEC_USER_CANCELED),
+            ..Default::default()
+        };
+
+        let snapshot = mock_authenticate(&mut state, password_input());
+        assert_eq!(snapshot.phase, AppPhase::Login);
+        let error = snapshot.error.expect("expected locked keychain error");
+        assert!(error.contains("locked"));
+        assert!(error.contains("OSStatus -128"));
+        assert!(!error.contains("-25308"));
+        assert!(state.logs.iter().any(|line| {
+            line.contains("[ERROR]")
+                && line.contains("[app:auth]")
+                && line.contains("OSStatus -128")
+        }));
+    }
+
+    #[test]
+    fn mock_macos_sign_in_fails_with_25308_and_sanitized_log_in_background_session() {
+        let mut state = MockState {
+            host: Host::MacOs,
+            phase: AppPhase::Login,
+            keychain_readiness: Some(KeychainReadinessStateView::InteractionNotAllowed),
+            ..Default::default()
+        };
+
+        let snapshot = mock_authenticate(&mut state, password_input());
+        assert_eq!(snapshot.phase, AppPhase::Login);
+        let error = snapshot.error.expect("expected -25308 keychain error");
+        assert!(error.contains("OSStatus -25308"));
+        assert!(error.contains("non-interactive"));
+        assert!(error.contains(omawarden::keyring::MACOS_KEYCHAIN_UNLOCK_COMMAND));
+        assert!(state.logs.iter().any(|line| {
+            line.contains("[ERROR]")
+                && line.contains("[app:auth]")
+                && line.contains("OSStatus -25308")
+                && !line.contains("~/Library/")
+        }));
+    }
+
+    #[test]
+    fn mock_linux_sign_in_is_unchanged_regardless_of_keychain_readiness() {
+        let mut state = MockState {
+            host: Host::Linux,
+            phase: AppPhase::Login,
+            keychain_readiness: Some(KeychainReadinessStateView::InteractionNotAllowed),
+            ..Default::default()
+        };
+
+        let snapshot = mock_authenticate(&mut state, password_input());
+        assert_eq!(snapshot.phase, AppPhase::Unlocked);
+        assert_eq!(snapshot.error, None);
+    }
 }

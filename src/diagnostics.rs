@@ -20,8 +20,9 @@ use serde_json::{Value, json};
 use crate::host::Host;
 use crate::polkit::{POLKIT_UNSUPPORTED_MACOS_REASON, PolkitReadiness, PolkitState};
 use crate::{
-    DependencyStatusView, HealthCheckView, HealthSnapshotView, PackageStatusView, ReleaseNotesView,
-    UpdateStatusView, daemon, load_config, sanitize_server_url, with_mock,
+    DependencyStatusView, HealthCheckView, HealthSnapshotView, KeychainReadinessStateView,
+    KeychainReadinessView, PackageStatusView, ReleaseNotesView, UpdateStatusView, daemon,
+    load_config, sanitize_server_url, with_mock,
 };
 
 /// The diagnostics capabilities the bridge exposes.
@@ -110,7 +111,10 @@ impl DiagnosticsEngine for Mock {
     }
 
     fn health(&self) -> HealthSnapshotView {
-        with_mock(|state| mock_health(state.host, &state.settings.server_url))
+        with_mock(|state| {
+            let keychain_readiness = crate::keychain::mock_readiness(state);
+            mock_health(state.host, &state.settings.server_url, &keychain_readiness)
+        })
     }
 
     fn updates(&self, _force: bool) -> Pin<Box<dyn Future<Output = UpdateStatusView>>> {
@@ -374,8 +378,11 @@ fn mock_dependencies(
 
 /// The real health snapshot.
 fn real_health() -> HealthSnapshotView {
+    let host = Host::current();
     let config = load_config();
     let status = check_system_health(&config.server_url);
+    let keychain_readiness = crate::keychain::probe_readiness(host);
+    let keyring_ok = keyring_health_ok(host, status.keyring_available, &keychain_readiness);
     let memory_locked = daemon(json!({ "action": "ping", "touch": false }))
         .and_then(|value| value.get("memory_locked").and_then(|value| value.as_bool()))
         .unwrap_or(false);
@@ -395,9 +402,10 @@ fn real_health() -> HealthSnapshotView {
         },
     ];
     checks.extend(provider_rows(
-        Host::current(),
+        host,
         status.keyring_available,
         status.clipboard_available,
+        &keychain_readiness,
     ));
     checks.push(HealthCheckView {
         name: "Memory Locked".to_string(),
@@ -412,7 +420,7 @@ fn real_health() -> HealthSnapshotView {
         engine_installed: status.installed,
         engine_version: status.version.unwrap_or_default(),
         server_reachable: status.server_reachable,
-        keyring_available: status.keyring_available,
+        keyring_available: keyring_ok,
         clipboard_available: status.clipboard_available,
         memory_locked,
         checks,
@@ -420,27 +428,99 @@ fn real_health() -> HealthSnapshotView {
     }
 }
 
+/// Whether the host keyring is healthy for Settings → Diagnose.
+///
+/// Linux reports the engine's `keyring_available` verbatim. macOS combines
+/// `Security.framework` availability with live `Keychain Readiness`.
+fn keyring_health_ok(
+    host: Host,
+    keyring_available: bool,
+    keychain_readiness: &KeychainReadinessView,
+) -> bool {
+    match host {
+        Host::Linux => keyring_available,
+        Host::MacOs => {
+            keyring_available && keychain_readiness.state == KeychainReadinessStateView::Ready
+        }
+    }
+}
+
+/// Formats the macOS Keychain health row from live `Keychain Readiness`.
+fn macos_keychain_health_row(
+    keyring_available: bool,
+    readiness: &KeychainReadinessView,
+) -> HealthCheckView {
+    if !keyring_available {
+        return HealthCheckView {
+            name: "macOS Keychain".to_string(),
+            ok: false,
+            detail: "Security.framework did not answer".to_string(),
+        };
+    }
+
+    let format_with_status = |prefix: &str, code: Option<i32>| -> String {
+        match code {
+            Some(status) if !readiness.detail.contains(&format!("OSStatus {status}")) => format!(
+                "{prefix} ({}) — {}",
+                omawarden::keyring::format_os_status(status),
+                readiness.detail
+            ),
+            _ => format!("{prefix} — {}", readiness.detail),
+        }
+    };
+
+    match readiness.state {
+        KeychainReadinessStateView::Ready => HealthCheckView {
+            name: "macOS Keychain".to_string(),
+            ok: true,
+            detail: format!("Ready — {}", readiness.detail),
+        },
+        KeychainReadinessStateView::Locked => HealthCheckView {
+            name: "macOS Keychain".to_string(),
+            ok: false,
+            detail: format_with_status("Locked", readiness.os_status),
+        },
+        KeychainReadinessStateView::InteractionNotAllowed => {
+            let code = readiness
+                .os_status
+                .or(Some(omawarden::keyring::ERR_SEC_INTERACTION_NOT_ALLOWED));
+            HealthCheckView {
+                name: "macOS Keychain".to_string(),
+                ok: false,
+                detail: format_with_status("Interaction not allowed", code),
+            }
+        }
+        KeychainReadinessStateView::Unsupported => HealthCheckView {
+            name: "macOS Keychain".to_string(),
+            ok: false,
+            detail: readiness.detail.clone(),
+        },
+    }
+}
+
 /// The keyring and clipboard rows, named for what this host really uses.
 ///
-/// The `ok` flags are the engine's values verbatim: the engine is the only
-/// thing that knows which provider resolved, so the app never re-derives
-/// availability from a tool it guesses at. Only the vocabulary changes.
+/// On Linux, the `ok` flags are the engine's values verbatim. On macOS, the
+/// keyring row surfaces live `Keychain Readiness` (`ready`, `locked`,
+/// `interactionNotAllowed`) with its `OSStatus` and actionable detail.
 fn provider_rows(
     host: Host,
     keyring_available: bool,
     clipboard_available: bool,
+    keychain_readiness: &KeychainReadinessView,
 ) -> Vec<HealthCheckView> {
-    let (keyring_name, keyring_present, keyring_missing) = match host {
-        Host::Linux => (
-            "Secret Service Keyring",
-            "secret-tool is available",
-            "secret-tool is missing",
-        ),
-        Host::MacOs => (
-            "macOS Keychain",
-            "Security.framework is available",
-            "Security.framework did not answer",
-        ),
+    let keyring_row = match host {
+        Host::Linux => HealthCheckView {
+            name: "Secret Service Keyring".to_string(),
+            ok: keyring_available,
+            detail: if keyring_available {
+                "secret-tool is available"
+            } else {
+                "secret-tool is missing"
+            }
+            .to_string(),
+        },
+        Host::MacOs => macos_keychain_health_row(keyring_available, keychain_readiness),
     };
     let (clipboard_name, clipboard_present, clipboard_missing) = match host {
         Host::Linux => (
@@ -455,16 +535,7 @@ fn provider_rows(
         ),
     };
     vec![
-        HealthCheckView {
-            name: keyring_name.to_string(),
-            ok: keyring_available,
-            detail: if keyring_available {
-                keyring_present
-            } else {
-                keyring_missing
-            }
-            .to_string(),
-        },
+        keyring_row,
         HealthCheckView {
             name: clipboard_name.to_string(),
             ok: clipboard_available,
@@ -479,7 +550,12 @@ fn provider_rows(
 }
 
 /// The mock health snapshot.
-pub(crate) fn mock_health(host: Host, server_url: &str) -> HealthSnapshotView {
+pub(crate) fn mock_health(
+    host: Host,
+    server_url: &str,
+    keychain_readiness: &KeychainReadinessView,
+) -> HealthSnapshotView {
+    let keyring_ok = keyring_health_ok(host, true, keychain_readiness);
     let mut checks = vec![
         HealthCheckView {
             name: "Engine Installed".to_string(),
@@ -492,7 +568,7 @@ pub(crate) fn mock_health(host: Host, server_url: &str) -> HealthSnapshotView {
             detail: sanitize_server_url(server_url),
         },
     ];
-    checks.extend(provider_rows(host, true, true));
+    checks.extend(provider_rows(host, true, true, keychain_readiness));
     checks.push(HealthCheckView {
         name: "Memory Locked".to_string(),
         ok: true,
@@ -502,7 +578,7 @@ pub(crate) fn mock_health(host: Host, server_url: &str) -> HealthSnapshotView {
         engine_installed: true,
         engine_version: env!("CARGO_PKG_VERSION").to_string(),
         server_reachable: true,
-        keyring_available: true,
+        keyring_available: keyring_ok,
         clipboard_available: true,
         memory_locked: true,
         checks,
@@ -1154,28 +1230,60 @@ mod tests {
         assert_eq!(packages, vec!["wl-clipboard".to_string()]);
     }
 
+    fn keychain_ready() -> KeychainReadinessView {
+        KeychainReadinessView {
+            state: KeychainReadinessStateView::Ready,
+            os_status: None,
+            detail: crate::keychain::READY_DETAIL.to_string(),
+            unlock_command: None,
+        }
+    }
+
+    fn keychain_locked(os_status: Option<i32>) -> KeychainReadinessView {
+        KeychainReadinessView {
+            state: KeychainReadinessStateView::Locked,
+            os_status,
+            detail: crate::keychain::LOCKED_DETAIL.to_string(),
+            unlock_command: Some(omawarden::keyring::MACOS_KEYCHAIN_UNLOCK_COMMAND.to_string()),
+        }
+    }
+
+    fn keychain_interaction_not_allowed() -> KeychainReadinessView {
+        KeychainReadinessView {
+            state: KeychainReadinessStateView::InteractionNotAllowed,
+            os_status: Some(omawarden::keyring::ERR_SEC_INTERACTION_NOT_ALLOWED),
+            detail: crate::keychain::INTERACTION_NOT_ALLOWED_DETAIL.to_string(),
+            unlock_command: Some(omawarden::keyring::MACOS_KEYCHAIN_UNLOCK_COMMAND.to_string()),
+        }
+    }
+
     #[test]
     fn each_host_names_its_own_keyring_and_clipboard() {
-        let linux = provider_rows(Host::Linux, true, true);
+        let unsupported = crate::keychain::unsupported_view();
+        let linux = provider_rows(Host::Linux, true, true, &unsupported);
         assert_eq!(linux[0].name, "Secret Service Keyring");
         assert_eq!(linux[0].detail, "secret-tool is available");
         assert_eq!(linux[1].name, "Wayland Clipboard");
         assert_eq!(linux[1].detail, "wl-copy is available");
 
-        let macos = provider_rows(Host::MacOs, true, true);
+        let macos = provider_rows(Host::MacOs, true, true, &keychain_ready());
         assert_eq!(macos[0].name, "macOS Keychain");
-        assert!(macos[0].detail.contains("Security.framework"));
+        assert!(macos[0].ok);
+        assert!(macos[0].detail.contains("Ready"));
+        assert!(macos[0].detail.contains("unlocked and ready"));
         assert_eq!(macos[1].name, "Clipboard");
         assert!(macos[1].detail.contains("pasteboard"));
     }
 
     #[test]
     fn an_unavailable_provider_is_reported_in_the_hosts_own_words() {
-        let linux = provider_rows(Host::Linux, false, false);
+        let unsupported = crate::keychain::unsupported_view();
+        let linux = provider_rows(Host::Linux, false, false, &unsupported);
         assert_eq!(linux[0].detail, "secret-tool is missing");
         assert_eq!(linux[1].detail, "wl-copy is missing");
 
-        let macos = provider_rows(Host::MacOs, false, false);
+        let macos = provider_rows(Host::MacOs, false, false, &keychain_ready());
+        assert!(!macos[0].ok);
         assert!(!macos[0].detail.contains("secret-tool"));
         assert!(!macos[1].detail.contains("wl-copy"));
         assert!(macos[0].detail.contains("Security.framework"));
@@ -1183,17 +1291,81 @@ mod tests {
     }
 
     #[test]
-    fn the_ok_flag_is_the_engines_value_verbatim() {
+    fn linux_ok_flag_is_the_engines_value_verbatim_regardless_of_keychain_readiness() {
+        let locked = keychain_locked(Some(-128));
         for (keyring, clipboard) in [(true, true), (true, false), (false, true), (false, false)] {
-            for host in [Host::Linux, Host::MacOs] {
-                let rows = provider_rows(host, keyring, clipboard);
-                assert_eq!(rows[0].ok, keyring, "{host:?} re-derived the keyring flag");
-                assert_eq!(
-                    rows[1].ok, clipboard,
-                    "{host:?} re-derived the clipboard flag"
-                );
-            }
+            let rows = provider_rows(Host::Linux, keyring, clipboard, &locked);
+            assert_eq!(rows[0].ok, keyring, "Linux re-derived the keyring flag");
+            assert_eq!(rows[1].ok, clipboard, "Linux re-derived the clipboard flag");
+            assert_eq!(rows[0].name, "Secret Service Keyring");
         }
+    }
+
+    #[test]
+    fn macos_keychain_row_reports_live_readiness_and_os_status() {
+        let ready = provider_rows(Host::MacOs, true, true, &keychain_ready());
+        assert!(ready[0].ok);
+        assert!(ready[0].detail.contains("Ready"));
+
+        let locked_no_code = provider_rows(Host::MacOs, true, true, &keychain_locked(None));
+        assert!(!locked_no_code[0].ok);
+        assert!(locked_no_code[0].detail.contains("Locked"));
+        assert!(locked_no_code[0].detail.contains("Unlock it"));
+
+        let locked_with_code = provider_rows(
+            Host::MacOs,
+            true,
+            true,
+            &keychain_locked(Some(omawarden::keyring::ERR_SEC_USER_CANCELED)),
+        );
+        assert!(!locked_with_code[0].ok);
+        assert!(locked_with_code[0].detail.contains("Locked"));
+        assert!(locked_with_code[0].detail.contains("OSStatus -128"));
+
+        let blocked = provider_rows(Host::MacOs, true, true, &keychain_interaction_not_allowed());
+        assert!(!blocked[0].ok);
+        assert!(blocked[0].detail.contains("Interaction not allowed"));
+        assert!(blocked[0].detail.contains("OSStatus -25308"));
+    }
+
+    #[test]
+    fn mock_health_reflects_live_macos_keychain_readiness_and_keeps_linux_unchanged() {
+        let macos_blocked = mock_health(
+            Host::MacOs,
+            "https://vault.example.com",
+            &keychain_interaction_not_allowed(),
+        );
+        assert!(!macos_blocked.keyring_available);
+        let kc_row = macos_blocked
+            .checks
+            .iter()
+            .find(|c| c.name == "macOS Keychain")
+            .unwrap();
+        assert!(!kc_row.ok);
+        assert!(kc_row.detail.contains("OSStatus -25308"));
+
+        let macos_ready = mock_health(Host::MacOs, "https://vault.example.com", &keychain_ready());
+        assert!(macos_ready.keyring_available);
+        let kc_row = macos_ready
+            .checks
+            .iter()
+            .find(|c| c.name == "macOS Keychain")
+            .unwrap();
+        assert!(kc_row.ok);
+
+        let linux = mock_health(
+            Host::Linux,
+            "https://vault.example.com",
+            &keychain_interaction_not_allowed(),
+        );
+        assert!(linux.keyring_available);
+        let linux_row = linux
+            .checks
+            .iter()
+            .find(|c| c.name == "Secret Service Keyring")
+            .unwrap();
+        assert!(linux_row.ok);
+        assert_eq!(linux_row.detail, "secret-tool is available");
     }
 
     #[test]
