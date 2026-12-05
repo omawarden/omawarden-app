@@ -237,10 +237,10 @@ fn real_dependencies() -> DependencyStatusView {
 
 /// The dependency rows this host actually needs.
 ///
-/// A macOS keyring and pasteboard are platform frameworks, not packages, so
-/// macOS lists neither `secret-tool` nor `wl-copy`; a working install would
-/// otherwise report two missing requirements it can never satisfy. The daemon
-/// is required on both, while `libfido2` and `polkit` are always optional.
+/// macOS uses native frameworks (`Security.framework`, pasteboard) and does not
+/// support Linux-only packages (`secret-tool`, `wl-copy`, `libfido2`, `polkit`),
+/// so macOS lists only the Omawarden daemon here alongside the macOS Keychain
+/// Readiness card. Linux lists the daemon plus required and optional packages.
 fn dependency_rows(
     host: Host,
     daemon: &PackageStatusView,
@@ -248,34 +248,23 @@ fn dependency_rows(
     probe: &dyn Fn(&str, &str, &str, bool) -> PackageStatusView,
 ) -> Vec<PackageStatusView> {
     let mut rows = vec![daemon.clone()];
-    if host == Host::Linux {
-        rows.push(probe(
-            "secret-tool",
-            "libsecret",
-            "Secret Service keyring bridge",
-            true,
-        ));
-        rows.push(probe("wl-copy", "wl-clipboard", "Wayland clipboard", true));
+    if host != Host::Linux {
+        return rows;
     }
-    let mut fido2 = probe(
+
+    rows.push(probe(
+        "secret-tool",
+        "libsecret",
+        "Secret Service keyring bridge",
+        true,
+    ));
+    rows.push(probe("wl-copy", "wl-clipboard", "Wayland clipboard", true));
+    rows.push(probe(
         "fido2-token",
         "libfido2",
         "FIDO2 security keys (optional)",
         false,
-    );
-    // The engine discovers keys by parsing `fido2-token -L` and requiring the
-    // device node to start with `/dev/hidraw`, and macOS has no such node: a
-    // macOS port would need IOKit's HID manager, not this CLI. So the row stays
-    // — hiding it would leave the Diagnose view quietly incomplete — but it
-    // says why no install can satisfy it, instead of reporting a missing
-    // package whose suggested fix does nothing.
-    if host == Host::MacOs {
-        fido2.unsupported = Some(
-            "The engine discovers security keys through /dev/hidraw, which macOS does not have."
-                .to_string(),
-        );
-    }
-    rows.push(fido2);
+    ));
 
     let mut polkit_row = probe(
         "pkcheck",
@@ -1026,11 +1015,14 @@ mod tests {
     }
 
     #[test]
-    fn macos_lists_neither_secret_tool_nor_wl_copy() {
+    fn macos_lists_only_the_daemon_and_omits_linux_only_packages() {
         let rows = dependency_rows(Host::MacOs, &daemon_row(), &polkit_ready(), &all_installed);
-        assert_eq!(row_names(&rows), vec!["omawarden", "libfido2", "polkit"]);
+        assert_eq!(row_names(&rows), vec!["omawarden"]);
         assert!(!rows.iter().any(|row| row.name == "libsecret"));
         assert!(!rows.iter().any(|row| row.name == "wl-clipboard"));
+        assert!(!rows.iter().any(|row| row.name == "libfido2"));
+        assert!(!rows.iter().any(|row| row.name == "polkit"));
+        assert!(missing_package_names(&rows).is_empty());
     }
 
     #[test]
@@ -1043,21 +1035,30 @@ mod tests {
     }
 
     #[test]
-    fn the_security_key_row_is_never_required() {
-        for host in [Host::Linux, Host::MacOs] {
-            let rows = dependency_rows(host, &daemon_row(), &polkit_ready(), &all_installed);
-            let key = rows.iter().find(|row| row.name == "libfido2").unwrap();
-            assert!(!key.required, "{host:?} made the optional row required");
-        }
+    fn the_security_key_row_is_optional_on_linux_and_hidden_on_macos() {
+        let linux_rows =
+            dependency_rows(Host::Linux, &daemon_row(), &polkit_ready(), &all_installed);
+        let key = linux_rows
+            .iter()
+            .find(|row| row.name == "libfido2")
+            .unwrap();
+        assert!(!key.required, "Linux made the optional row required");
+
+        let macos_rows =
+            dependency_rows(Host::MacOs, &daemon_row(), &polkit_ready(), &all_installed);
+        assert!(!macos_rows.iter().any(|row| row.name == "libfido2"));
     }
 
     #[test]
-    fn polkit_row_is_never_required_on_either_host() {
-        for host in [Host::Linux, Host::MacOs] {
-            let rows = dependency_rows(host, &daemon_row(), &polkit_ready(), &all_installed);
-            let polkit = rows.iter().find(|row| row.name == "polkit").unwrap();
-            assert!(!polkit.required, "{host:?} made polkit required");
-        }
+    fn polkit_row_is_optional_on_linux_and_hidden_on_macos() {
+        let linux_rows =
+            dependency_rows(Host::Linux, &daemon_row(), &polkit_ready(), &all_installed);
+        let polkit = linux_rows.iter().find(|row| row.name == "polkit").unwrap();
+        assert!(!polkit.required, "Linux made polkit required");
+
+        let macos_rows =
+            dependency_rows(Host::MacOs, &daemon_row(), &polkit_ready(), &all_installed);
+        assert!(!macos_rows.iter().any(|row| row.name == "polkit"));
     }
 
     #[test]
@@ -1156,40 +1157,6 @@ mod tests {
         assert!(unregistered_no_bundle.status_note.is_some());
         assert!(!unregistered_no_bundle.can_register_policy);
         assert!(missing_package_names(&unregistered_no_bundle_rows).is_empty());
-    }
-
-    #[test]
-    fn macos_marks_polkit_row_unsupported_and_excludes_from_missing_packages() {
-        let rows = dependency_rows(Host::MacOs, &daemon_row(), &polkit_ready(), &all_installed);
-        let polkit = rows.iter().find(|row| row.name == "polkit").unwrap();
-        assert!(!polkit.required);
-        assert!(!polkit.installed);
-        assert!(
-            polkit
-                .unsupported
-                .as_deref()
-                .unwrap()
-                .contains("Linux Polkit")
-        );
-        assert!(!polkit.can_register_policy);
-        assert!(missing_package_names(&rows).is_empty());
-    }
-
-    /// The row stays on macOS, and says why installing it would not help.
-    ///
-    /// Hiding it would make the Diagnose view quietly incomplete, and reporting
-    /// it as merely missing would tell the user to install a package that
-    /// changes nothing: the engine looks for `/dev/hidraw`, which macOS does
-    /// not have.
-    #[test]
-    fn macos_marks_the_security_key_row_unsupported_rather_than_missing() {
-        let rows = dependency_rows(Host::MacOs, &daemon_row(), &polkit_ready(), &all_installed);
-        let key = rows.iter().find(|row| row.name == "libfido2").unwrap();
-        assert!(
-            key.unsupported.is_some(),
-            "macOS left the FIDO2 row looking installable"
-        );
-        assert!(key.unsupported.as_deref().unwrap().contains("/dev/hidraw"));
     }
 
     #[test]

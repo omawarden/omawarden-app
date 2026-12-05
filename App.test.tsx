@@ -353,19 +353,19 @@ test("dependency check hides register button when no bundled polkit policy exist
   expect(app.enabled("id:install-dependencies")).toBe(false);
 });
 
-test("dependency check marks polkit unsupported on macOS", async () => {
+test("dependency check hides Linux-only libfido2 and polkit rows on macOS", async () => {
   const app = await openMock({
     phase: "dependencyCheck",
     host: "macos",
   });
 
-  expect(app.shows("id:dependency-polkit")).toBe(true);
-  expect(app.shows("id:dependency-unsupported-polkit")).toBe(true);
+  expect(app.shows("id:dependency-omawarden")).toBe(true);
+  expect(app.shows("id:dependency-libsecret")).toBe(false);
+  expect(app.shows("id:dependency-wl-clipboard")).toBe(false);
+  expect(app.shows("id:dependency-libfido2")).toBe(false);
+  expect(app.shows("id:dependency-polkit")).toBe(false);
   expect(app.shows("id:register-polkit-policy")).toBe(false);
   expect(app.shows("id:keychain-readiness-card")).toBe(false);
-  expect(
-    app.texts().some((text) => text.includes("Linux Polkit")),
-  ).toBe(true);
 });
 
 test("macOS ready keychain skips the startup dependency check with no banner", async () => {
@@ -449,6 +449,33 @@ test("macOS background session hides Unlock Keychain, offers Copy Command, and a
     }),
   );
   await app.press("id:recheck-dependencies");
+  await app.waitFor("id:auth-view-login");
+  expect(app.shows("id:dependency-check-view")).toBe(false);
+});
+
+test("macOS interactionNotAllowed keychain supports in-app password unlock and advances to login", async () => {
+  const app = await openMock({
+    host: "macos",
+    phase: "login",
+    keychainReadiness: "interactionNotAllowed",
+    keychainUnlockResult: "ready",
+  });
+
+  expect(app.shows("id:dependency-check-view")).toBe(true);
+  expect(app.shows("id:keychain-readiness-card")).toBe(true);
+  expect(app.shows("id:keychain-unlock-password")).toBe(true);
+  expect(app.shows("id:unlock-macos-keychain-password")).toBe(true);
+  expect(app.shows("id:dependency-libfido2")).toBe(false);
+  expect(app.shows("id:dependency-polkit")).toBe(false);
+
+  // Submitting empty password stays on the gate with validation toast.
+  await app.press("id:unlock-macos-keychain-password");
+  await app.waitFor("text:Enter your macOS login password to unlock the login Keychain.");
+  expect(app.shows("id:dependency-check-view")).toBe(true);
+
+  // Entering the macOS login password unlocks Keychain and advances automatically.
+  await app.type("id:keychain-unlock-password", "macos-login-secret");
+  await app.press("id:unlock-macos-keychain-password");
   await app.waitFor("id:auth-view-login");
   expect(app.shows("id:dependency-check-view")).toBe(false);
 });

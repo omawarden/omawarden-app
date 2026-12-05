@@ -1,4 +1,5 @@
 import { Text, View } from "nsh";
+import { Input } from "nsh/base";
 import * as store from "../store/appStore";
 import { textOnTint, tint } from "../theme/palette";
 import { Icon } from "./Icon";
@@ -184,6 +185,46 @@ export function DependencyCheckView() {
                 </View>
               </View>
 
+              <If when={keychainInteractionBlocked()}>
+                {() => (
+                  <View style={{ gap: 8 }}>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                      <Input
+                        testID="keychain-unlock-password"
+                        value={store.keychainUnlockPassword()}
+                        placeholder="macOS login password"
+                        masked
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        readonly={store.keychainUnlocking()}
+                        submitBehavior="submit"
+                        onChange={({ value }) => store.keychainUnlockPassword.set(value)}
+                        onSubmit={() => store.unlockMacosKeychainWithPassword()}
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          backgroundColor: palette().popups.background,
+                          borderColor: palette().popups.border,
+                          borderWidth: 1,
+                          borderRadius: 6,
+                          paddingHorizontal: 10,
+                          paddingVertical: 7,
+                          color: palette().popups.text,
+                          fontSize: store.type().base,
+                        }}
+                      />
+                      <ActionButton
+                        label={store.keychainUnlocking() ? "Unlocking…" : "Unlock Keychain"}
+                        testID="unlock-macos-keychain-password"
+                        tone="primary"
+                        disabled={store.keychainUnlocking()}
+                        onPress={store.unlockMacosKeychainWithPassword}
+                      />
+                    </View>
+                  </View>
+                )}
+              </If>
+
               <If when={keychainInteractionBlocked() && Boolean(keychain()?.unlockCommand)}>
                 {() => (
                   <View
@@ -227,7 +268,6 @@ export function DependencyCheckView() {
                     <ActionButton
                       label="Copy Command"
                       testID="copy-keychain-unlock-command"
-                      tone="primary"
                       onPress={store.copyKeychainUnlockCommand}
                     />
                   )}
