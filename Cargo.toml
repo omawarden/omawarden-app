@@ -17,11 +17,12 @@ nsh-base = "0.8.1"
 # this commit, and the app compares every external daemon against it. Update
 # the comment and the revision together. scripts/check_engine_pin.sh enforces it.
 #
-# `fd1d058` advances the pin past `e20c0ca` (#38) to include #39: passive macOS
+# `45582e6` advances the pin past `e20c0ca` (#38) to include #39: passive macOS
 # Keychain Readiness probing (`probe_macos_keychain_readiness`, `KeychainReadiness`,
 # `KeychainReadinessState`), explicit `Aqua` Keychain unlock (`unlock_macos_keychain`),
-# `MACOS_KEYCHAIN_UNLOCK_COMMAND`, sanitized `OSStatus` logging/descriptions, and
-# automatic ACL-mismatch recovery on `SecItemUpdate` (`-25244` / `-25293`).
+# `MACOS_KEYCHAIN_UNLOCK_COMMAND`, sanitized `OSStatus` logging/descriptions (including
+# passive locked-keychain bailouts), and automatic ACL-mismatch recovery on
+# `SecItemUpdate` (`-25244` / `-25293`).
 #
 # The pin also carries the engine's move to omawarden/omawarden (the old
 # `a1af37c` revision does not exist after the repository move) and the workspace
@@ -35,7 +36,7 @@ nsh-base = "0.8.1"
 # string), the organization write path, Attachment V2, collections, import and
 # export. None of it changes what this app calls; `cargo check` and
 # `mise run test` are the guard.
-omawarden = { package = "omawarden-engine", git = "https://github.com/omawarden/omawarden.git", rev = "fd1d0583c6ccd0d85ed13241908395dc9fa3bea2" }
+omawarden = { package = "omawarden-engine", git = "https://github.com/omawarden/omawarden.git", rev = "45582e68d39435d745ddc6a1d29795978de83342" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 base64 = "0.22"

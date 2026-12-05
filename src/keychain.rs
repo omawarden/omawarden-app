@@ -106,6 +106,26 @@ pub(crate) fn unsupported_view() -> KeychainReadinessView {
     }
 }
 
+/// Returns `readiness.detail`, appending the formatted `OSStatus` when one is
+/// applicable (defaulting to `-25308` for `InteractionNotAllowed`) and not
+/// already present in `detail`.
+pub(crate) fn format_readiness_detail_with_os_status(readiness: &KeychainReadinessView) -> String {
+    let code = match readiness.state {
+        KeychainReadinessStateView::InteractionNotAllowed => readiness
+            .os_status
+            .or(Some(ERR_SEC_INTERACTION_NOT_ALLOWED)),
+        _ => readiness.os_status,
+    };
+    match code {
+        Some(status) if !readiness.detail.contains(&format!("OSStatus {status}")) => format!(
+            "{} ({})",
+            readiness.detail,
+            omawarden::keyring::format_os_status(status)
+        ),
+        _ => readiness.detail.clone(),
+    }
+}
+
 /// Whether startup must pause on the Dependency Check gate for `host` and `readiness`.
 ///
 /// Only macOS `locked` and `interactionNotAllowed` states gate startup.

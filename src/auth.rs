@@ -225,36 +225,18 @@ fn macos_keychain_sign_in_error(host: Host, readiness: &KeychainReadinessView) -
     }
     match readiness.state {
         KeychainReadinessStateView::Ready | KeychainReadinessStateView::Unsupported => None,
-        KeychainReadinessStateView::Locked => {
-            let status_tag = match readiness.os_status {
-                Some(code) if !readiness.detail.contains(&format!("OSStatus {code}")) => {
-                    format!(" ({})", omawarden::keyring::format_os_status(code))
-                }
-                _ => String::new(),
-            };
-            Some(format!(
-                "Failed to store access token in system keyring. {}{status_tag}",
-                readiness.detail
-            ))
-        }
-        KeychainReadinessStateView::InteractionNotAllowed => {
-            let code = readiness
-                .os_status
-                .unwrap_or(omawarden::keyring::ERR_SEC_INTERACTION_NOT_ALLOWED);
-            let status_tag = if readiness.detail.contains(&format!("OSStatus {code}")) {
-                String::new()
-            } else {
-                format!(" ({})", omawarden::keyring::format_os_status(code))
-            };
-            let cmd_hint = match &readiness.unlock_command {
-                Some(cmd) if !readiness.detail.contains(cmd) => {
+        KeychainReadinessStateView::Locked | KeychainReadinessStateView::InteractionNotAllowed => {
+            let detail = crate::keychain::format_readiness_detail_with_os_status(readiness);
+            let cmd_hint = match (readiness.state, &readiness.unlock_command) {
+                (KeychainReadinessStateView::InteractionNotAllowed, Some(cmd))
+                    if !detail.contains(cmd) =>
+                {
                     format!(" Unlock it in a terminal with: {cmd}")
                 }
                 _ => String::new(),
             };
             Some(format!(
-                "Failed to store access token in system keyring. {}{status_tag}{cmd_hint}",
-                readiness.detail
+                "Failed to store access token in system keyring. {detail}{cmd_hint}"
             ))
         }
     }
@@ -385,6 +367,18 @@ fn real_lock_or_logout(logout: bool) -> VaultSnapshotView {
     vault::real_snapshot(VaultFilterInput::default())
 }
 
+/// Finishes a mock sign-in transition, surfacing a macOS Keychain error when
+/// the Keychain is locked or non-interactive instead of unlocking the vault.
+fn complete_mock_sign_in(state: &mut MockState, on_ready: impl FnOnce(&mut MockState)) {
+    if let Some(keychain_error) =
+        macos_keychain_sign_in_error(state.host, &crate::keychain::mock_readiness(state))
+    {
+        state.error = Some(keychain_error);
+    } else {
+        on_ready(state);
+    }
+}
+
 /// Applies the mock's sign-in transitions.
 fn mock_authenticate(state: &mut MockState, input: AuthActionInput) -> VaultSnapshotView {
     state.error = None;
@@ -405,14 +399,12 @@ fn mock_authenticate(state: &mut MockState, input: AuthActionInput) -> VaultSnap
                         new_device: false,
                     });
                 }
-            } else if let Some(keychain_error) =
-                macos_keychain_sign_in_error(state.host, &crate::keychain::mock_readiness(state))
-            {
-                state.error = Some(keychain_error);
             } else {
-                state.email = input.email.clone();
-                state.phase = AppPhase::Unlocked;
-                state.settings.email = input.email.clone();
+                complete_mock_sign_in(state, |state| {
+                    state.email = input.email.clone();
+                    state.phase = AppPhase::Unlocked;
+                    state.settings.email = input.email.clone();
+                });
             }
         }
         AuthKind::ApiKey => {
@@ -420,12 +412,10 @@ fn mock_authenticate(state: &mut MockState, input: AuthActionInput) -> VaultSnap
                 state.error = Some("Client ID and client secret are required.".to_string());
             } else if state.two_factor_required {
                 state.phase = AppPhase::TwoFactor;
-            } else if let Some(keychain_error) =
-                macos_keychain_sign_in_error(state.host, &crate::keychain::mock_readiness(state))
-            {
-                state.error = Some(keychain_error);
             } else {
-                state.phase = AppPhase::Unlocked;
+                complete_mock_sign_in(state, |state| {
+                    state.phase = AppPhase::Unlocked;
+                });
             }
         }
         AuthKind::TwoFactor | AuthKind::NewDevice => {
@@ -440,13 +430,11 @@ fn mock_authenticate(state: &mut MockState, input: AuthActionInput) -> VaultSnap
                 );
             } else if !fido2 && input.code.trim().is_empty() && input.new_device_otp.is_none() {
                 state.error = Some("Enter a verification code.".to_string());
-            } else if let Some(keychain_error) =
-                macos_keychain_sign_in_error(state.host, &crate::keychain::mock_readiness(state))
-            {
-                state.error = Some(keychain_error);
             } else {
-                state.phase = AppPhase::Unlocked;
-                state.two_factor = None;
+                complete_mock_sign_in(state, |state| {
+                    state.phase = AppPhase::Unlocked;
+                    state.two_factor = None;
+                });
             }
         }
         AuthKind::Unlock => {

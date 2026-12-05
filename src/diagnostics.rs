@@ -446,54 +446,54 @@ fn keyring_health_ok(
 }
 
 /// Formats the macOS Keychain health row from live `Keychain Readiness`.
+///
+/// Matches `readiness.state` first because on real macOS `is_available()` is
+/// derived from `probe_readiness().is_ready()`, which is `false` whenever the
+/// Keychain is `Locked` or `InteractionNotAllowed`.
 fn macos_keychain_health_row(
     keyring_available: bool,
     readiness: &KeychainReadinessView,
 ) -> HealthCheckView {
-    if !keyring_available {
-        return HealthCheckView {
-            name: "macOS Keychain".to_string(),
-            ok: false,
-            detail: "Security.framework did not answer".to_string(),
-        };
-    }
-
-    let format_with_status = |prefix: &str, code: Option<i32>| -> String {
-        match code {
-            Some(status) if !readiness.detail.contains(&format!("OSStatus {status}")) => format!(
-                "{prefix} ({}) — {}",
-                omawarden::keyring::format_os_status(status),
-                readiness.detail
-            ),
-            _ => format!("{prefix} — {}", readiness.detail),
-        }
-    };
-
     match readiness.state {
-        KeychainReadinessStateView::Ready => HealthCheckView {
-            name: "macOS Keychain".to_string(),
-            ok: true,
-            detail: format!("Ready — {}", readiness.detail),
-        },
+        KeychainReadinessStateView::Ready => {
+            if keyring_available {
+                HealthCheckView {
+                    name: "macOS Keychain".to_string(),
+                    ok: true,
+                    detail: format!("Ready — {}", readiness.detail),
+                }
+            } else {
+                HealthCheckView {
+                    name: "macOS Keychain".to_string(),
+                    ok: false,
+                    detail: "Security.framework did not answer".to_string(),
+                }
+            }
+        }
         KeychainReadinessStateView::Locked => HealthCheckView {
             name: "macOS Keychain".to_string(),
             ok: false,
-            detail: format_with_status("Locked", readiness.os_status),
+            detail: format!(
+                "Locked — {}",
+                crate::keychain::format_readiness_detail_with_os_status(readiness)
+            ),
         },
-        KeychainReadinessStateView::InteractionNotAllowed => {
-            let code = readiness
-                .os_status
-                .or(Some(omawarden::keyring::ERR_SEC_INTERACTION_NOT_ALLOWED));
-            HealthCheckView {
-                name: "macOS Keychain".to_string(),
-                ok: false,
-                detail: format_with_status("Interaction not allowed", code),
-            }
-        }
+        KeychainReadinessStateView::InteractionNotAllowed => HealthCheckView {
+            name: "macOS Keychain".to_string(),
+            ok: false,
+            detail: format!(
+                "Interaction not allowed — {}",
+                crate::keychain::format_readiness_detail_with_os_status(readiness)
+            ),
+        },
         KeychainReadinessStateView::Unsupported => HealthCheckView {
             name: "macOS Keychain".to_string(),
             ok: false,
-            detail: readiness.detail.clone(),
+            detail: if keyring_available {
+                readiness.detail.clone()
+            } else {
+                "Security.framework did not answer".to_string()
+            },
         },
     }
 }
@@ -1326,6 +1326,46 @@ mod tests {
         assert!(!blocked[0].ok);
         assert!(blocked[0].detail.contains("Interaction not allowed"));
         assert!(blocked[0].detail.contains("OSStatus -25308"));
+    }
+
+    #[test]
+    fn macos_keychain_row_reports_live_readiness_when_keyring_available_is_false() {
+        let locked_no_code = provider_rows(Host::MacOs, false, true, &keychain_locked(None));
+        assert!(!locked_no_code[0].ok);
+        assert!(locked_no_code[0].detail.contains("Locked"));
+        assert!(locked_no_code[0].detail.contains("Unlock it"));
+        assert!(!locked_no_code[0].detail.contains("did not answer"));
+
+        let locked_with_code = provider_rows(
+            Host::MacOs,
+            false,
+            true,
+            &keychain_locked(Some(omawarden::keyring::ERR_SEC_USER_CANCELED)),
+        );
+        assert!(!locked_with_code[0].ok);
+        assert!(locked_with_code[0].detail.contains("Locked"));
+        assert!(locked_with_code[0].detail.contains("OSStatus -128"));
+        assert!(!locked_with_code[0].detail.contains("did not answer"));
+
+        let blocked = provider_rows(
+            Host::MacOs,
+            false,
+            true,
+            &keychain_interaction_not_allowed(),
+        );
+        assert!(!blocked[0].ok);
+        assert!(blocked[0].detail.contains("Interaction not allowed"));
+        assert!(blocked[0].detail.contains("OSStatus -25308"));
+        assert!(!blocked[0].detail.contains("did not answer"));
+
+        let unsupported = provider_rows(
+            Host::MacOs,
+            false,
+            true,
+            &crate::keychain::unsupported_view(),
+        );
+        assert!(!unsupported[0].ok);
+        assert!(unsupported[0].detail.contains("Security.framework"));
     }
 
     #[test]
