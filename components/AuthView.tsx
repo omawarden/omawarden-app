@@ -44,7 +44,7 @@ function setPasswordField(ref: InputRef | null): void {
 /**
  * The three ways into the vault share one column and one header shape, as the
  * plugin's do: the app's logo for a login, a lock glyph for the locked vault,
- * the action's name, and the account or server the action applies to.
+ * the action's name, the server address, and (when locked) the signed-in account.
  *
  * Logging in is two steps here, which the plugin does not do: the credentials
  * step takes the server, the method and the first factor, and the second step
@@ -96,13 +96,12 @@ export function AuthView(props: { mode: AuthMode }) {
           >
             {title()}
           </Text>
-          {loginLike() ? (
-            <LoginServerRow editable={!secondFactor()} />
-          ) : (
+          <LoginServerRow editable={loginLike() && !secondFactor()} />
+          {!loginLike() ? (
             <Text style={{ color: palette().muted, fontSize: store.type().sm, textAlign: "center" }}>
               Logged in as {snap().email || "your account"}
             </Text>
-          )}
+          ) : null}
         </View>
 
         {store.authError() ? (
@@ -140,7 +139,7 @@ export function AuthView(props: { mode: AuthMode }) {
   );
 }
 
-/** The server the login will talk to, with the chip that opens its panel. */
+/** The server the auth screen applies to, with the chip that opens its panel on login. */
 function LoginServerRow(props: { editable: boolean }) {
   const palette = store.palette;
   const snap = store.snapshot;
@@ -158,9 +157,11 @@ function LoginServerRow(props: { editable: boolean }) {
       }}
     >
       <Text
+        testID="auth-server-url"
         style={{
           color: palette().muted,
           fontSize: store.type().sm,
+          textAlign: "center",
           userSelect: "text",
         }}
       >

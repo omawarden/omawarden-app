@@ -812,7 +812,13 @@ test("locked vault offers quick unlock and master password unlock", async () => 
   });
 
   expect(app.shows("id:auth-view-locked")).toBe(true);
-  expect(app.texts()).toContain("Logged in as vault@example.com");
+  expect(app.shows("id:auth-server-url")).toBe(true);
+  expect(app.shows("id:login-server-chip")).toBe(false);
+  const texts = app.texts();
+  const serverIndex = texts.indexOf("https://vault.example.com");
+  const emailIndex = texts.indexOf("Logged in as vault@example.com");
+  expect(serverIndex).toBeGreaterThanOrEqual(0);
+  expect(emailIndex).toBeGreaterThan(serverIndex);
   expect(app.shows("id:quick-unlock")).toBe(true);
 
   await app.press("id:quick-unlock");
@@ -851,6 +857,9 @@ test("locked vault unlocks with the master password and can log out", async () =
   });
 
   expect(app.shows("id:quick-unlock")).toBe(false);
+  expect(app.shows("id:auth-server-url")).toBe(true);
+  expect(app.shows("id:login-server-chip")).toBe(false);
+  expect(app.texts()).toContain("https://vault.bitwarden.com");
 
   await app.type("id:unlock-password", "master-password");
   await app.press("id:unlock-submit");
