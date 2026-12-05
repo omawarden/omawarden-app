@@ -2836,6 +2836,171 @@ test("integration: unlock, auth failure, diagnose, filter, and copy report", asy
   expect(report).not.toContain("[omawarden:daemon]");
 });
 
+test("macOS Settings → Diagnose reports live Keychain Readiness and includes OSStatus in Diagnostic Report", async () => {
+  const app = await openMock({
+    host: "macos",
+    phase: "unlocked",
+    items: [LOGIN_ITEM],
+    keychainReadiness: "ready",
+  });
+
+  await app.press("id:open-settings");
+  await app.press("id:settings-tab-diagnose");
+  expect(app.shows("id:settings-diagnose")).toBe(true);
+  expect(app.texts()).toContain("macOS Keychain");
+  expect(app.texts().some((text) => text.includes("Ready — macOS login Keychain is unlocked and ready."))).toBe(true);
+
+  // Mid-session lock in an interactive session -> Diagnose reflects locked state.
+  OmawardenBridge.configureMockState(
+    JSON.stringify({
+      host: "macos",
+      phase: "unlocked",
+      items: [LOGIN_ITEM],
+      keychainReadiness: "locked",
+      keychainOsStatus: -128,
+    }),
+  );
+  await app.press("text:Close");
+  await app.press("id:open-settings");
+  await app.press("id:settings-tab-diagnose");
+  expect(app.texts()).toContain("FAIL");
+  expect(app.texts().some((text) => text.includes("Locked") && text.includes("OSStatus -128"))).toBe(true);
+
+  // Mid-session non-interactive background session -> Refresh Health + Diagnose + Diagnostic Report carry -25308.
+  OmawardenBridge.configureMockState(
+    JSON.stringify({
+      host: "macos",
+      phase: "unlocked",
+      items: [LOGIN_ITEM],
+      keychainReadiness: "interactionNotAllowed",
+    }),
+  );
+  await app.press("id:settings-tab-logs");
+  await app.press("id:refresh-health");
+  await app.press("id:settings-tab-diagnose");
+  expect(app.texts()).toContain("FAIL");
+  expect(
+    app.texts().some((text) => text.includes("Interaction not allowed") && text.includes("OSStatus -25308")),
+  ).toBe(true);
+
+  await app.press("id:settings-tab-logs");
+  await app.press("id:copy-diagnostics");
+  expect(app.texts()).toContain("Copied diagnostic report to clipboard.");
+
+  const snapshot = OmawardenBridge.getSettings();
+  const report = buildDiagnosticReport({
+    diagnostics: snapshot.diagnostics,
+    health: snapshot.health,
+    generatedAt: "2026-12-05T12:00:00.000Z",
+  });
+  expect(report).toContain("- macOS Keychain: FAIL — Interaction not allowed");
+  expect(report).toContain("OSStatus -25308");
+});
+
+test("mid-session macOS Keychain failure surfaces actionable auth error and records sanitized OSStatus in Log Viewer", async () => {
+  const app = await openMock({
+    host: "macos",
+    phase: "login",
+    items: [LOGIN_ITEM],
+    keychainReadiness: "ready",
+  });
+
+  expect(app.shows("id:auth-view-login")).toBe(true);
+  await app.type("id:login-email", "user@example.com");
+  await app.type("id:login-password", "correct horse battery staple");
+
+  // 1. Keychain locks mid-session (interactive Aqua session).
+  OmawardenBridge.configureMockState(
+    JSON.stringify({
+      host: "macos",
+      phase: "login",
+      items: [LOGIN_ITEM],
+      keychainReadiness: "locked",
+      keychainOsStatus: -128,
+    }),
+  );
+  await app.press("id:login-submit");
+  await app.waitFor("id:auth-error-banner");
+  expect(app.shows("id:auth-view-login")).toBe(true);
+  expect(
+    app.texts().some((text) => text.includes("locked") && text.includes("OSStatus -128")),
+  ).toBe(true);
+
+  // 2. Non-interactive background session (-25308).
+  OmawardenBridge.configureMockState(
+    JSON.stringify({
+      host: "macos",
+      phase: "login",
+      items: [LOGIN_ITEM],
+      keychainReadiness: "interactionNotAllowed",
+    }),
+  );
+  await app.press("id:login-submit");
+  await app.waitFor("id:auth-error-banner");
+  expect(app.shows("id:auth-view-login")).toBe(true);
+  expect(
+    app
+      .texts()
+      .some(
+        (text) =>
+          text.includes("OSStatus -25308") &&
+          text.includes("non-interactive") &&
+          text.includes("security unlock-keychain"),
+      ),
+  ).toBe(true);
+
+  // Confirm sanitized OSStatus record was captured in the log ring.
+  const failedLogs = OmawardenBridge.getSettings().diagnostics.logs;
+  expect(
+    failedLogs.some(
+      (line) =>
+        line.includes("[ERROR]") &&
+        line.includes("[app:auth]") &&
+        line.includes("OSStatus -25308") &&
+        !line.includes("~/Library/"),
+    ),
+  ).toBe(true);
+
+  // 3. After unlocking the Keychain, sign-in succeeds and the Log Viewer shows the sanitized OSStatus line.
+  OmawardenBridge.configureMockState(
+    JSON.stringify({
+      host: "macos",
+      phase: "login",
+      items: [LOGIN_ITEM],
+      keychainReadiness: "ready",
+      logs: failedLogs,
+    }),
+  );
+  await app.press("id:login-submit");
+  await app.waitFor("id:vault-workspace");
+
+  await app.press("id:open-settings");
+  await app.press("id:settings-tab-logs");
+  expect(app.texts().some((text) => text.includes("OSStatus -25308"))).toBe(true);
+  expect(app.texts()).toContain("[app:auth]");
+  expect(app.texts()).toContain("ERROR");
+});
+
+test("Linux Diagnose and sign-in remain unchanged regardless of keychainReadiness", async () => {
+  const app = await openMock({
+    host: "linux",
+    phase: "login",
+    items: [LOGIN_ITEM],
+    keychainReadiness: "interactionNotAllowed",
+  });
+
+  await app.type("id:login-email", "user@example.com");
+  await app.type("id:login-password", "correct horse battery staple");
+  await app.press("id:login-submit");
+  await app.waitFor("id:vault-workspace");
+
+  await app.press("id:open-settings");
+  await app.press("id:settings-tab-diagnose");
+  expect(app.texts()).toContain("Secret Service Keyring");
+  expect(app.texts()).toContain("secret-tool is available");
+  expect(app.texts()).not.toContain("macOS Keychain");
+});
+
 test("settings scrolls to the lower rows at the minimum window size", async () => {
   const app = await openMockAt(900, 620, { phase: "unlocked", items: [LOGIN_ITEM] });
 

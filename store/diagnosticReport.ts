@@ -96,7 +96,13 @@ function formatHealthChecks(checks: HealthCheckView[]): string {
   if (checks.length === 0) {
     return "_No health checks reported._";
   }
-  return checks.map((c) => `- ${c.name}: ${c.ok ? "OK" : "FAIL"}`).join("\n");
+  return checks
+    .map((c) => {
+      const status = c.ok ? "OK" : "FAIL";
+      const detail = c.detail.trim();
+      return detail.length > 0 ? `- ${c.name}: ${status} — ${detail}` : `- ${c.name}: ${status}`;
+    })
+    .join("\n");
 }
 
 /**

@@ -420,9 +420,14 @@ fn mock_snapshot(state: &MockState) -> SettingsSnapshotView {
         client_key_path: settings.client_key_path.clone(),
     };
     let quick_unlock_status = quick_unlock_status_from(state.host, &mock_readiness(state));
+    let keychain_readiness = crate::keychain::mock_readiness(state);
     SettingsSnapshotView {
         config,
-        health: crate::diagnostics::mock_health(state.host, &settings.server_url),
+        health: crate::diagnostics::mock_health(
+            state.host,
+            &settings.server_url,
+            &keychain_readiness,
+        ),
         diagnostics: DiagnosticsView {
             server_url_sanitized: sanitize_server_url(&settings.server_url),
             logs: state.logs.clone(),
