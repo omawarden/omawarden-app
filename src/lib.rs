@@ -1279,6 +1279,14 @@ impl OmawardenBridge {
         engine::keychain().unlock()
     }
 
+    /// Unlock the macOS login Keychain directly using the user's macOS login password
+    /// (for non-interactive `Background` sessions where macOS forbids system prompts).
+    pub fn unlock_macos_keychain_with_password(mut password: String) -> KeychainReadinessView {
+        let outcome = engine::keychain().unlock_with_password(&password);
+        password.clear();
+        outcome
+    }
+
     /// Launch a floating terminal to install missing system packages.
     pub fn install_missing_dependencies(packages: Vec<String>) -> bool {
         engine::diagnostics().install_missing(packages)

@@ -6,9 +6,9 @@
 //! ever prompting the real Keychain during automated tests.
 
 use omawarden::keyring::{
-    ERR_SEC_INTERACTION_NOT_ALLOWED, ERR_SEC_USER_CANCELED, KeychainReadiness,
+    ERR_SEC_AUTH_FAILED, ERR_SEC_INTERACTION_NOT_ALLOWED, ERR_SEC_USER_CANCELED, KeychainReadiness,
     KeychainReadinessState, MACOS_KEYCHAIN_UNLOCK_COMMAND, probe_macos_keychain_readiness,
-    unlock_macos_keychain,
+    unlock_macos_keychain, unlock_macos_keychain_with_password,
 };
 
 use crate::diagnostics::{LogLevel, push_log};
@@ -29,6 +29,10 @@ pub(crate) trait KeychainEngine {
 
     /// Triggers an explicit macOS Keychain unlock in an interactive `Aqua` session.
     fn unlock(&self) -> KeychainReadinessView;
+
+    /// Unlocks the macOS login Keychain directly using the user's macOS login password
+    /// (works in both `Aqua` and non-interactive `Background` sessions).
+    fn unlock_with_password(&self, password: &str) -> KeychainReadinessView;
 }
 
 /// The real adapter backed by `omawarden::keyring`.
@@ -42,6 +46,10 @@ impl KeychainEngine for InProcess {
     fn unlock(&self) -> KeychainReadinessView {
         unlock_keychain(Host::current())
     }
+
+    fn unlock_with_password(&self, password: &str) -> KeychainReadinessView {
+        unlock_keychain_with_password(Host::current(), password)
+    }
 }
 
 /// The mock adapter backed by process-wide mock state.
@@ -54,6 +62,10 @@ impl KeychainEngine for Mock {
 
     fn unlock(&self) -> KeychainReadinessView {
         with_mock(mock_unlock)
+    }
+
+    fn unlock_with_password(&self, password: &str) -> KeychainReadinessView {
+        with_mock(|state| mock_unlock_with_password(state, password))
     }
 }
 
@@ -167,7 +179,18 @@ where
 
 /// Attempts an explicit macOS Keychain unlock and logs non-ready outcomes.
 pub(crate) fn unlock_keychain(host: Host) -> KeychainReadinessView {
-    let view = unlock_with(host, unlock_macos_keychain);
+    log_unlock_outcome(unlock_with(host, unlock_macos_keychain))
+}
+
+/// Attempts a password-based macOS Keychain unlock and logs non-ready outcomes without
+/// ever recording the supplied password.
+pub(crate) fn unlock_keychain_with_password(host: Host, password: &str) -> KeychainReadinessView {
+    log_unlock_outcome(unlock_with(host, || {
+        unlock_macos_keychain_with_password(password)
+    }))
+}
+
+fn log_unlock_outcome(view: KeychainReadinessView) -> KeychainReadinessView {
     match view.state {
         KeychainReadinessStateView::Ready => {
             push_log(LogLevel::Info, "app:keychain", "macOS Keychain unlocked");
@@ -278,6 +301,59 @@ pub(crate) fn mock_unlock(state: &mut MockState) -> KeychainReadinessView {
                     )
                 }
                 KeychainReadinessStateView::Unsupported => unsupported_view(),
+            }
+        }
+    }
+}
+
+/// Simulates a password-based macOS Keychain unlock against [`MockState`].
+pub(crate) fn mock_unlock_with_password(
+    state: &mut MockState,
+    password: &str,
+) -> KeychainReadinessView {
+    if state.host != Host::MacOs {
+        return unsupported_view();
+    }
+    let current = state
+        .keychain_readiness
+        .unwrap_or(KeychainReadinessStateView::Ready);
+    match current {
+        KeychainReadinessStateView::Ready => build_mock_view(
+            KeychainReadinessStateView::Ready,
+            None,
+            state.keychain_detail.as_deref(),
+        ),
+        KeychainReadinessStateView::Unsupported => unsupported_view(),
+        KeychainReadinessStateView::Locked | KeychainReadinessStateView::InteractionNotAllowed => {
+            if password.is_empty() {
+                let detail = "Enter your macOS login password to unlock the login Keychain.";
+                state.keychain_detail = Some(detail.to_string());
+                return build_mock_view(current, state.keychain_os_status, Some(detail));
+            }
+            let next = state
+                .keychain_unlock_result
+                .unwrap_or(KeychainReadinessStateView::Ready);
+            if next == KeychainReadinessStateView::Ready {
+                state.keychain_readiness = Some(KeychainReadinessStateView::Ready);
+                state.keychain_os_status = None;
+                state.keychain_detail = None;
+                state.record_log(LogLevel::Info, "app:keychain", "macOS Keychain unlocked");
+                build_mock_view(KeychainReadinessStateView::Ready, None, None)
+            } else {
+                let code = state.keychain_os_status.unwrap_or(ERR_SEC_AUTH_FAILED);
+                let detail = state.keychain_detail.clone().unwrap_or_else(|| {
+                    format!(
+                        "Incorrect macOS login password (OSStatus {code}). Try again to unlock the login Keychain."
+                    )
+                });
+                state.keychain_os_status = Some(code);
+                state.keychain_detail = Some(detail.clone());
+                state.record_log(
+                    LogLevel::Warn,
+                    "app:keychain",
+                    &format!("macOS Keychain password unlock failed (OSStatus {code})"),
+                );
+                build_mock_view(current, Some(code), Some(&detail))
             }
         }
     }

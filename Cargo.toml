@@ -17,7 +17,10 @@ nsh-base = "0.8.1"
 # this commit, and the app compares every external daemon against it. Update
 # the comment and the revision together. scripts/check_engine_pin.sh enforces it.
 #
-# `93106de` advances the pin past `e20c0ca` (#38) to include #39: passive macOS
+# `8224a64` advances the pin past `93106de` (#40) to add password-based macOS
+# Keychain unlock (`unlock_macos_keychain_with_password`, using `SecKeychainUnlock`
+# with `use_password = 1` and a `Zeroizing` buffer) so non-interactive `Background`
+# sessions can unlock the login Keychain directly in-app, alongside passive macOS
 # Keychain Readiness probing (`probe_macos_keychain_readiness`, `KeychainReadiness`,
 # `KeychainReadinessState`), explicit `Aqua` Keychain unlock (`unlock_macos_keychain`),
 # `MACOS_KEYCHAIN_UNLOCK_COMMAND`, sanitized `OSStatus` logging/descriptions (including
@@ -36,7 +39,7 @@ nsh-base = "0.8.1"
 # string), the organization write path, Attachment V2, collections, import and
 # export. None of it changes what this app calls; `cargo check` and
 # `mise run test` are the guard.
-omawarden = { package = "omawarden-engine", git = "https://github.com/omawarden/omawarden.git", rev = "93106de8a5caca18321e5a3663d46a588ed99a4f" }
+omawarden = { package = "omawarden-engine", git = "https://github.com/omawarden/omawarden.git", rev = "8224a644e0f811f4e5235fddf640c4644245ed6e" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 base64 = "0.22"

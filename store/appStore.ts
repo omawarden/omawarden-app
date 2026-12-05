@@ -173,6 +173,7 @@ export const phase = computed<AppPhase>(() => snapshot().phase);
 export const sshPrompt = computed(() => snapshot().sshPrompt);
 export const dependencies = signal<DependencyStatusView | null>(null);
 export const keychainUnlocking = signal(false);
+export const keychainUnlockPassword = signal("");
 /** Which daemon executable the app launches, and how it resolved. */
 export const daemonSource = signal<DaemonSourceView | null>(null);
 /** Every daemon binary the app could launch, refreshed when the tab opens. */
@@ -1519,6 +1520,33 @@ export function unlockMacosKeychain(): void {
         notify(outcome.detail || "macOS Keychain is still locked.", "info");
       } else if (outcome.state === "interactionNotAllowed") {
         notify(outcome.detail, "error");
+      }
+    } finally {
+      keychainUnlocking.set(false);
+    }
+  });
+}
+
+export function unlockMacosKeychainWithPassword(): void {
+  if (keychainUnlocking()) {
+    return;
+  }
+  const password = keychainUnlockPassword();
+  if (!password) {
+    notify("Enter your macOS login password to unlock the login Keychain.", "error");
+    return;
+  }
+  keychainUnlockPassword.set("");
+  keychainUnlocking.set(true);
+  notify("Unlocking macOS Keychain…", "info");
+  defer(() => {
+    try {
+      const outcome = OmawardenBridge.unlockMacosKeychainWithPassword(password);
+      refreshDependencies();
+      if (outcome.state === "ready") {
+        notify("macOS Keychain unlocked.", "success");
+      } else {
+        notify(outcome.detail || "Could not unlock macOS Keychain.", "error");
       }
     } finally {
       keychainUnlocking.set(false);
