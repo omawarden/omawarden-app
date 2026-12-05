@@ -47,6 +47,7 @@ import {
   WIDE_INPUT_WIDTH,
   itemListWidth,
   scaleLength,
+  searchHeaderHeight,
   sidebarForcedCollapsed,
 } from "../theme/layout";
 import {
@@ -661,15 +662,19 @@ export const totalScale = computed(() => fontScale() * appFontScale());
 export const type = computed<TypeScale>(() => scaleType(appFontScale()));
 
 /** The fixed lengths that make room for text, at the total factor. */
-export const lengths = computed(() => ({
-  labelGutter: scaleLength(LABEL_GUTTER_WIDTH, totalScale()),
-  generatorLabel: scaleLength(GENERATOR_LABEL_WIDTH, totalScale()),
-  wideInput: scaleLength(WIDE_INPUT_WIDTH, totalScale()),
-  otpCellWidth: scaleLength(OTP_CELL_WIDTH, totalScale()),
-  otpCellHeight: scaleLength(OTP_CELL_HEIGHT, totalScale()),
-  inputMinHeight: scaleLength(INPUT_MIN_HEIGHT, totalScale()),
-  searchControlHeight: scaleLength(SEARCH_CONTROL_HEIGHT, totalScale()),
-}));
+export const lengths = computed(() => {
+  const searchControlHeight = scaleLength(SEARCH_CONTROL_HEIGHT, totalScale());
+  return {
+    labelGutter: scaleLength(LABEL_GUTTER_WIDTH, totalScale()),
+    generatorLabel: scaleLength(GENERATOR_LABEL_WIDTH, totalScale()),
+    wideInput: scaleLength(WIDE_INPUT_WIDTH, totalScale()),
+    otpCellWidth: scaleLength(OTP_CELL_WIDTH, totalScale()),
+    otpCellHeight: scaleLength(OTP_CELL_HEIGHT, totalScale()),
+    inputMinHeight: scaleLength(INPUT_MIN_HEIGHT, totalScale()),
+    searchControlHeight,
+    searchHeaderHeight: searchHeaderHeight(searchControlHeight),
+  };
+});
 
 function isSubsequence(pattern: string, text: string): boolean {
   if (!pattern) return true;

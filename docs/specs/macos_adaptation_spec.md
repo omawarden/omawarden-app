@@ -471,15 +471,23 @@ this class is an exaggerated delay rather than a rerun.
 ## Native Title Bar (`TitleBar` from `nsh/base`)
 
 On macOS (`platform.os === "macos"`), `configureWindowTitleBar()` in
-`store/trayWiring.ts` sets `titleBar: { style: "hidden" }` on the main window.
-Linux stays on the system default so tiling window managers such as Hyprland do
-not gain CSD window buttons.
+`store/trayWiring.ts` sets `titleBar: { style: "hidden", height }` on the main
+window, where `height` tracks `store.lengths().searchHeaderHeight` (52pt at
+1.0x text scale). Centering the macOS traffic lights in that height keeps them
+vertically aligned with `SearchHeader` whether the sidebar is expanded or
+collapsed. Linux stays on the system default so tiling window managers such as
+Hyprland do not gain CSD window buttons.
 
-Three top-row surfaces wrap their content in `<TitleBar>` (keeping app padding
-on an inner `<View>` so it never replaces NSH's control-inset padding):
+Three top-row surfaces use `<TitleBar>` (keeping app padding on an inner
+`<View>` whenever the bar wraps content, so it never replaces NSH's
+control-inset padding):
 
-- `NavSidebar` (`testID="nav-title-bar"`): steps past the macOS traffic lights
-  when the sidebar is expanded.
+- `NavSidebar` (`testID="nav-title-bar"`): an empty draggable `<TitleBar>`
+  strip above the brand row (`testID="nav-brand"`, holding `nav-app-icon` and
+  `nav-app-name`). On macOS (windowed) the traffic lights sit in that top band
+  aligned with `SearchHeader`, and the logo + app name sit cleanly below it
+  flush-left with `VAULTS`. On Linux and in macOS full screen `nav-title-bar`
+  collapses to zero height.
 - `SearchHeader` (`testID="search-header"`): adds no left inset while the
   sidebar is expanded, and steps past the traffic lights automatically when the
   sidebar collapses (and removes the inset in full screen).

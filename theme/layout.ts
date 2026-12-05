@@ -80,6 +80,20 @@ export const INPUT_MIN_HEIGHT = 36;
  */
 export const SEARCH_CONTROL_HEIGHT = 32;
 
+/** Top and bottom padding around the controls in the search row. */
+export const SEARCH_HEADER_PADDING_VERTICAL = 10;
+
+/**
+ * Total height of the search header row (excluding its bottom border).
+ *
+ * Used by both `SearchHeader` and the macOS hidden `titleBar.height`, so the
+ * traffic lights vertically center on the exact same axis as the search row
+ * whether the sidebar is expanded or collapsed.
+ */
+export function searchHeaderHeight(controlHeight: number): number {
+  return controlHeight + SEARCH_HEADER_PADDING_VERTICAL * 2;
+}
+
 /** The frame around the footer's sync spinner. */
 export const SYNC_INDICATOR_SIZE = 14;
 

@@ -161,17 +161,21 @@ test("bindCloseToTray survives unrelated tray state updates and rebinds on windo
 });
 
 test("configureWindowTitleBar hides the system title bar on macOS only", () => {
-  const calls: Array<{ titleBar: { style: "default" | "hidden" } }> = [];
+  const calls: Array<{ titleBar: { style: "default" | "hidden"; height?: number } }> = [];
   const win: TitleBarWindow = {
     set: (attrs) => calls.push(attrs),
   };
 
-  configureWindowTitleBar(win, "linux");
-  configureWindowTitleBar(null, "macos");
+  configureWindowTitleBar(win, "linux", 52);
+  configureWindowTitleBar(null, "macos", 52);
   expect(calls).toEqual([]);
 
   configureWindowTitleBar(win, "macos");
-  expect(calls).toEqual([{ titleBar: { style: "hidden" } }]);
+  configureWindowTitleBar(win, "macos", 52);
+  expect(calls).toEqual([
+    { titleBar: { style: "hidden" } },
+    { titleBar: { style: "hidden", height: 52 } },
+  ]);
 });
 
 test("installing the tray without a desktop does nothing", () => {

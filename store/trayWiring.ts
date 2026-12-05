@@ -12,7 +12,7 @@ export interface TrayWindow {
 
 /** The part of a window that accepts title-bar configuration. */
 export interface TitleBarWindow {
-  set(attributes: { titleBar: { style: "default" | "hidden" } }): void;
+  set(attributes: { titleBar: { style: "default" | "hidden"; height?: number } }): void;
 }
 
 /**
@@ -20,10 +20,20 @@ export interface TitleBarWindow {
  * pads around the traffic lights; leaves Linux and other platforms on the
  * system default so tiling WMs like Hyprland stay borderless without CSD
  * window buttons.
+ *
+ * Passing `height` centers the macOS traffic lights vertically inside that
+ * band, keeping them aligned with `SearchHeader` whether the sidebar is
+ * expanded or collapsed.
  */
-export function configureWindowTitleBar(win: TitleBarWindow | null, os: string): void {
+export function configureWindowTitleBar(
+  win: TitleBarWindow | null,
+  os: string,
+  height?: number,
+): void {
   if (win && os === "macos") {
-    win.set({ titleBar: { style: "hidden" } });
+    win.set({
+      titleBar: height !== undefined ? { style: "hidden", height } : { style: "hidden" },
+    });
   }
 }
 
@@ -167,9 +177,11 @@ export function installTray(): void {
   // caused the first `phase`/`state` update to unregister `closePress`.
   bindCloseToTray(mainWindow);
 
-  // Configure a hidden title bar on macOS only; Linux stays on the default.
+  // Configure a hidden title bar on macOS whose height matches SearchHeader
+  // so the traffic lights center on the same horizontal axis as the search row.
+  // Linux stays on the default.
   effect(() => {
-    configureWindowTitleBar(mainWindow(), platform.os);
+    configureWindowTitleBar(mainWindow(), platform.os, store.lengths().searchHeaderHeight);
   });
 
   // If the OS/WM brings the window back outside our tray/reopen paths,

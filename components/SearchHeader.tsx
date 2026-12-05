@@ -3,6 +3,7 @@ import { Button, Input, TitleBar } from "nsh/base";
 import * as store from "../store/appStore";
 import { blurSearch, focusSearch, setSearchField } from "../store/searchFocus";
 import { windowTooShortForShell } from "../store/shellScroll";
+import { SEARCH_HEADER_PADDING_VERTICAL } from "../theme/layout";
 import { tint } from "../theme/palette";
 import { actionID, focusOutline, useAction } from "./ui";
 import { GhostIconButton } from "./GhostIconButton";
@@ -154,7 +155,7 @@ export function SearchHeader() {
           alignItems: "center",
           gap: 8,
           paddingHorizontal: 12,
-          paddingVertical: 10,
+          paddingVertical: SEARCH_HEADER_PADDING_VERTICAL,
           flexWrap: "wrap",
         }}
       >
