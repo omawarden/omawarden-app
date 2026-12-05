@@ -106,6 +106,7 @@ export function AuthView(props: { mode: AuthMode }) {
 
         {store.authError() ? (
           <View
+            testID="auth-error-banner"
             style={{
               backgroundColor: tint(palette().danger, palette().menu.background, 0.18),
               borderColor: palette().danger,

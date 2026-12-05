@@ -205,18 +205,64 @@ runtime, so it fetches the GPUI component on first use — add it ahead of time
 with `nsh component add gpui`. A GPUI preview needs Vulkan, GTK 3,
 WebKitGTK 4.1 and GStreamer, besides the GTK 4 packages above.
 
+### macOS code signing and Keychain persistence
+
+By default, `nsh run` and `nsh package --target macos` ad-hoc sign the macOS
+host binary. An ad-hoc signature's designated requirement is its code hash, so
+every Rust rebuild produces a new binary identity. Because the macOS login
+Keychain's per-item access control list (ACL) trusts the code signature of the
+binary that created an item, rebuilding an ad-hoc binary causes macOS to
+re-prompt for Keychain access (or fail Keychain item updates on ACL mismatch).
+
+NSH 0.8+ supports passing a stable code signing identity with `--sign` on both
+`nsh run` and `nsh package`, keeping the binary's designated requirement — and
+its Keychain authorization — intact across rebuilds.
+
+1. List the code signing identities available in your Keychain (an Apple
+   Development certificate, a Developer ID Application certificate, or a
+   self-signed Code Signing certificate created in Keychain Access):
+
+   ```sh
+   security find-identity -v -p codesigning
+   ```
+
+2. Run the macOS development host (with hot reload) using that identity:
+
+   ```sh
+   nsh run --sign "Apple Development: Example Developer (TEAMID0000)"
+   # or through mise:
+   mise run run -- --sign "Apple Development: Example Developer (TEAMID0000)"
+   ```
+
+   (`nsh run` defaults to `--target macos` on macOS; `nsh dev` does not take
+   `--sign`.)
+
+3. Use the same `--sign` flag when building a packaged `.app` bundle:
+
+   ```sh
+   nsh package --target macos --sign "Apple Development: Example Developer (TEAMID0000)"
+   # or through mise:
+   TARGET=macos mise run package -- --sign "Apple Development: Example Developer (TEAMID0000)"
+   ```
+
+See [`docs/upstream/02-keychain-access-group.md`](docs/upstream/02-keychain-access-group.md)
+for background on Keychain ACLs and the upstream data-protection keychain
+follow-up.
+
 ### Direct `nsh` and Cargo commands
 
 ```sh
 nsh check
 nsh test
 nsh run
+nsh run --sign "Apple Development: Example Developer (TEAMID0000)"  # on a Mac
 nsh dev
 nsh run --target gpui
 nsh build --release
 nsh package --target linux
 nsh package --target linux --run
 nsh package --target macos     # on a Mac
+nsh package --target macos --sign "Apple Development: Example Developer (TEAMID0000)"
 nsh package --target macos --run
 
 cargo check
@@ -238,8 +284,9 @@ Linux (GTK 4) and macOS (AppKit); `TARGET=macos` selects the second.
 ```
 
 On a Mac the same command with `TARGET=macos` writes an ad hoc signed
-`.nsh/out/Omawarden.app`, with the executable in `Contents/MacOS/` and the
-bundled daemon beside it.
+`.nsh/out/Omawarden.app` by default (pass `--sign "<identity>"` for a stable
+signature; see [macOS code signing and Keychain persistence](#macos-code-signing-and-keychain-persistence)),
+with the executable in `Contents/MacOS/` and the bundled daemon beside it.
 
 Run the packaged binary directly with:
 
