@@ -409,6 +409,9 @@ pub(crate) enum ResolveError {
     },
     /// Nothing was found anywhere.
     NotFound(Vec<PathBuf>),
+    /// An explicit source names the app's own executable. Launching it would
+    /// start another copy of the app, which resolves the same way, forever.
+    IsSelf(PathBuf),
 }
 
 impl ResolveError {
@@ -440,6 +443,11 @@ impl ResolveError {
                      Settings → Engine. Probed: {probed}."
                 )
             }
+            Self::IsSelf(path) => format!(
+                "{} is this app, not the omawarden daemon. Pick another source in \
+                 Settings → Engine.",
+                path.display()
+            ),
         }
     }
 }
@@ -455,6 +463,45 @@ pub(crate) struct ResolveInputs {
     pub dev_root: Option<PathBuf>,
     /// The `PATH` lookup result.
     pub path_lookup: Option<PathBuf>,
+    /// The app's own executable, which must never be launched as the daemon.
+    pub self_exe: Option<PathBuf>,
+}
+
+/// Whether two paths name the same file on disk.
+///
+/// Compared by identity rather than by spelling: a macOS bundle's
+/// `Contents/MacOS/Omawarden` is also reachable as `.../omawarden` on a
+/// case-insensitive volume, and a hardlink or symlink has a different name too.
+#[cfg(unix)]
+fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+/// Whether two paths name the same file on disk.
+#[cfg(not(unix))]
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a.as_os_str().eq_ignore_ascii_case(b.as_os_str()),
+        _ => false,
+    }
+}
+
+impl ResolveInputs {
+    /// Whether `path` is the app's own executable.
+    fn is_self(&self, path: &Path) -> bool {
+        self.self_exe
+            .as_deref()
+            .is_some_and(|exe| same_file(path, exe))
+    }
+
+    /// A file that exists and is not the app itself.
+    fn launchable(&self, path: &Path) -> bool {
+        path.is_file() && !self.is_self(path)
+    }
 }
 
 /// Resolves the binary to launch, or explains why there is none.
@@ -463,6 +510,9 @@ pub(crate) fn resolve(
     inputs: &ResolveInputs,
 ) -> Result<Resolution, ResolveError> {
     if let Some(path) = inputs.env_bin.as_ref() {
+        if inputs.is_self(path) {
+            return Err(ResolveError::IsSelf(path.clone()));
+        }
         if path.is_file() {
             return Ok(Resolution {
                 path: path.clone(),
@@ -475,7 +525,7 @@ pub(crate) fn resolve(
     match source.mode {
         DaemonSourceMode::Bundled => {
             let bundled = inputs.app_dir.join(DAEMON_BINARY);
-            if bundled.is_file() {
+            if inputs.launchable(&bundled) {
                 return Ok(Resolution {
                     path: bundled,
                     note: None,
@@ -492,6 +542,9 @@ pub(crate) fn resolve(
                 return Err(ResolveError::NotConfigured(source.mode));
             };
             let path = PathBuf::from(raw);
+            if inputs.is_self(&path) {
+                return Err(ResolveError::IsSelf(path));
+            }
             if path.is_file() {
                 return Ok(Resolution { path, note: None });
             }
@@ -508,7 +561,7 @@ pub(crate) fn resolve(
     if let Some(root) = inputs.dev_root.as_ref() {
         for profile in ["debug", "release"] {
             let path = root.join("target").join(profile).join(DAEMON_BINARY);
-            if path.is_file() {
+            if inputs.launchable(&path) {
                 return Ok(Resolution {
                     path,
                     note: Some("development fallback".to_string()),
@@ -517,7 +570,11 @@ pub(crate) fn resolve(
             probed.push(path);
         }
     }
-    if let Some(path) = inputs.path_lookup.clone() {
+    if let Some(path) = inputs
+        .path_lookup
+        .clone()
+        .filter(|path| !inputs.is_self(path))
+    {
         return Ok(Resolution {
             path,
             note: Some("PATH fallback".to_string()),
@@ -569,6 +626,7 @@ fn live_inputs() -> ResolveInputs {
         } else {
             which::which(DAEMON_BINARY).ok()
         },
+        self_exe: std::env::current_exe().ok(),
     }
 }
 
@@ -774,21 +832,27 @@ pub(crate) fn candidates() -> Vec<DaemonCandidateView> {
         return with_mock(|state| state.daemon_candidates.clone());
     }
 
-    let app_dir = std::env::current_exe()
-        .ok()
+    let self_exe = std::env::current_exe().ok();
+    let app_dir = self_exe
+        .as_deref()
         .and_then(|path| path.parent().map(Path::to_path_buf))
         .unwrap_or_default();
+    // Never offer, or `-V` probe, the app itself: running it starts another app.
+    let is_self = |path: &Path| self_exe.as_deref().is_some_and(|exe| same_file(path, exe));
     let mut seen = HashSet::new();
     let mut out = Vec::new();
 
     let bundled = app_dir.join(DAEMON_BINARY);
-    if bundled.is_file() {
+    if bundled.is_file() && !is_self(&bundled) {
         seen.insert(std::fs::canonicalize(&bundled).unwrap_or_else(|_| bundled.clone()));
         out.push(candidate_for(bundled, DaemonCandidateKind::Bundled));
     }
 
     if let Ok(paths) = which::which_all(DAEMON_BINARY) {
         for path in paths {
+            if is_self(&path) {
+                continue;
+            }
             let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
             if seen.insert(key) {
                 out.push(candidate_for(path, DaemonCandidateKind::Path));
@@ -800,7 +864,7 @@ pub(crate) fn candidates() -> Vec<DaemonCandidateView> {
     if source.mode == DaemonSourceMode::Custom {
         if let Some(raw) = source.path.as_deref() {
             let path = PathBuf::from(raw);
-            if path.is_file() {
+            if path.is_file() && !is_self(&path) {
                 let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
                 if seen.insert(key) {
                     out.push(candidate_for(path, DaemonCandidateKind::Custom));
@@ -1045,7 +1109,70 @@ mod tests {
             env_bin: None,
             dev_root: None,
             path_lookup: None,
+            self_exe: None,
         }
+    }
+
+    #[test]
+    fn the_app_binary_is_never_taken_for_the_bundled_daemon() {
+        // The packaged macOS bundle holds only `Contents/MacOS/Omawarden`. On a
+        // case-insensitive volume `.../omawarden` opens that same file, so the
+        // bundled lookup used to launch the app itself, which did the same.
+        let tree = Tree::new();
+        let app = tree.app_dir();
+        let exe = tree.file("app/Omawarden");
+        let mut inputs = inputs(&app);
+        inputs.self_exe = Some(exe.clone());
+
+        assert!(resolve(&bundled_source(), &inputs).is_err());
+
+        let daemon = tree.file("bin/omawarden");
+        inputs.path_lookup = Some(daemon.clone());
+        let resolution = resolve(&bundled_source(), &inputs).unwrap();
+        assert_eq!(resolution.path, daemon);
+        assert_eq!(resolution.note.as_deref(), Some("PATH fallback"));
+    }
+
+    #[test]
+    fn a_path_entry_that_is_the_app_is_skipped() {
+        let tree = Tree::new();
+        let app = tree.app_dir();
+        let exe = tree.file("elsewhere/omawarden-app");
+        let link = tree.dir().join("bin/omawarden");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::fs::hard_link(&exe, &link).unwrap();
+        let mut inputs = inputs(&app);
+        inputs.self_exe = Some(exe);
+        inputs.path_lookup = Some(link);
+
+        assert!(matches!(
+            resolve(&bundled_source(), &inputs),
+            Err(ResolveError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn an_explicit_source_naming_the_app_is_a_hard_error() {
+        let tree = Tree::new();
+        let app = tree.app_dir();
+        let exe = tree.file("elsewhere/omawarden-app");
+        let mut inputs = inputs(&app);
+        inputs.self_exe = Some(exe.clone());
+
+        let custom = DaemonSource {
+            mode: DaemonSourceMode::Custom,
+            path: Some(exe.display().to_string()),
+        };
+        assert_eq!(
+            resolve(&custom, &inputs),
+            Err(ResolveError::IsSelf(exe.clone()))
+        );
+
+        inputs.env_bin = Some(exe.clone());
+        assert_eq!(
+            resolve(&bundled_source(), &inputs),
+            Err(ResolveError::IsSelf(exe))
+        );
     }
 
     #[test]
