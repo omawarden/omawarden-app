@@ -172,6 +172,7 @@ let activeRowsStale = false;
 export const phase = computed<AppPhase>(() => snapshot().phase);
 export const sshPrompt = computed(() => snapshot().sshPrompt);
 export const dependencies = signal<DependencyStatusView | null>(null);
+export const keychainUnlocking = signal(false);
 /** Which daemon executable the app launches, and how it resolved. */
 export const daemonSource = signal<DaemonSourceView | null>(null);
 /** Every daemon binary the app could launch, refreshed when the tab opens. */
@@ -1346,6 +1347,28 @@ function selectFirstIfNeeded(): void {
 
 let booted = false;
 
+function finishBootPhase(next: VaultSnapshotView): void {
+  applySnapshot(next);
+  if (next.phase === "dependencyCheck") {
+    dependencies.set(OmawardenBridge.checkDependencies());
+  }
+  if (next.phase === "unlocked") {
+    refreshFolders();
+    refreshOrganizations();
+    selectFirstIfNeeded();
+  }
+  if (next.phase !== "dependencyCheck") {
+    loadSettings();
+    if (settings()?.config.checkUpdates) {
+      defer(() => {
+        void OmawardenBridge.checkUpdates(false).then((nextStatus) => {
+          updateStatus.set(nextStatus);
+        });
+      });
+    }
+  }
+}
+
 export function bootApp(): void {
   if (booted) {
     return;
@@ -1363,27 +1386,9 @@ export function bootApp(): void {
       ? JSON.stringify(params.payload)
       : null;
   const next = OmawardenBridge.boot(payload);
-  applySnapshot(next);
-  if (next.phase === "dependencyCheck") {
-    dependencies.set(OmawardenBridge.checkDependencies());
-  }
-  if (next.phase === "unlocked") {
-    refreshFolders();
-    refreshOrganizations();
-    selectFirstIfNeeded();
-  }
+  finishBootPhase(next);
   loadUiPrefs();
   loadDaemonSource();
-  if (next.phase !== "dependencyCheck") {
-    loadSettings();
-    if (settings()?.config.checkUpdates) {
-      defer(() => {
-        void OmawardenBridge.checkUpdates(false).then((nextStatus) => {
-          updateStatus.set(nextStatus);
-        });
-      });
-    }
-  }
 }
 
 /** Applies a live theme injected by the embedding Omarchy Shell. */
@@ -1476,9 +1481,54 @@ function applyUiPrefs(prefs: UiPrefsView): void {
 // Dependencies
 // ---------------------------------------------------------------------------
 
+function isKeychainReadyOrUnsupported(status: DependencyStatusView): boolean {
+  const state = status.keychainReadiness.state;
+  return state === "ready" || state === "unsupported";
+}
+
+function advanceFromDependencyCheck(): void {
+  const next = OmawardenBridge.boot(null);
+  finishBootPhase(next);
+}
+
 export function refreshDependencies(): void {
   const next = OmawardenBridge.checkDependencies();
   dependencies.set(next);
+  if (
+    phase() === "dependencyCheck" &&
+    next.allRequiredInstalled &&
+    isKeychainReadyOrUnsupported(next)
+  ) {
+    advanceFromDependencyCheck();
+  }
+}
+
+export function unlockMacosKeychain(): void {
+  if (keychainUnlocking()) {
+    return;
+  }
+  keychainUnlocking.set(true);
+  notify("Opening macOS Keychain unlock prompt…", "info");
+  defer(() => {
+    try {
+      const outcome = OmawardenBridge.unlockMacosKeychain();
+      refreshDependencies();
+      if (outcome.state === "ready") {
+        notify("macOS Keychain unlocked.", "success");
+      } else if (outcome.state === "locked") {
+        notify(outcome.detail || "macOS Keychain is still locked.", "info");
+      } else if (outcome.state === "interactionNotAllowed") {
+        notify(outcome.detail, "error");
+      }
+    } finally {
+      keychainUnlocking.set(false);
+    }
+  });
+}
+
+export function copyKeychainUnlockCommand(): void {
+  const command = dependencies()?.keychainReadiness.unlockCommand ?? "";
+  copyText(command, "unlock command", false);
 }
 
 export function installMissingDependencies(): void {

@@ -19,6 +19,7 @@ use crate::diagnostics::{
 };
 use crate::generator::{GeneratorEngine, InProcess as InProcessGenerator, Mock as MockGenerator};
 use crate::inspector::{InProcess as InProcessInspector, InspectorEngine, Mock as MockInspector};
+use crate::keychain::{InProcess as InProcessKeychain, KeychainEngine, Mock as MockKeychain};
 use crate::platform::{InProcess as InProcessPlatform, Mock as MockPlatform, PlatformEngine};
 use crate::polkit::{InProcess as InProcessPolkit, Mock as MockPolkit, PolkitEngine};
 use crate::settings::{InProcess as InProcessSettings, Mock as MockSettings, SettingsEngine};
@@ -99,6 +100,17 @@ pub(crate) fn ssh() -> &'static dyn SshEngine {
         &MOCK
     } else {
         static IN_PROCESS: InProcessSsh = InProcessSsh;
+        &IN_PROCESS
+    }
+}
+
+/// The macOS Keychain adapter for the current run mode.
+pub(crate) fn keychain() -> &'static dyn KeychainEngine {
+    if crate::with_mock(|state| state.enabled) {
+        static MOCK: MockKeychain = MockKeychain;
+        &MOCK
+    } else {
+        static IN_PROCESS: InProcessKeychain = InProcessKeychain;
         &IN_PROCESS
     }
 }

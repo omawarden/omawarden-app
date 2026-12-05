@@ -129,6 +129,32 @@ pub struct PackageStatusView {
     pub can_register_policy: bool,
 }
 
+/// The macOS Keychain Readiness state reported by the native bridge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PropEnum)]
+pub enum KeychainReadinessStateView {
+    /// Login Keychain is unlocked and writable in the current session.
+    Ready,
+    /// Login Keychain is locked inside an interactive desktop (`Aqua`) session.
+    Locked,
+    /// Login Keychain is inaccessible from a non-interactive background session (`OSStatus -25308`).
+    InteractionNotAllowed,
+    /// Non-macOS host where macOS Keychain (`Security.framework`) does not exist.
+    Unsupported,
+}
+
+/// Structured macOS Keychain Readiness snapshot exposed to startup gating and diagnostics.
+#[derive(Clone, Debug, PartialEq, Eq, JsObject)]
+pub struct KeychainReadinessView {
+    /// Mutually exclusive readiness state (`ready`, `locked`, `interactionNotAllowed`, `unsupported`).
+    pub state: KeychainReadinessStateView,
+    /// Underlying `Security.framework` `OSStatus` when a non-zero status was observed.
+    pub os_status: Option<i32>,
+    /// Human-readable, sanitized explanation of the current readiness state.
+    pub detail: String,
+    /// Copyable terminal command to unlock the login Keychain when locked or interaction-blocked on macOS.
+    pub unlock_command: Option<String>,
+}
+
 /// The dependency check result.
 #[derive(Clone, Debug, JsObject)]
 pub struct DependencyStatusView {
@@ -145,6 +171,8 @@ pub struct DependencyStatusView {
     pub missing_required: Vec<String>,
     /// The daemon source the `omawarden` row reflects.
     pub daemon_source: DaemonSourceView,
+    /// Structured macOS Keychain Readiness snapshot (`unsupported` on Linux).
+    pub keychain_readiness: KeychainReadinessView,
 }
 
 /// One two-factor provider the server offers.

@@ -71,6 +71,20 @@ export function DependencyCheckView() {
   // rather than opening a terminal that cannot work.
   const canInstall = () => status()?.installAvailable ?? false;
 
+  const keychain = () => status()?.keychainReadiness ?? null;
+  const keychainBlocked = () => {
+    const state = keychain()?.state;
+    return state === "locked" || state === "interactionNotAllowed";
+  };
+  const keychainLocked = () => keychain()?.state === "locked";
+  const keychainInteractionBlocked = () => keychain()?.state === "interactionNotAllowed";
+  const keychainTone = () => (keychainInteractionBlocked() ? palette().danger : palette().warning);
+  const keychainTitle = () =>
+    keychainInteractionBlocked()
+      ? "macOS Keychain Unavailable in Background Session"
+      : "macOS Keychain Locked";
+  const keychainBadge = () => (keychainInteractionBlocked() ? "✗ Blocked" : "! Locked");
+
   return (
     <View
       testID="dependency-check-view"
@@ -98,6 +112,130 @@ export function DependencyCheckView() {
             caching, and clipboard management.
           </Text>
         </View>
+
+        <If when={keychainBlocked()}>
+          {() => (
+            <View
+              testID="keychain-readiness-card"
+              style={{
+                backgroundColor: tint(keychainTone(), palette().menu.background, 0.14),
+                borderColor: tint(keychainTone(), palette().menu.background, 0.45),
+                borderWidth: 1,
+                borderRadius: 8,
+                padding: 14,
+                gap: 10,
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+                <View
+                  style={{
+                    width: 10,
+                    height: 10,
+                    borderRadius: 5,
+                    backgroundColor: keychainTone(),
+                  }}
+                />
+                <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 8,
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: palette().menu.text,
+                        fontSize: store.type().lg,
+                        fontWeight: "bold",
+                      }}
+                    >
+                      {keychainTitle()}
+                    </Text>
+                    <Chip label="Required" color={palette().info} />
+                  </View>
+                  <Text
+                    testID="keychain-readiness-detail"
+                    style={{ color: palette().menu.text, fontSize: store.type().base }}
+                  >
+                    {keychain()?.detail ?? ""}
+                  </Text>
+                </View>
+                <View
+                  style={{
+                    backgroundColor: tint(keychainTone(), palette().menu.background, 0.18),
+                    borderColor: keychainTone(),
+                    borderWidth: 1,
+                    borderRadius: 999,
+                    paddingHorizontal: 10,
+                    paddingVertical: 3,
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: textOnTint(keychainTone(), palette().menu.background, 0.18),
+                      fontSize: store.type().sm,
+                      fontWeight: "bold",
+                    }}
+                  >
+                    {keychainBadge()}
+                  </Text>
+                </View>
+              </View>
+
+              <If when={keychainInteractionBlocked() && Boolean(keychain()?.unlockCommand)}>
+                {() => (
+                  <View
+                    style={{
+                      backgroundColor: palette().popups.background,
+                      borderColor: palette().popups.border,
+                      borderWidth: 1,
+                      borderRadius: 6,
+                      paddingHorizontal: 12,
+                      paddingVertical: 8,
+                    }}
+                  >
+                    <Text
+                      testID="keychain-unlock-command"
+                      style={{
+                        color: palette().popups.text,
+                        fontSize: store.type().sm,
+                        fontWeight: "bold",
+                      }}
+                    >
+                      {keychain()?.unlockCommand ?? ""}
+                    </Text>
+                  </View>
+                )}
+              </If>
+
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <If when={keychainLocked()}>
+                  {() => (
+                    <ActionButton
+                      label={store.keychainUnlocking() ? "Unlocking Keychain…" : "Unlock Keychain"}
+                      testID="unlock-macos-keychain"
+                      tone="primary"
+                      disabled={store.keychainUnlocking()}
+                      onPress={store.unlockMacosKeychain}
+                    />
+                  )}
+                </If>
+                <If when={keychainInteractionBlocked() && Boolean(keychain()?.unlockCommand)}>
+                  {() => (
+                    <ActionButton
+                      label="Copy Command"
+                      testID="copy-keychain-unlock-command"
+                      tone="primary"
+                      onPress={store.copyKeychainUnlockCommand}
+                    />
+                  )}
+                </If>
+              </View>
+            </View>
+          )}
+        </If>
 
         <View style={{ gap: 10 }}>
           <Each of={packages()} key="index">
@@ -240,7 +378,7 @@ export function DependencyCheckView() {
             <View style={{ gap: 10 }}>
               <View style={{ flexDirection: "row", alignItems: "stretch", gap: 12 }}>
                 <ActionButton
-                  label="↻ Recheck"
+                  label="↻ Re-check"
                   testID="recheck-dependencies"
                   onPress={store.refreshDependencies}
                 />
