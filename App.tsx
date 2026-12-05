@@ -80,6 +80,7 @@ function VaultWorkspace() {
   return (
     <View
       testID="vault-workspace"
+      captureKeys={canTypeToSearch() ? "text" : "none"}
       style={{
         flex: 1,
         flexDirection: "row",
@@ -210,6 +211,12 @@ const canUseVaultShortcuts = () =>
   // The Inspector Form is not a dialog, but it owns the keyboard while it is
   // open: a global shortcut must not filter the list behind a typed secret.
   store.cipherForm() === null;
+
+// `captureKeys="text"` forwards plain typing to the first enabled `<Input>` in
+// `VaultWorkspace`. Keep it on only when `vault-search` is that first input
+// (no modal, no Inspector Form, and no inline folder form in `NavSidebar`).
+const canTypeToSearch = () =>
+  canUseVaultShortcuts() && store.folderFormMode() === "none";
 
 const paletteOpen = () => store.activeModal() === "actionPalette";
 
@@ -360,17 +367,6 @@ keymap.bind({
       store.moveSelection(1);
     }
   }),
-  enter: whenWindowTallEnough(() => {
-    if (paletteOpen()) {
-      return;
-    }
-    if (store.activateFocusedAction()) {
-      return;
-    }
-    if (canUseVaultShortcuts()) {
-      store.primaryCopy();
-    }
-  }),
   escape: whenWindowTallEnough(() => {
     // The open Inspector Form owns Esc through its own binding below; this
     // handler must not also toggle the scope or clear a focus behind it.
@@ -405,6 +401,25 @@ keymap.bind("shift+tab", whenWindowTallEnough(() => store.cycleVaultFocus(-1)), 
   repeat: true,
 });
 
+// Outside `canUseVaultShortcuts()` (modals using the app's custom Tab ring),
+// keep plain Enter/Space without `overFocused: "pointer"` so pointer-focused
+// buttons and switches keep native activation while Tab-focused actions still
+// activate via `activateFocusedAction()`. Registered BEFORE the vault effect
+// below so the vault's `overFocused: "pointer"` binding takes precedence while
+// browsing the vault.
+keymap.bind(
+  {
+    enter: whenWindowTallEnough(() => {
+      if (paletteOpen()) {
+        return;
+      }
+      store.activateFocusedAction();
+    }),
+    space: whenWindowTallEnough(() => store.activateFocusedAction()),
+  },
+  { when: "notEditing" },
+);
+
 // The vault search field holds the keyboard while the vault is shown, and NSH
 // hands every non-character key to a focused input by default. These bindings
 // ask for the key anyway, and exist only while the vault is usable, so a
@@ -438,6 +453,26 @@ effect(() => {
     },
     { when: "always" },
   );
+  // `overFocused: "pointer"` takes Enter and Space from a button that a mouse
+  // click focused (e.g. clicking a vault row on Linux/GTK and pressing Enter to
+  // copy), while still letting keyboard-focused controls (via Tab) keep them.
+  // Scoped to `canUseVaultShortcuts()` so AuthView, Inspector Form, and modals
+  // keep native Enter/Space activation on pointer-focused buttons and switches.
+  const unbindPointerConfirm = keymap.bind(
+    {
+      enter: () => {
+        if (paletteOpen()) {
+          return;
+        }
+        if (store.activateFocusedAction()) {
+          return;
+        }
+        store.primaryCopy();
+      },
+      space: () => store.activateFocusedAction(),
+    },
+    { when: "notEditing", overFocused: "pointer" },
+  );
   // Linux/GTK's native Tab traversal only visits text fields, so the app moves
   // its own focus between the action controls. Tab leaves the search field
   // first: the field must not be a focus trap, and Space (still `notEditing`)
@@ -457,12 +492,9 @@ effect(() => {
   );
   return () => {
     unbindKeys();
+    unbindPointerConfirm();
     unbindTabs();
   };
-});
-
-keymap.bind("space", whenWindowTallEnough(() => store.activateFocusedAction()), {
-  when: "notEditing",
 });
 
 // The Inspector Form is not a dialog: it takes the keyboard from the vault

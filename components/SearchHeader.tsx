@@ -172,6 +172,9 @@ export function SearchHeader() {
             // The Inspector Form owns the keyboard while a draft is open: a click
             // on the search must not let typing filter the list behind it.
             readonly={store.cipherForm() !== null}
+            // Clear any stale action focus ring whenever focus enters search
+            // (including direct focus from `captureKeys="text"` or pointer click).
+            onFocus={store.clearActionFocus}
             onSubmit={() => store.primaryCopy()}
             onChange={({ value }) => store.setSearch(value)}
             style={{

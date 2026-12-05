@@ -5826,3 +5826,50 @@ test("tall Identity inspector form stays scroll-bounded in the expanded workspac
   await app.press("id:inspector-form-cancel");
   await app.waitFor("id:inspector-form", { state: "gone" });
 });
+
+test("pressing Enter after clicking a vault item copies its primary secret", async () => {
+  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM, MAIL_ITEM] });
+
+  // Pointer-pressing a vault row focuses the row button on Linux/Windows;
+  // with `overFocused: "pointer"`, Enter still runs primaryCopy instead of
+  // re-pressing the row button.
+  await app.press("id:cipher-row-login1");
+  await app.keyboard.press("enter");
+  expect(app.texts()).toContain("Copied password to clipboard (clears in 30s).");
+});
+
+test("vault workspace keeps typing isolated from modals, Inspector Form, and inline folder form", async () => {
+  const app = await openMockAt(1440, 960, {
+    phase: "unlocked",
+    uiPrefs: { sidebarCollapsed: false },
+    items: [LOGIN_ITEM, MAIL_ITEM],
+  });
+
+  // 1) Inline folder form in NavSidebar: typing into it must not leak into vault-search.
+  await app.press("id:nav-folder-create");
+  await app.waitFor("id:folder-form-name");
+  await app.type("id:folder-form-name", "Work");
+  expect(app.shows("id:cipher-row-login1")).toBe(true);
+  expect(app.shows("id:cipher-row-login2")).toBe(true);
+  await app.press("id:folder-form-cancel");
+
+  // 2) Inspector Form: typing into the title field does not filter vault-search.
+  await app.keyboard.press("mod+n");
+  await app.waitFor("id:type-picker");
+  await app.press("id:type-picker-option-login");
+  await app.waitFor("id:inspector-form");
+  await app.type("id:inspector-form-name", "Staging");
+  expect(app.shows("id:cipher-row-login1")).toBe(true);
+  expect(app.shows("id:cipher-row-login2")).toBe(true);
+  await app.press("id:inspector-form-cancel");
+  await app.press("id:inspector-form-discard");
+  await app.waitFor("id:inspector-form", { state: "gone" });
+
+  // 3) Modal (Action Palette): typing into its filter does not filter vault-search.
+  await app.keyboard.press("mod+k");
+  await app.waitFor("id:action-palette-search");
+  await app.type("id:action-palette-search", "lock");
+  await app.keyboard.press("escape");
+  expect(app.shows("id:cipher-row-login1")).toBe(true);
+  expect(app.shows("id:cipher-row-login2")).toBe(true);
+});
