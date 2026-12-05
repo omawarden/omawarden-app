@@ -28,6 +28,7 @@ mod format;
 mod generator;
 mod host;
 mod inspector;
+mod keychain;
 mod platform;
 mod polkit;
 mod projection;
@@ -308,6 +309,10 @@ pub(crate) struct MockState {
     pub(crate) polkit_policy_registered: bool,
     pub(crate) polkit_bundled_policy: bool,
     pub(crate) polkit_register_error: Option<String>,
+    pub(crate) keychain_readiness: Option<KeychainReadinessStateView>,
+    pub(crate) keychain_os_status: Option<i32>,
+    pub(crate) keychain_detail: Option<String>,
+    pub(crate) keychain_unlock_result: Option<KeychainReadinessStateView>,
     two_factor_required: bool,
     two_factor: Option<TwoFactorChallengeView>,
     items: Vec<MockItem>,
@@ -407,6 +412,10 @@ impl Default for MockState {
             polkit_policy_registered: true,
             polkit_bundled_policy: true,
             polkit_register_error: None,
+            keychain_readiness: None,
+            keychain_os_status: None,
+            keychain_detail: None,
+            keychain_unlock_result: None,
             two_factor_required: false,
             two_factor: None,
             items: Vec::new(),
@@ -924,6 +933,16 @@ fn configure_mock_from_json(state: &mut MockState, value: &Value) {
         state.polkit_bundled_policy = bundled;
     }
     state.polkit_register_error = json_string(value, "polkitRegisterError");
+    if let Some(readiness) = json_string(value, "keychainReadiness") {
+        state.keychain_readiness = crate::keychain::parse_state(&readiness);
+    }
+    if let Some(status) = value.get("keychainOsStatus").and_then(|v| v.as_i64()) {
+        state.keychain_os_status = i32::try_from(status).ok();
+    }
+    state.keychain_detail = json_string(value, "keychainDetail");
+    if let Some(unlock_result) = json_string(value, "keychainUnlockResult") {
+        state.keychain_unlock_result = crate::keychain::parse_state(&unlock_result);
+    }
     if let Some(two_factor) = value.get("twoFactor") {
         // Providers go through the same constructor the real path uses, so a
         // host-dependent field cannot be overridden here and derived there.
@@ -1139,6 +1158,28 @@ fn daemon_launch_disabled() -> bool {
 // The native module
 // ---------------------------------------------------------------------------
 
+/// Builds the lightweight startup snapshot used when macOS Keychain Readiness
+/// pauses boot on the Dependency Check gate before touching the daemon or auth.
+fn startup_dependency_check_snapshot() -> VaultSnapshotView {
+    let config = load_config();
+    let filter = VaultFilterInput::default();
+    projection::build_snapshot(
+        AppPhase::DependencyCheck,
+        config.email,
+        sanitize_server_url(&config.server_url),
+        config.identity_url.as_deref().map(sanitize_server_url),
+        false,
+        None,
+        None,
+        Vec::new(),
+        &filter,
+        None,
+        None,
+        None,
+        None,
+    )
+}
+
 /// Native bridge connecting the Omawarden NSH frontend to the omawarden Rust engine and daemon.
 #[module]
 pub struct OmawardenBridge;
@@ -1213,8 +1254,17 @@ impl OmawardenBridge {
                         }
                     }
                 }
-                state.snapshot()
+                let mut snapshot = state.snapshot();
+                let readiness = crate::keychain::mock_readiness(state);
+                if crate::keychain::should_gate_startup(state.host, &readiness) {
+                    snapshot.phase = AppPhase::DependencyCheck;
+                }
+                snapshot
             });
+        }
+        let readiness = engine::keychain().readiness();
+        if crate::keychain::should_gate_startup(crate::host::Host::current(), &readiness) {
+            return startup_dependency_check_snapshot();
         }
         vault::real_snapshot(VaultFilterInput::default())
     }
@@ -1222,6 +1272,11 @@ impl OmawardenBridge {
     /// Re-check this host's system dependencies (the daemon, plus libsecret, wl-clipboard, libfido2 and polkit on Linux).
     pub fn check_dependencies() -> DependencyStatusView {
         engine::diagnostics().dependencies()
+    }
+
+    /// Trigger macOS's native login Keychain unlock dialog in an interactive `Aqua` session.
+    pub fn unlock_macos_keychain() -> KeychainReadinessView {
+        engine::keychain().unlock()
     }
 
     /// Launch a floating terminal to install missing system packages.
@@ -3823,5 +3878,104 @@ mod tests {
                 .any(|line| line.contains("[INFO] [app:auth]") && line.contains("locked")),
             "no info line for the lock: {logs:?}"
         );
+    }
+
+    #[test]
+    fn macos_keychain_readiness_gates_startup_and_advances_after_unlock() {
+        let _guard = test_state::lock();
+
+        // 1. macOS `ready`: boot skips DependencyCheck directly to Login.
+        OmawardenBridge::configure_mock_state(
+            serde_json::json!({
+                "host": "macos",
+                "phase": "login",
+                "keychainReadiness": "ready"
+            })
+            .to_string(),
+        );
+        let ready_boot = OmawardenBridge::boot(None);
+        assert_eq!(ready_boot.phase, AppPhase::Login);
+        let ready_deps = OmawardenBridge::check_dependencies();
+        assert_eq!(
+            ready_deps.keychain_readiness.state,
+            KeychainReadinessStateView::Ready
+        );
+        assert_eq!(ready_deps.keychain_readiness.unlock_command, None);
+
+        // 2. macOS `locked`: boot pauses on DependencyCheck, unlock transitions to Ready,
+        //    and re-booting advances to Login.
+        OmawardenBridge::configure_mock_state(
+            serde_json::json!({
+                "host": "macos",
+                "phase": "login",
+                "keychainReadiness": "locked"
+            })
+            .to_string(),
+        );
+        let locked_boot = OmawardenBridge::boot(None);
+        assert_eq!(locked_boot.phase, AppPhase::DependencyCheck);
+        let locked_deps = OmawardenBridge::check_dependencies();
+        assert_eq!(
+            locked_deps.keychain_readiness.state,
+            KeychainReadinessStateView::Locked
+        );
+        assert_eq!(
+            locked_deps.keychain_readiness.unlock_command.as_deref(),
+            Some(omawarden::keyring::MACOS_KEYCHAIN_UNLOCK_COMMAND)
+        );
+
+        let unlocked = OmawardenBridge::unlock_macos_keychain();
+        assert_eq!(unlocked.state, KeychainReadinessStateView::Ready);
+        let post_unlock_boot = OmawardenBridge::boot(None);
+        assert_eq!(post_unlock_boot.phase, AppPhase::Login);
+
+        // 3. macOS `interactionNotAllowed`: boot pauses on DependencyCheck with OSStatus -25308
+        //    and copyable unlock command; unlock_macos_keychain stays blocked without prompting.
+        OmawardenBridge::configure_mock_state(
+            serde_json::json!({
+                "host": "macos",
+                "phase": "login",
+                "keychainReadiness": "interactionNotAllowed"
+            })
+            .to_string(),
+        );
+        let blocked_boot = OmawardenBridge::boot(None);
+        assert_eq!(blocked_boot.phase, AppPhase::DependencyCheck);
+        let blocked_deps = OmawardenBridge::check_dependencies();
+        assert_eq!(
+            blocked_deps.keychain_readiness.state,
+            KeychainReadinessStateView::InteractionNotAllowed
+        );
+        assert_eq!(
+            blocked_deps.keychain_readiness.os_status,
+            Some(omawarden::keyring::ERR_SEC_INTERACTION_NOT_ALLOWED)
+        );
+        assert_eq!(
+            blocked_deps.keychain_readiness.unlock_command.as_deref(),
+            Some(omawarden::keyring::MACOS_KEYCHAIN_UNLOCK_COMMAND)
+        );
+        assert_eq!(
+            OmawardenBridge::unlock_macos_keychain().state,
+            KeychainReadinessStateView::InteractionNotAllowed
+        );
+
+        // 4. Linux always reports `unsupported` and never gates startup on macOS Keychain.
+        OmawardenBridge::configure_mock_state(
+            serde_json::json!({
+                "host": "linux",
+                "phase": "login",
+                "keychainReadiness": "locked"
+            })
+            .to_string(),
+        );
+        let linux_boot = OmawardenBridge::boot(None);
+        assert_eq!(linux_boot.phase, AppPhase::Login);
+        let linux_deps = OmawardenBridge::check_dependencies();
+        assert_eq!(
+            linux_deps.keychain_readiness.state,
+            KeychainReadinessStateView::Unsupported
+        );
+        assert_eq!(linux_deps.keychain_readiness.os_status, None);
+        assert_eq!(linux_deps.keychain_readiness.unlock_command, None);
     }
 }

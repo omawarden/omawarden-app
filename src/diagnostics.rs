@@ -94,11 +94,13 @@ impl DiagnosticsEngine for Mock {
     fn dependencies(&self) -> DependencyStatusView {
         with_mock(|state| {
             let polkit = crate::polkit::mock_readiness(state);
+            let keychain_readiness = crate::keychain::mock_readiness(state);
             mock_dependencies(
                 state.host,
                 &state.dependencies_missing,
                 &state.daemon_source,
                 &polkit,
+                keychain_readiness,
             )
         })
     }
@@ -195,6 +197,7 @@ fn real_dependencies() -> DependencyStatusView {
     let host = Host::current();
     let daemon_source = crate::daemon_source::view();
     let polkit = crate::polkit::probe_readiness(host);
+    let keychain_readiness = crate::keychain::probe_readiness(host);
     let packages = dependency_rows(
         host,
         &PackageStatusView {
@@ -224,6 +227,7 @@ fn real_dependencies() -> DependencyStatusView {
         missing_packages,
         missing_required,
         daemon_source,
+        keychain_readiness,
     }
 }
 
@@ -320,6 +324,7 @@ fn mock_dependencies(
     missing: &[String],
     stored: &crate::daemon_source::DaemonSource,
     polkit: &PolkitReadiness,
+    keychain_readiness: crate::KeychainReadinessView,
 ) -> DependencyStatusView {
     let daemon_missing = missing.iter().any(|entry| entry == "omawarden");
     let daemon_source = crate::daemon_source::mock_view(stored, daemon_missing);
@@ -363,6 +368,7 @@ fn mock_dependencies(
         missing_packages,
         missing_required,
         daemon_source,
+        keychain_readiness,
     }
 }
 

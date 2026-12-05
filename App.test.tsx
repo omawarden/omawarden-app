@@ -362,9 +362,109 @@ test("dependency check marks polkit unsupported on macOS", async () => {
   expect(app.shows("id:dependency-polkit")).toBe(true);
   expect(app.shows("id:dependency-unsupported-polkit")).toBe(true);
   expect(app.shows("id:register-polkit-policy")).toBe(false);
+  expect(app.shows("id:keychain-readiness-card")).toBe(false);
   expect(
     app.texts().some((text) => text.includes("Linux Polkit")),
   ).toBe(true);
+});
+
+test("macOS ready keychain skips the startup dependency check with no banner", async () => {
+  const app = await openMock({
+    host: "macos",
+    phase: "login",
+    keychainReadiness: "ready",
+  });
+
+  expect(app.shows("id:dependency-check-view")).toBe(false);
+  expect(app.shows("id:keychain-readiness-card")).toBe(false);
+  expect(app.shows("id:auth-view-login")).toBe(true);
+});
+
+test("macOS locked keychain gates startup, offers Unlock Keychain, and advances when unlocked", async () => {
+  const app = await openMock({
+    host: "macos",
+    phase: "login",
+    keychainReadiness: "locked",
+  });
+
+  expect(app.shows("id:dependency-check-view")).toBe(true);
+  expect(app.shows("id:keychain-readiness-card")).toBe(true);
+  expect(app.shows("id:unlock-macos-keychain")).toBe(true);
+  expect(app.shows("id:recheck-dependencies")).toBe(true);
+  expect(app.shows("id:copy-keychain-unlock-command")).toBe(false);
+  expect(app.texts()).toContain("macOS Keychain Locked");
+
+  await app.press("id:unlock-macos-keychain");
+  await app.waitFor("id:auth-view-login");
+  expect(app.shows("id:dependency-check-view")).toBe(false);
+});
+
+test("macOS locked keychain stays cleanly on the gate when native unlock is canceled", async () => {
+  const app = await openMock({
+    host: "macos",
+    phase: "login",
+    keychainReadiness: "locked",
+    keychainUnlockResult: "locked",
+  });
+
+  expect(app.shows("id:dependency-check-view")).toBe(true);
+  expect(app.shows("id:unlock-macos-keychain")).toBe(true);
+
+  await app.press("id:unlock-macos-keychain");
+  await app.waitFor("text:macOS Keychain unlock was canceled (OSStatus -128). Unlock the login Keychain before signing in.");
+
+  expect(app.shows("id:dependency-check-view")).toBe(true);
+  expect(app.shows("id:unlock-macos-keychain")).toBe(true);
+  expect(app.shows("id:auth-view-login")).toBe(false);
+});
+
+test("macOS background session hides Unlock Keychain, offers Copy Command, and advances on Re-check", async () => {
+  const app = await openMock({
+    host: "macos",
+    phase: "login",
+    keychainReadiness: "interactionNotAllowed",
+  });
+
+  expect(app.shows("id:dependency-check-view")).toBe(true);
+  expect(app.shows("id:keychain-readiness-card")).toBe(true);
+  expect(app.shows("id:unlock-macos-keychain")).toBe(false);
+  expect(app.shows("id:keychain-unlock-command")).toBe(true);
+  expect(app.shows("id:copy-keychain-unlock-command")).toBe(true);
+  expect(app.shows("id:recheck-dependencies")).toBe(true);
+  expect(app.texts()).toContain("macOS Keychain Unavailable in Background Session");
+  expect(app.texts()).toContain(
+    "security unlock-keychain ~/Library/Keychains/login.keychain-db",
+  );
+  expect(app.texts().some((text) => text.includes("-25308"))).toBe(true);
+
+  await app.press("id:copy-keychain-unlock-command");
+  await app.waitFor("text:Copied unlock command to clipboard.");
+
+  // Simulate unlocking the Keychain in a terminal, then clicking Re-check.
+  OmawardenBridge.configureMockState(
+    JSON.stringify({
+      host: "macos",
+      phase: "login",
+      keychainReadiness: "ready",
+    }),
+  );
+  await app.press("id:recheck-dependencies");
+  await app.waitFor("id:auth-view-login");
+  expect(app.shows("id:dependency-check-view")).toBe(false);
+});
+
+test("Linux reports unsupported keychain readiness and never renders macOS Keychain UI", async () => {
+  const app = await openMock({
+    host: "linux",
+    phase: "dependencyCheck",
+    keychainReadiness: "locked",
+  });
+
+  expect(app.shows("id:dependency-check-view")).toBe(true);
+  expect(app.shows("id:keychain-readiness-card")).toBe(false);
+  expect(app.shows("id:unlock-macos-keychain")).toBe(false);
+  expect(app.shows("id:copy-keychain-unlock-command")).toBe(false);
+  expect(OmawardenBridge.checkDependencies().keychainReadiness.state).toBe("unsupported");
 });
 
 // ---------------------------------------------------------------------------
