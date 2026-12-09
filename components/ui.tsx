@@ -183,6 +183,7 @@ export function SmallButton(props: {
   accessibilityLabel?: string;
   disabled?: boolean;
   alignSelf?: "auto" | "flex-start" | "center" | "flex-end";
+  height?: number;
   paddingVertical?: number;
 }) {
   const palette = store.palette;
@@ -200,12 +201,15 @@ export function SmallButton(props: {
       onPress={props.onPress}
       style={{
         alignSelf: props.alignSelf,
+        height: props.height,
+        minHeight: props.height,
+        justifyContent: props.height !== undefined ? "center" : undefined,
         backgroundColor: background(),
         borderColor: focused() ? accent() : palette().popups.border,
         borderWidth: 1,
         borderRadius: 6,
         paddingHorizontal: 7,
-        paddingVertical: props.paddingVertical ?? 3,
+        paddingVertical: props.paddingVertical ?? (props.height !== undefined ? 0 : 3),
         ...focusOutline(focused(), accent()),
       }}
       hoverStyle={{

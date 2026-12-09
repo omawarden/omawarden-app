@@ -226,12 +226,21 @@ export function NavSidebar() {
 
           <View style={{ height: 8 }} />
 
-          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingRight: 4 }}>
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              minHeight: store.lengths().sidebarGroupHeaderHeight,
+              paddingRight: 4,
+            }}
+          >
             <GroupTitle label="FOLDERS" />
             <If when={store.canManageFoldersInScope()}>
               <SmallButton
                 label="+"
                 testID="nav-folder-create"
+                height={store.lengths().sidebarGroupHeaderHeight}
                 onPress={store.openFolderCreate}
               />
             </If>

@@ -80,6 +80,15 @@ export const INPUT_MIN_HEIGHT = 36;
  */
 export const SEARCH_CONTROL_HEIGHT = 32;
 
+/**
+ * The height of the sidebar's `FOLDERS` group header row and its `+` button.
+ *
+ * The `+` button only renders when folders can be created in the active scope,
+ * so the header row reserves this height unconditionally to keep `FOLDERS` and
+ * the rows below it from jumping vertically on scope or capability changes.
+ */
+export const SIDEBAR_GROUP_HEADER_HEIGHT = 22;
+
 /** The frame around the footer's sync spinner. */
 export const SYNC_INDICATOR_SIZE = 14;
 

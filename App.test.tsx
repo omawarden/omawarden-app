@@ -4570,6 +4570,33 @@ test("folder write entries are hidden when folder_crud capability is absent", as
   expect(app.shows("id:nav-folder-delete-fid-1")).toBe(false);
 });
 
+test("folders header keeps its height when the add-folder button hides and shows", async () => {
+  for (const fontScale of [1, 2]) {
+    const app = await openExpanded({
+      phase: "unlocked",
+      items: [LOGIN_ITEM],
+      uiPrefs: { fontScale },
+    });
+
+    expect(app.shows("id:nav-folder-create")).toBe(true);
+    const headingShown = app.layout("text:FOLDERS");
+    const allShown = app.layout("id:nav-folder-all");
+
+    await app.press("id:nav-vault-org:Acme");
+    expect(app.shows("id:nav-folder-create")).toBe(false);
+    const headingHidden = app.layout("text:FOLDERS");
+    const allHidden = app.layout("id:nav-folder-all");
+
+    expect(headingHidden?.y).toBe(headingShown?.y);
+    expect(allHidden?.y).toBe(allShown?.y);
+
+    await app.press("id:nav-vault-personal");
+    expect(app.shows("id:nav-folder-create")).toBe(true);
+    expect(app.layout("text:FOLDERS")?.y).toBe(headingShown?.y);
+    expect(app.layout("id:nav-folder-all")?.y).toBe(allShown?.y);
+  }
+});
+
 test("cards and identities hide authoring when cipher_mutation_v3 is absent and remain deletable", async () => {
   const app = await openMock({
     phase: "unlocked",

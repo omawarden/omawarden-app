@@ -44,6 +44,7 @@ import {
   OTP_CELL_HEIGHT,
   OTP_CELL_WIDTH,
   SEARCH_CONTROL_HEIGHT,
+  SIDEBAR_GROUP_HEADER_HEIGHT,
   WIDE_INPUT_WIDTH,
   itemListWidth,
   scaleLength,
@@ -669,6 +670,7 @@ export const lengths = computed(() => ({
   otpCellHeight: scaleLength(OTP_CELL_HEIGHT, totalScale()),
   inputMinHeight: scaleLength(INPUT_MIN_HEIGHT, totalScale()),
   searchControlHeight: scaleLength(SEARCH_CONTROL_HEIGHT, totalScale()),
+  sidebarGroupHeaderHeight: scaleLength(SIDEBAR_GROUP_HEADER_HEIGHT, totalScale()),
 }));
 
 function isSubsequence(pattern: string, text: string): boolean {
