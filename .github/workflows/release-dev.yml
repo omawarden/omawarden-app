@@ -83,15 +83,10 @@ jobs:
             libgtk-4-dev libssl-dev libxcb1-dev \
             libsecret-1-dev libzstd-dev file wget
 
-      # The Linux archive carries this platform's release runner next to
-      # `bin/nsh`; the installer lays it out under ~/.nsh on both runners, so
-      # x86_64 and aarch64 use the same step.
-      - name: Install nsh CLI
-        run: |
-          curl -fsSL https://github.com/longbridge/nsh/releases/download/v0.8.1/install.sh | NSH_VERSION=v0.8.1 sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          export PATH="$HOME/.local/bin:$PATH"
-          nsh --version
+      - name: Setup NSH (v0.8.1)
+        uses: native-shell/setup-nsh@v1
+        with:
+          version: v0.8.1
 
       # The bundled daemon is built from the same revision the app links, so
       # the engine checkout has to exist before Rust's cache step can key the

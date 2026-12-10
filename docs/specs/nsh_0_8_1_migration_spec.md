@@ -78,9 +78,10 @@ improvements in one step:
 
 ### 3.2 CI and packaging
 
-- `.github/workflows/ci.yml`: both Linux and macOS jobs install `nsh` `v0.8.1`.
-- `.github/workflows/release-dev.yml`: installs `nsh` `v0.8.1` and drops
-  `libwebkitgtk-6.0-dev`, `libgstreamer1.0-dev`, and
+- `.github/workflows/ci.yml`: both Linux and macOS jobs install `nsh` `v0.8.1`
+  through `native-shell/setup-nsh@v1` with `version: v0.8.1`.
+- `.github/workflows/release-dev.yml`: installs `nsh` `v0.8.1` through the same
+  action and drops `libwebkitgtk-6.0-dev`, `libgstreamer1.0-dev`, and
   `libgstreamer-plugins-base1.0-dev` from the Linux apt step.
 - `packaging/generate-aur-pkgbuild.sh` and `README.md`: drop `webkitgtk-6.0`
   from the Linux runtime prerequisites (`readelf -d` on the 0.8.1 release binary

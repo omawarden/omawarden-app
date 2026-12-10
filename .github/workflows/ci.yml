@@ -58,15 +58,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang pkg-config libgtk-4-dev libssl-dev libxcb1-dev libsecret-1-dev
 
-      # The Linux archive carries this platform's runtimes next to `bin/nsh`,
-      # which the CLI needs to run apps; keep the official installer's layout
-      # (~/.nsh) instead of extracting the bare binary somewhere else.
-      - name: Install nsh CLI (v0.8.1)
-        run: |
-          curl -fsSL https://github.com/longbridge/nsh/releases/download/v0.8.1/install.sh | NSH_VERSION=v0.8.1 sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          export PATH="$HOME/.local/bin:$PATH"
-          nsh --version
+      - name: Setup NSH (v0.8.1)
+        uses: native-shell/setup-nsh@v1
+        with:
+          version: v0.8.1
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
@@ -163,15 +158,10 @@ jobs:
           rustup default "$TOOLCHAIN"
           cargo fmt --version
 
-      # The install script has a `macos-arm64` asset, and `macos-latest` is
-      # arm64; it puts the runtimes beside `bin/nsh` under ~/.nsh, which the CLI
-      # needs to run apps.
-      - name: Install nsh CLI (v0.8.1)
-        run: |
-          curl -fsSL https://github.com/longbridge/nsh/releases/download/v0.8.1/install.sh | NSH_VERSION=v0.8.1 sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          export PATH="$HOME/.local/bin:$PATH"
-          nsh --version
+      - name: Setup NSH (v0.8.1)
+        uses: native-shell/setup-nsh@v1
+        with:
+          version: v0.8.1
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
