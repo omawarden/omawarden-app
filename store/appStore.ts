@@ -1280,9 +1280,16 @@ function applySnapshot(next: VaultSnapshotView): void {
     isRestoring.set(false);
     isDeleting.set(false);
   }
+  // The pinned engine embeds an Arch install command in this one diagnostic
+  // and has no separate reason code. Keep the platform-specific advice in
+  // the key card. Preserve every other authentication error across rechecks.
+  const missingKeyTools =
+    next.phase === "twoFactor" &&
+    next.twoFactor?.selectedProvider === 7 &&
+    next.error?.startsWith("Security key error: libfido2 tools not found.");
   if (next.twoFactor) {
     selectedProvider.set(next.twoFactor.selectedProvider);
-    fido2Status.set(next.twoFactor.fido2Status ?? null);
+    fido2Status.set(missingKeyTools ? "tool_not_found" : next.twoFactor.fido2Status ?? null);
   } else {
     fido2Status.set(null);
   }
@@ -1299,7 +1306,7 @@ function applySnapshot(next: VaultSnapshotView): void {
   // surface and still needs the notification.
   const showsErrorInline =
     next.phase === "login" || next.phase === "twoFactor" || next.phase === "locked";
-  authError.set(showsErrorInline ? next.error ?? null : null);
+  authError.set(showsErrorInline && !missingKeyTools ? next.error ?? null : null);
   if (next.error && !showsErrorInline) {
     notify(next.error, "error");
   }
@@ -1575,6 +1582,10 @@ function requestPackageInstallation(packages: string[]): void {
   notify("Launching the package installer…", "info");
   defer(() => {
     const launched = OmawardenBridge.installMissingDependencies(packages);
+    if (!launched && !OmawardenBridge.packageInstallerAvailable()) {
+      fido2InstallAvailable.set(false);
+      dependencies.update(current => current && { ...current, installAvailable: false });
+    }
     notify(
       launched ? "Package installer launch requested." : "Could not launch the package installer.",
       launched ? "info" : "error",
