@@ -8,6 +8,7 @@
 
 use std::collections::VecDeque;
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
@@ -25,12 +26,18 @@ use crate::{
     load_config, sanitize_server_url, with_mock,
 };
 
+const OMARCHY_INSTALL_TERMINAL: &str = "omarchy-launch-floating-terminal-with-presentation";
+const INSTALL_TERMINALS: [&str; 4] = [OMARCHY_INSTALL_TERMINAL, "alacritty", "foot", "kitty"];
+
 /// The diagnostics capabilities the bridge exposes.
 pub(crate) trait DiagnosticsEngine {
     /// Re-checks the required and optional system packages.
     fn dependencies(&self) -> DependencyStatusView;
 
-    /// Opens a terminal that installs `packages`.
+    /// Whether this host has a usable package manager and terminal launcher.
+    fn installer_available(&self) -> bool;
+
+    /// Returns true when the installer's launch request has been dispatched.
     fn install_missing(&self, packages: Vec<String>) -> bool;
 
     /// Runs the system health checks.
@@ -48,29 +55,28 @@ impl DiagnosticsEngine for InProcess {
         real_dependencies()
     }
 
+    fn installer_available(&self) -> bool {
+        install_terminals(Host::current()).next().is_some()
+    }
+
     fn install_missing(&self, packages: Vec<String>) -> bool {
-        if !install_offered(Host::current()) {
+        let packages = sanitize_packages(packages);
+        if packages.is_empty() {
             return false;
         }
-        let safe = sanitize_packages(packages);
-        if safe.is_empty() {
-            return false;
-        }
-        let command = format!("sudo pacman -S --noconfirm {}", safe.join(" "));
-        for terminal in [
-            "omarchy-launch-floating-terminal-with-presentation",
-            "alacritty",
-            "foot",
-            "kitty",
-        ] {
-            let Ok(path) = which::which(terminal) else {
-                continue;
-            };
-            let mut process = Command::new(path);
-            if terminal == "omarchy-launch-floating-terminal-with-presentation" {
-                process.arg("sh").arg("-c").arg(&command);
+        let command = ["sudo", "pacman", "-S", "--noconfirm", "--"]
+            .into_iter()
+            .chain(packages.iter().map(String::as_str))
+            .collect::<Vec<_>>();
+        for (terminal, path) in install_terminals(Host::current()) {
+            // Keep the terminal running after dispatch. async-process reaps
+            // detached children on exit without a waiter per installer.
+            let mut process = async_process::Command::new(path);
+            if terminal == OMARCHY_INSTALL_TERMINAL {
+                // Omarchy's presentation helper takes a shell command.
+                process.arg(command.join(" "));
             } else {
-                process.arg("-e").arg("sh").arg("-c").arg(&command);
+                process.arg("-e").args(&command);
             }
             if process.stdin(Stdio::null()).spawn().is_ok() {
                 return true;
@@ -93,21 +99,15 @@ pub(crate) struct Mock;
 
 impl DiagnosticsEngine for Mock {
     fn dependencies(&self) -> DependencyStatusView {
-        with_mock(|state| {
-            let polkit = crate::polkit::mock_readiness(state);
-            let keychain_readiness = crate::keychain::mock_readiness(state);
-            mock_dependencies(
-                state.host,
-                &state.dependencies_missing,
-                &state.daemon_source,
-                &polkit,
-                keychain_readiness,
-            )
-        })
+        with_mock(|state| mock_dependencies(state))
+    }
+
+    fn installer_available(&self) -> bool {
+        with_mock(|state| mock_installer_available(state))
     }
 
     fn install_missing(&self, packages: Vec<String>) -> bool {
-        with_mock(|state| install_offered(state.host) && !sanitize_packages(packages).is_empty())
+        self.installer_available() && !sanitize_packages(packages).is_empty()
     }
 
     fn health(&self) -> HealthSnapshotView {
@@ -123,12 +123,13 @@ impl DiagnosticsEngine for Mock {
     }
 }
 
-/// Keeps only package names that are safe to interpolate into a shell command.
+/// Keeps package names safe for the Omarchy presentation helper's shell command.
 fn sanitize_packages(packages: Vec<String>) -> Vec<String> {
     packages
         .into_iter()
         .filter(|package| {
             !package.is_empty()
+                && !package.starts_with(['-', '.'])
                 && package
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '+'))
@@ -146,6 +147,33 @@ fn install_offered(host: Host) -> bool {
         Host::Linux => true,
         Host::MacOs => false,
     }
+}
+
+fn install_terminals(host: Host) -> impl Iterator<Item = (&'static str, PathBuf)> {
+    let candidates = if install_offered(host)
+        && which::which("pacman").is_ok()
+        && which::which("sudo").is_ok()
+    {
+        INSTALL_TERMINALS.as_slice()
+    } else {
+        &[]
+    };
+    candidates.iter().copied().filter_map(|name| {
+        let path = which::which(name).ok()?;
+        // The presentation script hands off to these commands after spawn has returned.
+        if name == OMARCHY_INSTALL_TERMINAL
+            && ["setsid", "uwsm-app", "xdg-terminal-exec", "bash"]
+                .iter()
+                .any(|cmd| which::which(cmd).is_err())
+        {
+            return None;
+        }
+        Some((name, path))
+    })
+}
+
+fn mock_installer_available(state: &crate::MockState) -> bool {
+    install_offered(state.host) && state.package_installer_available
 }
 
 /// Checks one package.
@@ -226,7 +254,7 @@ fn real_dependencies() -> DependencyStatusView {
         .collect();
     DependencyStatusView {
         all_required_installed: missing_required.is_empty(),
-        install_available: install_offered(host),
+        install_available: InProcess.installer_available(),
         packages,
         missing_packages,
         missing_required,
@@ -312,15 +340,10 @@ fn dependency_rows(
 }
 
 /// The mock dependency check.
-fn mock_dependencies(
-    host: Host,
-    missing: &[String],
-    stored: &crate::daemon_source::DaemonSource,
-    polkit: &PolkitReadiness,
-    keychain_readiness: crate::KeychainReadinessView,
-) -> DependencyStatusView {
+fn mock_dependencies(state: &crate::MockState) -> DependencyStatusView {
+    let missing = &state.dependencies_missing;
     let daemon_missing = missing.iter().any(|entry| entry == "omawarden");
-    let daemon_source = crate::daemon_source::mock_view(stored, daemon_missing);
+    let daemon_source = crate::daemon_source::mock_view(&state.daemon_source, daemon_missing);
     let daemon = PackageStatusView {
         name: "omawarden".to_string(),
         description: "Omawarden daemon".to_string(),
@@ -333,9 +356,9 @@ fn mock_dependencies(
         can_register_policy: false,
     };
     let packages = dependency_rows(
-        host,
+        state.host,
         &daemon,
-        polkit,
+        &crate::polkit::mock_readiness(state),
         &|_binary, name, description, required| PackageStatusView {
             name: name.to_string(),
             description: description.to_string(),
@@ -356,12 +379,12 @@ fn mock_dependencies(
         .collect();
     DependencyStatusView {
         all_required_installed: missing_required.is_empty(),
-        install_available: install_offered(host),
+        install_available: mock_installer_available(state),
         packages,
         missing_packages,
         missing_required,
         daemon_source,
-        keychain_readiness,
+        keychain_readiness: crate::keychain::mock_readiness(state),
     }
 }
 
@@ -1191,6 +1214,8 @@ mod tests {
         // reach the install path is filtered on any host.
         let packages = sanitize_packages(vec![
             "libsecret; rm -rf /".to_string(),
+            "--overwrite".to_string(),
+            "..".to_string(),
             "wl-clipboard".to_string(),
             String::new(),
         ]);

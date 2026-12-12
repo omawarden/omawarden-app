@@ -249,7 +249,7 @@ test("dependency check lists packages and launches the installer", async () => {
 
   await app.press("id:install-dependencies");
   expect(app.shows("id:toast")).toBe(true);
-  await app.waitFor(`text:Installing missing packages in a floating terminal.`);
+  await app.waitFor("text:Package installer launch requested.");
 
   await app.press("id:recheck-dependencies");
   expect(app.shows("id:dependency-check-view")).toBe(true);
@@ -869,9 +869,10 @@ test("FIDO2 is offered on Linux but not on macOS", async () => {
   // string ("tool_not_found") means "no fix exists" rather than "install the
   // tool". The tab has to be unavailable there, or the second factor becomes a
   // dead end with an install command that changes nothing.
-  const settle = async (host: "linux" | "macos") => {
+  const settle = async (host: "linux" | "macos", packageInstallerAvailable = true) => {
     const app = await openMock({
       host,
+      packageInstallerAvailable,
       phase: "login",
       email: "user@example.com",
       twoFactorRequired: true,
@@ -896,13 +897,128 @@ test("FIDO2 is offered on Linux but not on macOS", async () => {
   // Linux: the tool really is missing, and installing it is the answer.
   expect(linux.enabled("id:twofactor-provider-7")).toBe(true);
   await linux.press("id:twofactor-provider-7");
-  expect(linux.texts()).toContain("Install 'libfido2' to use security keys, or select another method:");
+  expect(linux.texts()).toContain("sudo pacman -S libfido2");
+  expect(linux.enabled("id:twofactor-retry-fido2")).toBe(true);
+  await linux.press("id:twofactor-install-fido2");
+  await linux.waitFor("text:Package installer launch requested.");
+
+  const manual = await settle("linux", false);
+  await manual.press("id:twofactor-provider-7");
+  expect(manual.texts()).toContain("Install the package that provides fido2-token, then choose Check Again.");
+  expect(manual.texts()).not.toContain("sudo pacman -S libfido2");
+  expect(manual.shows("id:twofactor-install-fido2")).toBe(false);
+  expect(manual.shows("id:twofactor-copy-install")).toBe(false);
+  expect(manual.enabled("id:twofactor-retry-fido2")).toBe(false);
+  await manual.press("id:twofactor-check-fido2");
+  await manual.press("id:twofactor-provider-0");
+  expect(manual.shows("id:twofactor-code")).toBe(true);
 
   const macos = await settle("macos");
   // macOS: the tab cannot be chosen, so no pacman command is dangled in front
   // of the user and the second factor does not become a dead end.
   expect(macos.enabled("id:twofactor-provider-7")).toBe(false);
   expect(macos.texts()).not.toContain("sudo pacman -S libfido2");
+});
+
+function keyChallenge(status: string | null, canInstall = false, error?: string): MockState {
+  return {
+    host: "linux",
+    phase: "twoFactor",
+    email: "user@example.com",
+    twoFactorRequired: true,
+    packageInstallerAvailable: canInstall,
+    error,
+    twoFactor: {
+      providers: [{ id: 7, name: "fido2", label: "FIDO2 Security Key" }],
+      selectedProvider: 7,
+      fido2Status: status,
+    },
+  };
+}
+
+function setKeyProbe(status: string, canInstall = false): void {
+  OmawardenBridge.configureMockState(JSON.stringify(keyChallenge(status, canInstall)));
+}
+
+test("FIDO2 uses one host-specific installation hint and retires it on recovery", async () => {
+  const error = "Security key error: libfido2 tools not found. Please install the 'libfido2' package (e.g. sudo pacman -S libfido2).";
+  const app = await openMockWithClock(keyChallenge("tool_not_found", false, error));
+  expect(app.texts().filter(t => t.includes("sudo pacman"))).toEqual([]);
+  expect(app.enabled("id:twofactor-retry-fido2")).toBe(false);
+  setKeyProbe("available");
+  await app.press("id:twofactor-check-fido2");
+  await app.wait(100);
+  expect(app.texts()).toContain("Security Key Detected");
+  expect(app.shows("id:auth-error-banner")).toBe(false);
+});
+
+test("FIDO2 recovery preserves unrelated authentication failures", async () => {
+  const error = "Security key error: the assertion was rejected.";
+  const app = await openMockWithClock(keyChallenge("tool_not_found", false, error));
+  setKeyProbe("available");
+  await app.press("id:twofactor-check-fido2");
+  await app.wait(100);
+  expect(app.texts()).toContain("Security Key Detected");
+  expect(app.texts()).toContain(error);
+});
+
+test("FIDO2 recovery retires the engine's setup and insertion prompts", async () => {
+  for (const [status, error] of [
+    ["tool_not_found", "WebAuthn security key authentication required, but libfido2 tools were not found. Please install 'libfido2' package or choose another method."],
+    ["no_device", "Security key error: No FIDO2 security key found. Please insert your security key and try again."],
+  ]) {
+    const app = await openMockWithClock(keyChallenge(status, false, error));
+    setKeyProbe("available");
+    await app.press("id:twofactor-check-fido2");
+    await app.wait(100);
+    expect(app.texts()).toContain("Security Key Detected");
+    expect(app.shows("id:auth-error-banner")).toBe(false);
+  }
+});
+
+test("FIDO2 only enables verification for a detected key", async () => {
+  const app = await openMockWithClock(keyChallenge("tool_not_found"));
+  for (const status of ["other_error", "unknown", "no_device"]) {
+    setKeyProbe(status);
+    await app.press("id:twofactor-check-fido2");
+    await app.wait(100);
+    expect(app.texts()).not.toContain("Security Key Detected");
+    expect(app.enabled("id:twofactor-retry-fido2")).toBe(false);
+    expect(app.shows("id:twofactor-check-fido2")).toBe(true);
+  }
+  setKeyProbe("available");
+  await app.wait(2100);
+  expect(app.enabled("id:twofactor-retry-fido2")).toBe(true);
+  expect(app.texts()).toContain("Security Key Detected");
+});
+
+test("FIDO2 installation failure rechecks both actions if the launcher disappeared", async () => {
+  const app = await openMockWithClock(keyChallenge("tool_not_found", true));
+  await app.press("id:twofactor-retry-fido2");
+  await app.wait(100);
+  expect(app.texts()).toContain("Package installer launch requested.");
+  setKeyProbe("tool_not_found", false);
+  await app.press("id:twofactor-install-fido2");
+  await app.wait(100);
+  expect(app.texts()).toContain("Could not launch the package installer.");
+  expect(app.shows("id:twofactor-install-fido2")).toBe(false);
+  expect(app.enabled("id:twofactor-retry-fido2")).toBe(false);
+  expect(app.texts().filter(t => t.includes("sudo pacman"))).toEqual([]);
+});
+
+test("FIDO2 reuses the initial result until the first polling interval", async () => {
+  const app = await openMockWithClock(keyChallenge("available"));
+  setKeyProbe("no_device");
+  await app.wait(100);
+  expect(app.texts()).toContain("Security Key Detected");
+  await app.wait(2000);
+  expect(app.texts()).toContain("No Security Key Detected");
+});
+
+test("FIDO2 does not offer verification before the first device check", async () => {
+  const app = await openMockWithClock(keyChallenge(null));
+  expect(app.enabled("id:twofactor-retry-fido2")).toBe(false);
+  expect(app.texts()).not.toContain("Security Key Detected");
 });
 
 test("FIDO2 retry performs the security key assertion and unlocks", async () => {

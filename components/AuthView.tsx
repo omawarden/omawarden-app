@@ -1,4 +1,4 @@
-import { Image, Text, View } from "nsh";
+import { computed, Image, Text, View } from "nsh";
 import type { InputRef } from "nsh";
 import { Button, Checkbox, Input } from "nsh/base";
 import * as store from "../store/appStore";
@@ -515,6 +515,67 @@ function CredentialsForm() {
   );
 }
 
+/** Both the status card and the primary action must agree on readiness. */
+const securityKey = computed<{
+  title: string;
+  description: string;
+  primary: string;
+  action?: "verify" | "install";
+  retry?: boolean;
+}>(() => {
+  const unsupported = store.snapshot().twoFactor?.fido2Unsupported;
+  if (unsupported) {
+    return {
+      title: "Security Keys Unavailable",
+      description: unsupported,
+      primary: "Security Keys Unavailable",
+    };
+  }
+  switch (store.fido2Status()) {
+    case "tool_not_found": {
+      const install = store.fido2InstallAvailable();
+      return {
+        title: "libfido2 not installed",
+        description: install
+          ? "Install libfido2 to use a security key."
+          : "Install the package that provides fido2-token, then choose Check Again.",
+        primary: install ? "Install libfido2" : "Security Key Tool Required",
+        action: install ? "install" : undefined,
+        retry: true,
+      };
+    }
+    case "no_device":
+      return {
+        title: "No Security Key Detected",
+        description: "Insert your USB security key. It will be detected automatically.",
+        primary: "Insert Security Key to Verify",
+        retry: true,
+      };
+    case "available":
+      return {
+        title: "Security Key Detected",
+        description: store.isSubmitting()
+          ? "Waiting for security key touch…"
+          : "Click 'Verify with Security Key' and touch your key.",
+        primary: store.isSubmitting() ? "Waiting for key touch…" : "Verify with Security Key",
+        action: "verify",
+      };
+    case null:
+      return {
+        title: "Checking for Security Keys…",
+        description: "Looking for a connected security key.",
+        primary: "Checking…",
+      };
+    default:
+      return {
+        title: "Could Not Check Security Key",
+        description: "Check the device connection and permissions, then try again.",
+        primary: "Security Key Unavailable",
+        retry: true,
+      };
+  }
+});
+
 /**
  * The second login step: only the second factor, with the primary action on the
  * left and Back on its right. The credentials that started the challenge stay
@@ -522,36 +583,15 @@ function CredentialsForm() {
  */
 function SecondFactorForm() {
   const submitting = store.isSubmitting;
-  const challenge = () => store.snapshot().twoFactor;
   const fido2 = () => store.selectedProvider() === 7;
-  const fidoStatus = () => store.fido2Status() ?? challenge()?.fido2Status ?? null;
-  // `tool_not_found` means two different things; on macOS no install helps.
-  const fidoUnsupported = () => challenge()?.fido2Unsupported ?? null;
-
-  const primaryLabel = () => {
-    if (!fido2()) {
-      return submitting() ? "Verifying…" : "Verify";
-    }
-    if (fidoUnsupported()) {
-      return "Security Keys Unavailable";
-    }
-    if (fidoStatus() === "tool_not_found") {
-      return "Install libfido2";
-    }
-    if (fidoStatus() === "no_device") {
-      return "Insert Security Key to Verify";
-    }
-    return submitting() ? "Waiting for key touch…" : "Verify with Security Key";
-  };
-  const primaryDisabled = () =>
-    submitting() ||
-    (fido2() && (fidoStatus() === "no_device" || fidoUnsupported() !== null));
+  const primaryLabel = () =>
+    fido2() ? securityKey().primary : submitting() ? "Verifying…" : "Verify";
+  const primaryDisabled = () => submitting() || (fido2() && !securityKey().action);
   const primaryPress = () => {
-    if (fido2() && fidoUnsupported()) {
-      // Nothing to install and nothing to press: the card explains why.
+    if (primaryDisabled()) {
       return;
     }
-    if (fido2() && fidoStatus() === "tool_not_found") {
+    if (fido2() && securityKey().action === "install") {
       store.installFido2();
       return;
     }
@@ -763,37 +803,8 @@ function TwoFactorSection() {
 /** The plugin's security-key status card, with its install command when missing. */
 function Fido2Card() {
   const palette = store.palette;
-  const status = () => store.fido2Status() ?? store.snapshot().twoFactor?.fido2Status ?? null;
-  // On macOS `tool_not_found` is permanent: the engine looks for `/dev/hidraw`,
-  // and no package provides one. Showing the install command there would hand
-  // the user a fix that cannot work, so the platform decides which of the two
-  // readings of the same status this is.
-  const unsupported = () => store.snapshot().twoFactor?.fido2Unsupported ?? null;
-  const missingTool = () => status() === "tool_not_found" && !unsupported();
-  const title = () => {
-    if (unsupported()) {
-      return "Security Keys Unavailable";
-    }
-    if (missingTool()) {
-      return "libfido2 not installed";
-    }
-    return status() === "no_device" ? "No Security Key Detected" : "Security Key Detected";
-  };
-  const description = () => {
-    if (unsupported()) {
-      return unsupported()!;
-    }
-    if (missingTool()) {
-      return "Install 'libfido2' to use security keys, or select another method:";
-    }
-    if (store.isSubmitting()) {
-      return "Waiting for security key touch…";
-    }
-    return status() === "no_device"
-      ? "Insert your USB security key. It will be detected automatically."
-      : "Click 'Verify with Security Key' and touch your key.";
-  };
-  const accent = () => (missingTool() ? palette().warning : palette().menu.selectedText);
+  const warning = () => !securityKey().action && securityKey().retry;
+  const accent = () => warning() ? palette().warning : palette().menu.selectedText;
 
   return (
     <View
@@ -807,7 +818,7 @@ function Fido2Card() {
       }}
     >
       <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 10 }}>
-        <Icon name={missingTool() ? "zap" : "key"} size={18} color={accent()} />
+        <Icon name={warning() ? "zap" : "key"} size={18} color={accent()} />
         <View style={{ flex: 1, gap: 4 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
             <Text
@@ -818,9 +829,9 @@ function Fido2Card() {
                 fontWeight: "bold",
               }}
             >
-              {title()}
+              {securityKey().title}
             </Text>
-            {missingTool() || status() === "no_device" ? (
+            {securityKey().retry ? (
               <SmallButton
                 testID="twofactor-check-fido2"
                 label="Check Again"
@@ -830,9 +841,9 @@ function Fido2Card() {
             ) : null}
           </View>
           <Text style={{ color: palette().muted, fontSize: store.type().xs }}>
-            {description()}
+            {securityKey().description}
           </Text>
-          {missingTool() ? (
+          {securityKey().action === "install" ? (
             <View
               style={{
                 flexDirection: "row",

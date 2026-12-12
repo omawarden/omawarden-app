@@ -69,6 +69,7 @@ import {
   resetCipherFields,
 } from "./cipherFormFocus";
 import { buildDiagnosticReport } from "./diagnosticReport";
+import { createKeyPoller, keyPrompt } from "./fido2";
 
 export type ModalKind =
   | "none"
@@ -212,6 +213,7 @@ export const loginStep = signal<"credentials" | "secondFactor">("credentials");
 export const authError = signal<string | null>(null);
 /** The live security-key state, refreshed while the FIDO2 provider is active. */
 export const fido2Status = signal<string | null>(null);
+export const fido2InstallAvailable = signal(false);
 /** Whether this challenge has already sent its verification email. */
 export const twoFactorEmailSent = signal(false);
 export const focusedAction = signal<string | null>(null);
@@ -1279,9 +1281,12 @@ function applySnapshot(next: VaultSnapshotView): void {
     isRestoring.set(false);
     isDeleting.set(false);
   }
+  const keyHint = next.phase === "twoFactor" && next.twoFactor?.selectedProvider === 7
+    ? keyPrompt(next.error)
+    : null;
   if (next.twoFactor) {
     selectedProvider.set(next.twoFactor.selectedProvider);
-    fido2Status.set(next.twoFactor.fido2Status ?? null);
+    fido2Status.set(keyHint ?? next.twoFactor.fido2Status ?? null);
   } else {
     fido2Status.set(null);
   }
@@ -1298,11 +1303,12 @@ function applySnapshot(next: VaultSnapshotView): void {
   // surface and still needs the notification.
   const showsErrorInline =
     next.phase === "login" || next.phase === "twoFactor" || next.phase === "locked";
-  authError.set(showsErrorInline ? next.error ?? null : null);
+  authError.set(showsErrorInline && !keyHint ? next.error ?? null : null);
   if (next.error && !showsErrorInline) {
     notify(next.error, "error");
   }
-  syncFido2Ticker();
+  // A fresh engine result already includes device discovery.
+  syncFido2Ticker(fido2Status() === null);
   syncLockTicker();
   if (currentLayer() !== previousLayer) {
     clearActionFocus();
@@ -1567,14 +1573,21 @@ export function installMissingDependencies(): void {
     notify("All required dependencies are already installed.", "success");
     return;
   }
+  requestPackageInstallation(missing);
+}
+
+function requestPackageInstallation(packages: string[]): void {
   notify("Launching the package installer…", "info");
   defer(() => {
-    const ok = OmawardenBridge.installMissingDependencies(missing);
-    if (ok) {
-      notify("Installing missing packages in a floating terminal.", "success");
-    } else {
-      notify("Could not launch the package installer.", "error");
+    const launched = OmawardenBridge.installMissingDependencies(packages);
+    if (!launched && !OmawardenBridge.packageInstallerAvailable()) {
+      fido2InstallAvailable.set(false);
+      dependencies.update(current => current && { ...current, installAvailable: false });
     }
+    notify(
+      launched ? "Package installer launch requested." : "Could not launch the package installer.",
+      launched ? "info" : "error",
+    );
   });
 }
 
@@ -1665,45 +1678,47 @@ export function pickDaemonBinary(): string | null {
 // Two-factor: security-key detection
 // ---------------------------------------------------------------------------
 
-let fido2Timer: ReturnType<typeof setInterval> | null = null;
+const keyPoller = createKeyPoller(
+  () => OmawardenBridge.checkFido2Status(),
+  (status) => {
+    fido2Status.set(status);
+    fido2InstallAvailable.set(status === "tool_not_found" && OmawardenBridge.packageInstallerAvailable());
+  },
+);
+let keyWindowVisible = true;
 
-function stopFido2Ticker(): void {
-  if (fido2Timer !== null) {
-    clearInterval(fido2Timer);
-    fido2Timer = null;
-  }
-}
-
-/** Polls the security key while the FIDO2 provider is the active one. */
-function syncFido2Ticker(): void {
-  const wanted =
+function keyCheckActive(): boolean {
+  return keyWindowVisible &&
     loginStep() === "secondFactor" &&
     snapshot().phase === "twoFactor" &&
     snapshot().twoFactor !== null &&
     selectedProvider() === 7 &&
-    fido2Status() !== "tool_not_found";
-  if (!wanted) {
-    stopFido2Ticker();
-    return;
-  }
-  if (fido2Timer === null) {
-    fido2Timer = setInterval(checkFido2Status, 2000);
-    checkFido2Status();
+    !snapshot().twoFactor?.fido2Unsupported;
+}
+
+function syncFido2Ticker(checkNow = true): void {
+  const active = keyCheckActive();
+  const missing = fido2Status() === "tool_not_found";
+  fido2InstallAvailable.set(active && missing && OmawardenBridge.packageInstallerAvailable());
+  if (!active) {
+    keyPoller.reset("stop");
+  } else if (checkNow) {
+    if (fido2Status() === "available") fido2Status.set(null);
+    keyPoller.reset("now");
+  } else {
+    keyPoller.reset(missing ? "stop" : "later");
   }
 }
 
-/** Re-reads the libfido2 tools and the attached security key. */
+/** Hiding to the tray suspends device discovery only. */
+export function setKeyWindowVisible(visible: boolean): void {
+  if (visible === keyWindowVisible) return;
+  keyWindowVisible = visible;
+  syncFido2Ticker();
+}
+
 export function checkFido2Status(): void {
-  defer(() => {
-    if (snapshot().phase !== "twoFactor" || loginStep() !== "secondFactor") {
-      return;
-    }
-    const next = OmawardenBridge.checkFido2Status();
-    fido2Status.set(next);
-    if (next === "tool_not_found") {
-      stopFido2Ticker();
-    }
-  });
+  if (keyCheckActive()) void keyPoller.check();
 }
 
 /** Switches the two-factor method and restarts the security-key poll. */
@@ -1730,21 +1745,14 @@ export function backToCredentials(): void {
   fido2Status.set(null);
   twoFactorEmailSent.set(false);
   serverPanelOpen.set(false);
-  stopFido2Ticker();
+  syncFido2Ticker();
 }
 
-/** Opens a terminal to install libfido2, the tool security keys need. */
+/** Requests libfido2 from the package installer offered for this challenge. */
 export function installFido2(): void {
-  notify("Launching the package installer…", "info");
-  defer(() => {
-    const ok = OmawardenBridge.installMissingDependencies(["libfido2"]);
-    notify(
-      ok
-        ? "Installing libfido2 in a floating terminal."
-        : "Could not launch the package installer.",
-      ok ? "success" : "error",
-    );
-  });
+  if (fido2InstallAvailable()) {
+    requestPackageInstallation(["libfido2"]);
+  }
 }
 
 // ---------------------------------------------------------------------------

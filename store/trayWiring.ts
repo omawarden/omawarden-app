@@ -1,4 +1,4 @@
-import { effect, platform, signal } from "nsh";
+import { effect, platform, signal, untracked } from "nsh";
 import { Application, isAvailable, Tray, Window, type WindowRef } from "nsh/desktop";
 import * as store from "./appStore";
 import { buildTrayOptions, type TrayHandlers } from "./tray";
@@ -188,12 +188,14 @@ export function installTray(): void {
 
   effect(() => {
     const win = mainWindow();
+    const visible = isWindowVisible(win);
+    if (win) untracked(() => store.setKeyWindowVisible(visible));
     Tray.set(
       buildTrayOptions(
         {
           phase: store.phase(),
           sshPrompt: store.sshPrompt() ?? null,
-          windowVisible: isWindowVisible(win),
+          windowVisible: visible,
         },
         handlers,
       ),

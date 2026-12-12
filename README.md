@@ -15,7 +15,7 @@ Linux (GTK 4) and macOS (AppKit) are supported hosts. The same TSX app is struct
 | --- | --- |
 | **`omawarden-cli`** | The Rust cryptographic engine, keyring bridge, SSH agent, and Unix-socket daemon. The engine crate lives in the sibling `omawarden` repository. |
 | **`omawarden-app`** | This repository: the cross-platform `nsh` frontend. `OmawardenBridge` in `src/lib.rs` exposes the engine to the TSX UI through the `omawarden-app/native` native module. |
-| **`omarchy-bitwarden-plugin`** | The thin Quickshell/Omarchy Shell wrapper that launches and integrates the app with the Omarchy desktop. |
+| **`omarchy-bitwarden`** | The legacy Quickshell overlay, maintained separately from the app. |
 
 `omawarden-app` does **not** shell out to the `omawarden` CLI for authentication or vault operations. The Rust crate is linked and executed in-process, while the daemon runs as a separate `omawarden` process that the app and the Omarchy Overlay share.
 
@@ -71,6 +71,45 @@ On Arch Linux:
 sudo pacman -S --needed gtk4 libsecret wl-clipboard
 sudo pacman -S --needed libfido2   # optional, for FIDO2 security keys
 sudo pacman -S --needed polkit     # optional, for Quick Unlock with system authentication
+```
+
+### Omarchy shortcut
+
+With a packaged build that supports single-instance activation on your
+`PATH`, add this binding to
+`~/.config/hypr/bindings.lua` on an Omarchy release that uses Lua bindings.
+Choose an unused key, or use `o.rebind` to replace the old overlay binding.
+Register the same function with the Keybindings menu so clicking its row
+works like pressing the shortcut.
+
+```lua
+function o.summon_omawarden()
+  local win = hl.get_window([[class:^com\.icyleaf\.omawarden$]])
+  if win then
+    hl.dispatch(hl.dsp.focus({ window = "address:" .. win.address }))
+  else
+    hl.exec_cmd(o.launch("Omawarden"))
+  end
+end
+
+if o.bind_expressions then
+  o.bind_expressions[o.summon_omawarden] = "o.summon_omawarden"
+end
+o.bind("SUPER + B", "Omawarden", o.summon_omawarden)
+```
+
+The shortcut focuses the Omawarden window by its Hyprland class, including
+when it is on another workspace. If the window is closed, launching the
+packaged app reopens the tray instance or starts a new one.
+
+For a floating window, add this optional rule to `~/.config/hypr/looknfeel.lua`.
+
+```lua
+o.window([[^com\.icyleaf\.omawarden$]], {
+  float = true,
+  center = true,
+  size = { 1100, 740 },
+})
 ```
 
 ### Polkit Quick Unlock (Linux, optional)
