@@ -536,7 +536,7 @@ function SecondFactorForm() {
       return "Security Keys Unavailable";
     }
     if (fidoStatus() === "tool_not_found") {
-      return "Install libfido2";
+      return store.fido2InstallAvailable() ? "Install libfido2" : "Security Key Tool Required";
     }
     if (fidoStatus() === "no_device") {
       return "Insert Security Key to Verify";
@@ -545,10 +545,13 @@ function SecondFactorForm() {
   };
   const primaryDisabled = () =>
     submitting() ||
-    (fido2() && (fidoStatus() === "no_device" || fidoUnsupported() !== null));
+    (fido2() && (
+      fidoUnsupported() !== null ||
+      fidoStatus() === "no_device" ||
+      (fidoStatus() === "tool_not_found" && !store.fido2InstallAvailable())
+    ));
   const primaryPress = () => {
-    if (fido2() && fidoUnsupported()) {
-      // Nothing to install and nothing to press: the card explains why.
+    if (primaryDisabled()) {
       return;
     }
     if (fido2() && fidoStatus() === "tool_not_found") {
@@ -784,7 +787,9 @@ function Fido2Card() {
       return unsupported()!;
     }
     if (missingTool()) {
-      return "Install 'libfido2' to use security keys, or select another method:";
+      return store.fido2InstallAvailable()
+        ? "Install libfido2 to use a security key, or select another method."
+        : "Install the package that provides fido2-token, then choose Check Again.";
     }
     if (store.isSubmitting()) {
       return "Waiting for security key touch…";
@@ -832,7 +837,7 @@ function Fido2Card() {
           <Text style={{ color: palette().muted, fontSize: store.type().xs }}>
             {description()}
           </Text>
-          {missingTool() ? (
+          {missingTool() && store.fido2InstallAvailable() ? (
             <View
               style={{
                 flexDirection: "row",

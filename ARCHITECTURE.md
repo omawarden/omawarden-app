@@ -6,7 +6,7 @@
 
 1. **`omawarden-engine`** (sibling checkout `../omawarden`): The Rust cryptographic engine, keyring bridge, SSH agent, and Unix socket daemon. The resident `omawarden` binary is the `omawarden-cli` member.
 2. **`omawarden-app`** (this repository): a 100% **TSX + Tailwind + `nsh/base`** UI backed by a thin Rust native module (`#[native_module("omawarden-app/native")]`) that links directly against the `omawarden-engine` crate, renamed to `omawarden` in `Cargo.toml` (`path = "../omawarden/omawarden-engine"`).
-3. **`omarchy-bitwarden-plugin`**: Thin Quickshell/Omarchy Shell wrapper (to be slimmed down in a later phase; **DO NOT modify the plugin checkout `../omarchy-bitwarden` in this phase**).
+3. **`omarchy-bitwarden`**: The legacy Quickshell overlay, in maintenance mode. Omarchy can launch the standalone app directly.
 
 ### Toolchain Paths
 - `nsh` binary: `~/.local/share/mise/installs/github-longbridge-nsh/latest/bin/nsh` (version `0.8.1`, installed via `mise`).
@@ -83,7 +83,10 @@ pub mod native {
         /// Re-check this host's system dependencies (the daemon, plus libsecret/secret-tool, wl-clipboard/wl-copy and optional libfido2 on Linux).
         pub fn check_dependencies() -> DependencyStatusView;
 
-        /// Launch floating terminal to install missing system packages.
+        /// Check for a usable pacman installer without running the other diagnostics.
+        pub fn package_installer_available() -> bool;
+
+        /// Return true when the terminal launch request has been dispatched.
         pub fn install_missing_dependencies(packages: Vec<String>) -> bool;
 
         /// Authenticate or unlock the vault (password login, API key login, 2FA, Device OTP, master password unlock, Polkit quick unlock).
@@ -341,7 +344,7 @@ engine's `Config`. The daemon and the CLI must never gain a presentation field.
 1. **`components/DependencyCheckView.tsx`** — the plugin's prerequisite gate, on the app's primitives:
    - Header: accent `terminal` glyph (the icon set has no wrench), `System Dependencies Required`, a `Prerequisite Setup` badge, and the Arch/AUR explanation.
    - One card per dependency row this host reports (`omawarden`, `libsecret`, `wl-clipboard`, `libfido2` on Linux; the daemon and the optional `libfido2` on macOS): background and border tinted by state (green installed, red missing required, warning missing optional), a state dot, the name, a `Required`/`Optional` tag, the version when known, the description, and a `✓ Ready` / `✗ Missing` pill.
-   - `↻ Recheck` beside one full-width install button whose label carries the state and the missing names (`⚡ Install Missing Packages (libsecret)`, or `✓ All Dependencies Installed` and disabled). It calls `OmawardenBridge.installMissingDependencies`; the floating-terminal note sits underneath. On a host whose packages the app cannot install, `canInstall()` hides the button and the note, and `↻ Recheck` stands alone.
+   - `↻ Recheck` beside one full-width install button whose label carries the state and the missing names (`⚡ Install Missing Packages (libsecret)`, or `✓ All Dependencies Installed` and disabled). `OmawardenBridge.installMissingDependencies` requests a terminal for pacman. The receipt confirms dispatch. On a host whose packages the app cannot install, `canInstall()` hides the button and the note, and `↻ Recheck` stands alone.
    - There is no `Continue`: a missing required package is not something the screen lets you click past. The engine minimum-version check is not ported — the app ships its own engine.
 2. **`components/AuthView.tsx`** — login, two-factor and lock share one flat, centred column (`maxWidth: 360`) and one header shape: the app's logo (login) or a `lock` glyph (locked), the action's title (`Log In to Bitwarden`, `Vault is Locked`), and a subtitle. The engine error banner sits between the header and the form.
    - **Login Step** — logging in takes two steps. This is a deliberate divergence from the plugin, which keeps the first factor's fields visible under the two-factor block:
@@ -352,6 +355,7 @@ engine's `Config`. The daemon and the CLI must never gain a presentation field.
    - **Second Factor Mode**:
      - Driven by the engine's `twoFactor` phase; the step decides whether the credentials or the challenge is on screen, under the shared header and column.
      - Supports Authenticator App (`0`), Email (`1`, with `"Resend Email"` button), YubiKey OTP (`3`), and FIDO2 WebAuthn Security Key (`7`, showing `fido2Status` and retry button), plus New Device Verification OTP (same step, no provider tabs).
+     - When the selected Linux security key method needs `fido2-token`, both install buttons use the same installer check as the dependency screen. A host without a usable launcher gets manual instructions and `Check Again`.
      - The banner reads the store's `authError`, so a failed code's message is cleared with the step rather than following the user back to the credentials.
    - **Locked / Unlock Mode**:
      - Subtitle `Logged in as <email>`; the server URL is not repeated here.

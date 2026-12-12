@@ -8,6 +8,7 @@ publish = false
 exclude = ["engine"]
 
 [dependencies]
+async-process = "2"
 nsh-core = "0.8.1"
 # Not named anywhere in this crate's source: the Linux runner links `nsh-base`
 # unconditionally and the base components/theme come from it. Keep the pin so

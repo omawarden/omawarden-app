@@ -306,6 +306,7 @@ pub(crate) struct MockState {
     identity_url: Option<String>,
     quick_unlock_ready: bool,
     dependencies_missing: Vec<String>,
+    package_installer_available: bool,
     pub(crate) polkit_policy_registered: bool,
     pub(crate) polkit_bundled_policy: bool,
     pub(crate) polkit_register_error: Option<String>,
@@ -409,6 +410,7 @@ impl Default for MockState {
             identity_url: None,
             quick_unlock_ready: false,
             dependencies_missing: Vec::new(),
+            package_installer_available: true,
             polkit_policy_registered: true,
             polkit_bundled_policy: true,
             polkit_register_error: None,
@@ -923,6 +925,12 @@ fn configure_mock_from_json(state: &mut MockState, value: &Value) {
             .filter_map(|entry| entry.as_str().map(str::to_string))
             .collect();
     }
+    if let Some(available) = value
+        .get("packageInstallerAvailable")
+        .and_then(Value::as_bool)
+    {
+        state.package_installer_available = available;
+    }
     if let Some(registered) = value
         .get("polkitPolicyRegistered")
         .and_then(|v| v.as_bool())
@@ -1287,7 +1295,12 @@ impl OmawardenBridge {
         outcome
     }
 
-    /// Launch a floating terminal to install missing system packages.
+    /// Check whether a pacman installer can be launched without running a full diagnostic.
+    pub fn package_installer_available() -> bool {
+        engine::diagnostics().installer_available()
+    }
+
+    /// Return true when a terminal launch request for these packages has been dispatched.
     pub fn install_missing_dependencies(packages: Vec<String>) -> bool {
         engine::diagnostics().install_missing(packages)
     }
