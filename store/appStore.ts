@@ -69,6 +69,7 @@ import {
   resetCipherFields,
 } from "./cipherFormFocus";
 import { buildDiagnosticReport } from "./diagnosticReport";
+import { createKeyPoller, keyPrompt } from "./fido2";
 
 export type ModalKind =
   | "none"
@@ -1280,16 +1281,12 @@ function applySnapshot(next: VaultSnapshotView): void {
     isRestoring.set(false);
     isDeleting.set(false);
   }
-  // The pinned engine embeds an Arch install command in this one diagnostic
-  // and has no separate reason code. Keep the platform-specific advice in
-  // the key card. Preserve every other authentication error across rechecks.
-  const missingKeyTools =
-    next.phase === "twoFactor" &&
-    next.twoFactor?.selectedProvider === 7 &&
-    next.error?.startsWith("Security key error: libfido2 tools not found.");
+  const keyHint = next.phase === "twoFactor" && next.twoFactor?.selectedProvider === 7
+    ? keyPrompt(next.error)
+    : null;
   if (next.twoFactor) {
     selectedProvider.set(next.twoFactor.selectedProvider);
-    fido2Status.set(missingKeyTools ? "tool_not_found" : next.twoFactor.fido2Status ?? null);
+    fido2Status.set(keyHint ?? next.twoFactor.fido2Status ?? null);
   } else {
     fido2Status.set(null);
   }
@@ -1306,11 +1303,12 @@ function applySnapshot(next: VaultSnapshotView): void {
   // surface and still needs the notification.
   const showsErrorInline =
     next.phase === "login" || next.phase === "twoFactor" || next.phase === "locked";
-  authError.set(showsErrorInline && !missingKeyTools ? next.error ?? null : null);
+  authError.set(showsErrorInline && !keyHint ? next.error ?? null : null);
   if (next.error && !showsErrorInline) {
     notify(next.error, "error");
   }
-  syncFido2Ticker();
+  // A fresh engine result already includes device discovery.
+  syncFido2Ticker(fido2Status() === null);
   syncLockTicker();
   if (currentLayer() !== previousLayer) {
     clearActionFocus();
@@ -1680,50 +1678,47 @@ export function pickDaemonBinary(): string | null {
 // Two-factor: security-key detection
 // ---------------------------------------------------------------------------
 
-let fido2Timer: ReturnType<typeof setInterval> | null = null;
+const keyPoller = createKeyPoller(
+  () => OmawardenBridge.checkFido2Status(),
+  (status) => {
+    fido2Status.set(status);
+    fido2InstallAvailable.set(status === "tool_not_found" && OmawardenBridge.packageInstallerAvailable());
+  },
+);
+let keyWindowVisible = true;
 
-function stopFido2Ticker(): void {
-  if (fido2Timer !== null) {
-    clearInterval(fido2Timer);
-    fido2Timer = null;
-  }
-}
-
-/** Polls the security key while the FIDO2 provider is the active one. */
-function syncFido2Ticker(checkNow = true): void {
-  const active =
+function keyCheckActive(): boolean {
+  return keyWindowVisible &&
     loginStep() === "secondFactor" &&
     snapshot().phase === "twoFactor" &&
     snapshot().twoFactor !== null &&
     selectedProvider() === 7 &&
     !snapshot().twoFactor?.fido2Unsupported;
-  const missingTool = active && fido2Status() === "tool_not_found";
-  fido2InstallAvailable.set(missingTool && OmawardenBridge.packageInstallerAvailable());
-  if (!active || missingTool) {
-    stopFido2Ticker();
-    return;
-  }
-  if (fido2Timer === null) {
-    fido2Timer = setInterval(checkFido2Status, 2000);
-    if (checkNow) {
-      checkFido2Status();
-    }
+}
+
+function syncFido2Ticker(checkNow = true): void {
+  const active = keyCheckActive();
+  const missing = fido2Status() === "tool_not_found";
+  fido2InstallAvailable.set(active && missing && OmawardenBridge.packageInstallerAvailable());
+  if (!active) {
+    keyPoller.reset("stop");
+  } else if (checkNow) {
+    if (fido2Status() === "available") fido2Status.set(null);
+    keyPoller.reset("now");
+  } else {
+    keyPoller.reset(missing ? "stop" : "later");
   }
 }
 
-/** Re-reads the libfido2 tools and the attached security key. */
+/** Hiding to the tray suspends device discovery only. */
+export function setKeyWindowVisible(visible: boolean): void {
+  if (visible === keyWindowVisible) return;
+  keyWindowVisible = visible;
+  syncFido2Ticker();
+}
+
 export function checkFido2Status(): void {
-  defer(() => {
-    if (
-      snapshot().phase !== "twoFactor" ||
-      loginStep() !== "secondFactor" ||
-      selectedProvider() !== 7
-    ) {
-      return;
-    }
-    fido2Status.set(OmawardenBridge.checkFido2Status());
-    syncFido2Ticker(false);
-  });
+  if (keyCheckActive()) void keyPoller.check();
 }
 
 /** Switches the two-factor method and restarts the security-key poll. */

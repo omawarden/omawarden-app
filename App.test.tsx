@@ -962,6 +962,20 @@ test("FIDO2 recovery preserves unrelated authentication failures", async () => {
   expect(app.texts()).toContain(error);
 });
 
+test("FIDO2 recovery retires the engine's setup and insertion prompts", async () => {
+  for (const [status, error] of [
+    ["tool_not_found", "WebAuthn security key authentication required, but libfido2 tools were not found. Please install 'libfido2' package or choose another method."],
+    ["no_device", "Security key error: No FIDO2 security key found. Please insert your security key and try again."],
+  ]) {
+    const app = await openMockWithClock(keyChallenge(status, false, error));
+    setKeyProbe("available");
+    await app.press("id:twofactor-check-fido2");
+    await app.wait(100);
+    expect(app.texts()).toContain("Security Key Detected");
+    expect(app.shows("id:auth-error-banner")).toBe(false);
+  }
+});
+
 test("FIDO2 only enables verification for a detected key", async () => {
   const app = await openMockWithClock(keyChallenge("tool_not_found"));
   for (const status of ["other_error", "unknown", "no_device"]) {
@@ -990,6 +1004,21 @@ test("FIDO2 installation failure rechecks both actions if the launcher disappear
   expect(app.shows("id:twofactor-install-fido2")).toBe(false);
   expect(app.enabled("id:twofactor-retry-fido2")).toBe(false);
   expect(app.texts().filter(t => t.includes("sudo pacman"))).toEqual([]);
+});
+
+test("FIDO2 reuses the initial result until the first polling interval", async () => {
+  const app = await openMockWithClock(keyChallenge("available"));
+  setKeyProbe("no_device");
+  await app.wait(100);
+  expect(app.texts()).toContain("Security Key Detected");
+  await app.wait(2000);
+  expect(app.texts()).toContain("No Security Key Detected");
+});
+
+test("FIDO2 does not offer verification before the first device check", async () => {
+  const app = await openMockWithClock(keyChallenge(null));
+  expect(app.enabled("id:twofactor-retry-fido2")).toBe(false);
+  expect(app.texts()).not.toContain("Security Key Detected");
 });
 
 test("FIDO2 retry performs the security key assertion and unlocks", async () => {

@@ -356,6 +356,7 @@ engine's `Config`. The daemon and the CLI must never gain a presentation field.
      - Driven by the engine's `twoFactor` phase; the step decides whether the credentials or the challenge is on screen, under the shared header and column.
      - Supports Authenticator App (`0`), Email (`1`, with `"Resend Email"` button), YubiKey OTP (`3`), and FIDO2 WebAuthn Security Key (`7`, showing `fido2Status` and retry button), plus New Device Verification OTP (same step, no provider tabs).
      - The security key card and primary action share one decision. Only `available` permits verification. A failed device check offers `Check Again`. When the selected Linux method needs `fido2-token`, both install buttons use the same lightweight launcher check as the dependency screen. The card owns installation advice, including manual steps for hosts without an eligible terminal.
+     - Passive discovery uses the initial engine result, then checks again two seconds after the last completed read. Hiding the window, leaving the challenge or switching providers retires the current read. Reopening checks once. Only one probe may run at a time. The async bridge bounds each `fido2-token -L` call to two seconds and 64 KiB. The engine retains control over authentication and the user-presence timeout.
      - The banner reads the store's `authError`, so a failed code's message is cleared with the step rather than following the user back to the credentials.
    - **Locked / Unlock Mode**:
      - Subtitle `Logged in as <email>`; the server URL is not repeated here.

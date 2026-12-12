@@ -1941,9 +1941,11 @@ dependencies = [
 name = "nsh-app-omawarden-app"
 version = "0.6.0"
 dependencies = [
+ "async-io",
  "async-process",
  "base64 0.22.1",
  "chrono",
+ "futures-lite",
  "nsh-base",
  "nsh-core",
  "omawarden-engine",

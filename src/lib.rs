@@ -24,6 +24,7 @@ mod daemon;
 mod daemon_source;
 mod diagnostics;
 mod engine;
+mod fido2;
 mod format;
 mod generator;
 mod host;
@@ -1329,17 +1330,19 @@ impl OmawardenBridge {
     /// The two-factor screen polls this while the security-key provider is
     /// selected, so a key plugged in after the challenge appeared is detected
     /// without restarting the sign-in, as the plugin does.
-    pub fn check_fido2_status() -> String {
+    pub async fn check_fido2_status() -> String {
         if with_mock(|state| state.enabled) {
             return with_mock(|state| {
                 state
                     .two_factor
                     .as_ref()
                     .and_then(|challenge| challenge.fido2_status.clone())
-                    .unwrap_or_else(|| "available".to_string())
+                    .unwrap_or_else(|| "other_error".to_string())
             });
         }
-        omawarden::webauthn::check_fido2_status()
+        background(fido2::check())
+            .await
+            .unwrap_or(omawarden::webauthn::Fido2Status::OtherError)
             .as_str()
             .to_string()
     }
