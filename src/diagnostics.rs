@@ -19,9 +19,7 @@ use serde_json::{Value, json};
 
 use crate::host::Host;
 use crate::polkit::{POLKIT_UNSUPPORTED_MACOS_REASON, PolkitReadiness, PolkitState};
-use crate::system_auth::{
-    MACOS_DAEMON_UPGRADE_REQUIRED_REASON, SystemAuthReadiness, SystemAuthState,
-};
+use crate::system_auth::{SystemAuthReadiness, SystemAuthState};
 use crate::{
     DependencyStatusView, HealthCheckView, HealthSnapshotView, KeychainReadinessStateView,
     KeychainReadinessView, PackageStatusView, ReleaseNotesView, UpdateStatusView, daemon,
@@ -511,10 +509,15 @@ fn system_auth_health_row(host: Host, readiness: &SystemAuthReadiness) -> Health
         (Host::MacOs, SystemAuthState::Ready) => {
             (true, "Touch ID / macOS Password is ready".to_string())
         }
-        (Host::MacOs, SystemAuthState::DaemonUpgradeRequired) => {
-            (false, MACOS_DAEMON_UPGRADE_REQUIRED_REASON.to_string())
-        }
-        (Host::MacOs, SystemAuthState::Unavailable { reason }) => (false, reason),
+        (
+            Host::MacOs,
+            state @ (SystemAuthState::DaemonUpgradeRequired | SystemAuthState::Unavailable { .. }),
+        ) => (
+            false,
+            state
+                .macos_blocking_reason()
+                .unwrap_or_else(|| "System authentication is unavailable".to_string()),
+        ),
         _ => (false, "System authentication is unsupported".to_string()),
     };
     HealthCheckView {

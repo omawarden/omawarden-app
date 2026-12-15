@@ -2574,6 +2574,52 @@ test("settings disables macOS Quick Unlock fail-closed when daemon lacks capabil
   ).toBe(true);
 });
 
+test("macOS soft-locked AuthView handles Touch ID label, 3-strike Hard Lock, and Unavailable fallback", async () => {
+  // 1. Authorized macOS Quick Unlock shows macOS label and unlocks cleanly.
+  const authorized = await openMock({
+    phase: "locked",
+    host: "macos",
+    quickUnlockReady: true,
+    quickUnlockOutcome: "authorized",
+    items: [LOGIN_ITEM],
+  });
+  expect(authorized.shows("id:quick-unlock")).toBe(true);
+  expect(
+    authorized.texts().some((t) => t.includes("Unlock with Touch ID or Password")),
+  ).toBe(true);
+  await authorized.press("id:quick-unlock");
+  expect(authorized.shows("id:quick-unlock")).toBe(false);
+  expect(authorized.shows("id:open-settings")).toBe(true);
+
+  // 2. Three Denied attempts trigger Hard Lock and hide Quick Unlock button.
+  const denied = await openMock({
+    phase: "locked",
+    host: "macos",
+    quickUnlockReady: true,
+    quickUnlockOutcome: "denied",
+    items: [LOGIN_ITEM],
+  });
+  for (let i = 0; i < 3; i++) {
+    await denied.press("id:quick-unlock");
+  }
+  expect(denied.shows("id:quick-unlock")).toBe(false);
+  expect(denied.shows("id:unlock-password")).toBe(true);
+
+  // 3. Unavailable keeps Quick Unlock ready (no strike wipe) and surfaces error.
+  const unavail = await openMock({
+    phase: "locked",
+    host: "macos",
+    quickUnlockReady: true,
+    quickUnlockOutcome: "unavailable",
+    items: [LOGIN_ITEM],
+  });
+  await unavail.press("id:quick-unlock");
+  expect(unavail.shows("id:quick-unlock")).toBe(true);
+  expect(
+    unavail.texts().some((t) => t.toLowerCase().includes("unavailable")),
+  ).toBe(true);
+});
+
 test("settings shows inline readiness notice when pkcheck or polkit policy is missing on Linux", async () => {
   // Missing pkcheck: inline notice without register button.
   const missingPkcheck = await openMock({

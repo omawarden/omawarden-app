@@ -5,12 +5,12 @@
 //! interactive desktop session) behind a single testable seam shared by Settings,
 //! Dependency Check, and Diagnose.
 
+use crate::MockState;
 use crate::host::Host;
 use crate::polkit::{
     PolkitReadiness, PolkitState, mock_readiness as mock_polkit_readiness,
     probe_readiness as probe_polkit_readiness,
 };
-use crate::{MockState, with_mock};
 
 /// Daemon Capability required for macOS **Quick Unlock** (ADR 0043).
 pub(crate) const CAPABILITY_MACOS_QUICK_UNLOCK: &str = "macos_quick_unlock";
@@ -43,8 +43,18 @@ pub(crate) enum SystemAuthState {
         reason: String,
     },
     /// Host platform does not support **Quick Unlock**.
-    #[allow(dead_code)]
     Unsupported,
+}
+
+impl SystemAuthState {
+    /// Returns the human-readable blocking reason for non-ready macOS states.
+    pub(crate) fn macos_blocking_reason(&self) -> Option<String> {
+        match self {
+            Self::DaemonUpgradeRequired => Some(MACOS_DAEMON_UPGRADE_REQUIRED_REASON.to_string()),
+            Self::Unavailable { reason } => Some(reason.clone()),
+            _ => None,
+        }
+    }
 }
 
 /// Snapshot of macOS **System Auth** readiness inputs.
@@ -99,33 +109,24 @@ impl SystemAuthReadiness {
     }
 }
 
-/// The cross-platform **System Auth** adapter seam used by the bridge.
-pub(crate) trait SystemAuthEngine {
-    /// Passively probes host **System Auth** readiness without prompting.
-    fn readiness(&self) -> SystemAuthReadiness;
-}
-
-/// The real adapter backed by `crate::polkit` (Linux) and `omawarden` (macOS).
-pub(crate) struct InProcess;
-
-impl SystemAuthEngine for InProcess {
-    fn readiness(&self) -> SystemAuthReadiness {
-        probe_readiness(Host::current())
-    }
-}
-
-/// The mock adapter backed by process-wide [`MockState`].
-pub(crate) struct Mock;
-
-impl SystemAuthEngine for Mock {
-    fn readiness(&self) -> SystemAuthReadiness {
-        with_mock(|state| mock_readiness(state))
-    }
+/// Evaluates fail-closed macOS daemon capability readiness from a capabilities snapshot.
+///
+/// Only returns `true` when a daemon answered `ping` (`known == true`) AND explicitly
+/// advertises `"macos_quick_unlock"` (ADR 0037, ADR 0043).
+pub(crate) fn daemon_supports_macos_quick_unlock(
+    caps: &crate::daemon_source::DaemonCapabilitiesView,
+) -> bool {
+    caps.known
+        && caps
+            .capabilities
+            .iter()
+            .any(|cap| cap == CAPABILITY_MACOS_QUICK_UNLOCK)
 }
 
 /// Passively probes macOS **System Auth** readiness on the live host.
 fn probe_macos_in_process() -> MacOsSystemAuthProbe {
-    let daemon_capable = crate::daemon_source::has_capability(CAPABILITY_MACOS_QUICK_UNLOCK);
+    let caps = crate::daemon_source::current_capabilities();
+    let daemon_capable = daemon_supports_macos_quick_unlock(&caps);
     let provider = omawarden::system_auth::resolve_default_provider();
     MacOsSystemAuthProbe {
         daemon_capable,
@@ -281,6 +282,39 @@ mod tests {
                 reason: DEFAULT_MACOS_UNAVAILABLE_REASON.to_string(),
             }
         );
+    }
+
+    #[test]
+    fn daemon_capability_check_fails_closed_when_daemon_is_unknown() {
+        let unknown = crate::daemon_source::DaemonCapabilitiesView {
+            known: false,
+            protocol_version: None,
+            schema_version: None,
+            capabilities: Vec::new(),
+            missing_capabilities: Vec::new(),
+        };
+        assert!(
+            !daemon_supports_macos_quick_unlock(&unknown),
+            "unknown daemon must fail closed"
+        );
+
+        let stale = crate::daemon_source::DaemonCapabilitiesView {
+            known: true,
+            protocol_version: Some(1),
+            schema_version: Some(3),
+            capabilities: vec!["vault_get".to_string()],
+            missing_capabilities: vec![CAPABILITY_MACOS_QUICK_UNLOCK.to_string()],
+        };
+        assert!(!daemon_supports_macos_quick_unlock(&stale));
+
+        let capable = crate::daemon_source::DaemonCapabilitiesView {
+            known: true,
+            protocol_version: Some(1),
+            schema_version: Some(3),
+            capabilities: vec![CAPABILITY_MACOS_QUICK_UNLOCK.to_string()],
+            missing_capabilities: Vec::new(),
+        };
+        assert!(daemon_supports_macos_quick_unlock(&capable));
     }
 
     #[test]

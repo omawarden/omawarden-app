@@ -445,11 +445,28 @@ fn mock_authenticate(state: &mut MockState, input: AuthActionInput) -> VaultSnap
             }
         }
         AuthKind::QuickUnlock => {
-            if state.quick_unlock_ready {
-                state.phase = AppPhase::Unlocked;
-            } else {
+            if !state.quick_unlock_ready {
                 state.error =
                     Some("Quick unlock is not available. Use your master password.".to_string());
+            } else {
+                match state.quick_unlock_outcome.as_deref() {
+                    Some("denied") => {
+                        state.quick_unlock_strikes += 1;
+                        if state.quick_unlock_strikes >= 3 {
+                            state.quick_unlock_ready = false;
+                            state.quick_unlock_strikes = 0;
+                        }
+                        state.error = Some("System authentication was denied.".to_string());
+                    }
+                    Some("unavailable") => {
+                        state.error =
+                            Some("System authentication is unavailable right now.".to_string());
+                    }
+                    _ => {
+                        state.quick_unlock_strikes = 0;
+                        state.phase = AppPhase::Unlocked;
+                    }
+                }
             }
         }
     }

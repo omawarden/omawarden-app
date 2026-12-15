@@ -312,6 +312,8 @@ pub(crate) struct MockState {
     pub(crate) polkit_register_error: Option<String>,
     pub(crate) macos_system_auth_available: Option<bool>,
     pub(crate) macos_system_auth_reason: Option<String>,
+    pub(crate) quick_unlock_outcome: Option<String>,
+    pub(crate) quick_unlock_strikes: u32,
     pub(crate) keychain_readiness: Option<KeychainReadinessStateView>,
     pub(crate) keychain_os_status: Option<i32>,
     pub(crate) keychain_detail: Option<String>,
@@ -417,6 +419,8 @@ impl Default for MockState {
             polkit_register_error: None,
             macos_system_auth_available: None,
             macos_system_auth_reason: None,
+            quick_unlock_outcome: None,
+            quick_unlock_strikes: 0,
             keychain_readiness: None,
             keychain_os_status: None,
             keychain_detail: None,
@@ -945,6 +949,8 @@ fn configure_mock_from_json(state: &mut MockState, value: &Value) {
         state.macos_system_auth_available = Some(available);
     }
     state.macos_system_auth_reason = json_string(value, "macosSystemAuthReason");
+    state.quick_unlock_outcome = json_string(value, "quickUnlockOutcome");
+    state.quick_unlock_strikes = 0;
     if let Some(readiness) = json_string(value, "keychainReadiness") {
         state.keychain_readiness = crate::keychain::parse_state(&readiness);
     }
@@ -1309,6 +1315,19 @@ impl OmawardenBridge {
         engine::polkit().register_policy()
     }
 
+    /// Returns the host-native label for the **Quick Unlock** button on the locked screen.
+    pub fn quick_unlock_button_label() -> String {
+        let host = if with_mock(|state| state.enabled) {
+            with_mock(|state| state.host)
+        } else {
+            host::Host::current()
+        };
+        match host {
+            host::Host::MacOs => "Unlock with Touch ID or Password".to_string(),
+            host::Host::Linux => "Unlock with System Authentication".to_string(),
+        }
+    }
+
     /// Authenticate or unlock the vault (password, API key, 2FA, OTP, master password, quick unlock).
     pub fn authenticate(mut input: AuthActionInput) -> VaultSnapshotView {
         // A blank new-device code must reach the engine as `None`; `Some("")`
@@ -1316,6 +1335,53 @@ impl OmawardenBridge {
         // what broke FIDO2 assertions after a successful key touch.
         input.new_device_otp = auth::normalize_optional_code(input.new_device_otp);
         engine::auth().authenticate(input)
+    }
+
+    /// Asynchronously triggers **Quick Unlock** off the UI thread so macOS
+    /// Touch ID / Password or Linux Polkit prompts never freeze AppKit/GTK.
+    pub async fn quick_unlock(mut input: AuthActionInput) -> VaultSnapshotView {
+        input.new_device_otp = auth::normalize_optional_code(input.new_device_otp);
+        if with_mock(|state| state.enabled) {
+            return engine::auth().authenticate(input);
+        }
+        let shared = std::sync::Arc::new(std::sync::Mutex::new((
+            None::<VaultSnapshotView>,
+            None::<std::task::Waker>,
+        )));
+        let worker_shared = std::sync::Arc::clone(&shared);
+        std::thread::spawn(move || {
+            let result = engine::auth().authenticate(input);
+            if let Ok(mut guard) = worker_shared.lock() {
+                guard.0 = Some(result);
+                if let Some(waker) = guard.1.take() {
+                    waker.wake();
+                }
+            }
+        });
+        struct QuickUnlockFuture {
+            shared: std::sync::Arc<
+                std::sync::Mutex<(Option<VaultSnapshotView>, Option<std::task::Waker>)>,
+            >,
+        }
+        impl std::future::Future for QuickUnlockFuture {
+            type Output = VaultSnapshotView;
+            fn poll(
+                self: std::pin::Pin<&mut Self>,
+                cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Self::Output> {
+                let mut guard = self
+                    .shared
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(result) = guard.0.take() {
+                    std::task::Poll::Ready(result)
+                } else {
+                    guard.1 = Some(cx.waker().clone());
+                    std::task::Poll::Pending
+                }
+            }
+        }
+        QuickUnlockFuture { shared }.await
     }
 
     /// Send two-factor verification email.

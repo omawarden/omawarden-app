@@ -1764,28 +1764,45 @@ function authProgressMessage(kind: AuthActionInput["kind"]): string {
   }
 }
 
+function finishAuthentication(next: VaultSnapshotView): void {
+  applySnapshot(next);
+  // The progress toast must not outlive the attempt: on failure the form
+  // shows the error inline, and a stale "Signing in…" would sit under it.
+  dismissToast();
+  if (next.error) {
+    return;
+  }
+  if (next.phase === "unlocked") {
+    clearAuthSecrets();
+    inspector.set(null);
+    selectedIndex.set(0);
+    loadSettings();
+  }
+}
+
+export function quickUnlockButtonLabel(): string {
+  return OmawardenBridge.quickUnlockButtonLabel();
+}
+
 export function authenticate(input: AuthActionInput): void {
   if (isSubmitting()) {
     return;
   }
   isSubmitting.set(true);
   notify(authProgressMessage(input.kind), "info");
+  if (input.kind === "quickUnlock") {
+    void OmawardenBridge.quickUnlock(input)
+      .then((next) => {
+        finishAuthentication(next);
+      })
+      .finally(() => {
+        isSubmitting.set(false);
+      });
+    return;
+  }
   defer(() => {
     try {
-      const next = OmawardenBridge.authenticate(input);
-      applySnapshot(next);
-      // The progress toast must not outlive the attempt: on failure the form
-      // shows the error inline, and a stale "Signing in…" would sit under it.
-      dismissToast();
-      if (next.error) {
-        return;
-      }
-      if (next.phase === "unlocked") {
-        clearAuthSecrets();
-        inspector.set(null);
-        selectedIndex.set(0);
-        loadSettings();
-      }
+      finishAuthentication(OmawardenBridge.authenticate(input));
     } finally {
       isSubmitting.set(false);
     }

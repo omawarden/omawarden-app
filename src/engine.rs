@@ -24,9 +24,6 @@ use crate::platform::{InProcess as InProcessPlatform, Mock as MockPlatform, Plat
 use crate::polkit::{InProcess as InProcessPolkit, Mock as MockPolkit, PolkitEngine};
 use crate::settings::{InProcess as InProcessSettings, Mock as MockSettings, SettingsEngine};
 use crate::ssh::{InProcess as InProcessSsh, Mock as MockSsh, SshEngine};
-use crate::system_auth::{
-    InProcess as InProcessSystemAuth, Mock as MockSystemAuth, SystemAuthEngine,
-};
 use crate::ui_prefs::{InProcess as InProcessUiPrefs, Mock as MockUiPrefs, UiPrefsEngine};
 use crate::vault::{InProcess as InProcessVault, Mock as MockVault, VaultEngine};
 
@@ -136,17 +133,6 @@ pub(crate) fn polkit() -> &'static dyn PolkitEngine {
         &MOCK
     } else {
         static IN_PROCESS: InProcessPolkit = InProcessPolkit;
-        &IN_PROCESS
-    }
-}
-
-/// The cross-platform **System Auth** adapter for the current run mode.
-pub(crate) fn system_auth() -> &'static dyn SystemAuthEngine {
-    if crate::with_mock(|state| state.enabled) {
-        static MOCK: MockSystemAuth = MockSystemAuth;
-        &MOCK
-    } else {
-        static IN_PROCESS: InProcessSystemAuth = InProcessSystemAuth;
         &IN_PROCESS
     }
 }

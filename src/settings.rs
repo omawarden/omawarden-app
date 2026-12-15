@@ -14,8 +14,8 @@ use crate::diagnostics::{process_rss_mb, recent_logs};
 use crate::host::Host;
 use crate::polkit::{PolicyRegisterOutcome, mock_ensure_policy_registered, register_policy};
 use crate::system_auth::{
-    MACOS_DAEMON_UPGRADE_REQUIRED_REASON, SystemAuthReadiness, SystemAuthState,
-    mock_readiness as mock_system_auth_readiness, probe_readiness as probe_system_auth_readiness,
+    SystemAuthReadiness, SystemAuthState, mock_readiness as mock_system_auth_readiness,
+    probe_readiness as probe_system_auth_readiness,
 };
 use crate::{
     DiagnosticsView, HealthSnapshotView, MockState, SshAgentPolicy, config_manager, load_config,
@@ -150,26 +150,18 @@ fn quick_unlock_status_from(host: Host, readiness: &SystemAuthReadiness) -> Quic
                     .to_string()
             }),
         },
-        SystemAuthState::DaemonUpgradeRequired => QuickUnlockStatusView {
-            supported: true,
-            can_enable: false,
-            provider_label,
-            disclosure,
-            pkcheck_installed: false,
-            policy_registered: false,
-            can_register_policy: false,
-            status_message: Some(MACOS_DAEMON_UPGRADE_REQUIRED_REASON.to_string()),
-        },
-        SystemAuthState::Unavailable { reason } => QuickUnlockStatusView {
-            supported: true,
-            can_enable: false,
-            provider_label,
-            disclosure,
-            pkcheck_installed: false,
-            policy_registered: false,
-            can_register_policy: false,
-            status_message: Some(reason),
-        },
+        state @ (SystemAuthState::DaemonUpgradeRequired | SystemAuthState::Unavailable { .. }) => {
+            QuickUnlockStatusView {
+                supported: true,
+                can_enable: false,
+                provider_label,
+                disclosure,
+                pkcheck_installed: false,
+                policy_registered: false,
+                can_register_policy: false,
+                status_message: state.macos_blocking_reason(),
+            }
+        }
     }
 }
 
@@ -266,8 +258,7 @@ fn real_settings() -> SettingsSnapshotView {
     let health = crate::engine::diagnostics().health();
     let engine_version = health.engine_version.clone();
     let host = Host::current();
-    let quick_unlock_status =
-        quick_unlock_status_from(host, &crate::engine::system_auth().readiness());
+    let quick_unlock_status = quick_unlock_status_from(host, &probe_system_auth_readiness(host));
     SettingsSnapshotView {
         config: SettingsView {
             server_url: config.server_url.clone(),
@@ -338,16 +329,34 @@ fn gate_macos_quick_unlock_enablement(
     readiness: &SystemAuthReadiness,
 ) -> Result<(), String> {
     if !previous && requested == Some(true) {
-        match readiness.classify(Host::MacOs) {
-            SystemAuthState::Ready => Ok(()),
-            SystemAuthState::DaemonUpgradeRequired => {
-                Err(MACOS_DAEMON_UPGRADE_REQUIRED_REASON.to_string())
-            }
-            SystemAuthState::Unavailable { reason } => Err(reason),
-            _ => Err("Quick Unlock is not available on this host.".to_string()),
+        let state = readiness.classify(Host::MacOs);
+        if state == SystemAuthState::Ready {
+            Ok(())
+        } else {
+            Err(state
+                .macos_blocking_reason()
+                .unwrap_or_else(|| "Quick Unlock is not available on this host.".to_string()))
         }
     } else {
         Ok(())
+    }
+}
+
+/// Host-aware Quick Unlock enablement gate shared by real and mock updates.
+fn gate_quick_unlock_for_host<F, R>(
+    host: Host,
+    previous: bool,
+    requested: Option<bool>,
+    register_linux_policy: F,
+    macos_readiness: R,
+) -> Result<(), String>
+where
+    F: FnOnce() -> PolicyRegisterOutcome,
+    R: FnOnce() -> SystemAuthReadiness,
+{
+    match host {
+        Host::Linux => gate_quick_unlock_enablement(previous, requested, register_linux_policy),
+        Host::MacOs => gate_macos_quick_unlock_enablement(previous, requested, &macos_readiness()),
     }
 }
 
@@ -355,17 +364,13 @@ fn gate_macos_quick_unlock_enablement(
 fn real_update(input: SettingsUpdateInput) -> SettingsSnapshotView {
     let host = Host::current();
     let previous_quick_unlock = load_config().quick_unlock;
-    let gate_result = match host {
-        Host::Linux => {
-            gate_quick_unlock_enablement(previous_quick_unlock, input.quick_unlock, register_policy)
-        }
-        Host::MacOs => gate_macos_quick_unlock_enablement(
-            previous_quick_unlock,
-            input.quick_unlock,
-            &probe_system_auth_readiness(Host::MacOs),
-        ),
-    };
-    if let Err(reason) = gate_result {
+    if let Err(reason) = gate_quick_unlock_for_host(
+        host,
+        previous_quick_unlock,
+        input.quick_unlock,
+        register_policy,
+        || probe_system_auth_readiness(Host::MacOs),
+    ) {
         let mut snapshot = real_settings();
         snapshot.error = Some(reason);
         return snapshot;
@@ -529,19 +534,16 @@ fn mock_snapshot(state: &MockState) -> SettingsSnapshotView {
 
 /// Applies `input` to the mock state and returns the refreshed snapshot.
 fn mock_update(state: &mut MockState, input: SettingsUpdateInput) -> SettingsSnapshotView {
-    let gate_result = match state.host {
-        Host::Linux => {
-            gate_quick_unlock_enablement(state.settings.quick_unlock, input.quick_unlock, || {
-                mock_ensure_policy_registered(state)
-            })
-        }
-        Host::MacOs => gate_macos_quick_unlock_enablement(
-            state.settings.quick_unlock,
-            input.quick_unlock,
-            &mock_system_auth_readiness(state),
-        ),
-    };
-    if let Err(reason) = gate_result {
+    let host = state.host;
+    let previous = state.settings.quick_unlock;
+    let macos_readiness = mock_system_auth_readiness(state);
+    if let Err(reason) = gate_quick_unlock_for_host(
+        host,
+        previous,
+        input.quick_unlock,
+        || mock_ensure_policy_registered(state),
+        || macos_readiness,
+    ) {
         let mut snapshot = mock_snapshot(state);
         snapshot.error = Some(reason);
         return snapshot;

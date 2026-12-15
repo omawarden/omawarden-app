@@ -1,4 +1,4 @@
-import { Image, Text, View } from "nsh";
+import { effect, Image, Text, View } from "nsh";
 import type { InputRef } from "nsh";
 import { Button, Checkbox, Input } from "nsh/base";
 import * as store from "../store/appStore";
@@ -898,12 +898,25 @@ function UnlockForm() {
     });
   };
 
+  let unlockPasswordRef: InputRef | null = null;
+  const quickUnlockLabel = () => store.quickUnlockButtonLabel();
+
+  effect(() => {
+    const err = snap().error;
+    if (err && err.toLowerCase().includes("unavailable")) {
+      unlockPasswordRef?.focus();
+    }
+  });
+
   return (
     <View style={{ gap: 10 }}>
       <Text style={{ color: palette().popups.text, fontSize: store.type().sm }}>
         Master Password:
       </Text>
       <Input
+        ref={(node) => {
+          unlockPasswordRef = node;
+        }}
         testID="unlock-password"
         value={unlockPassword()}
         placeholder="Master password"
@@ -918,8 +931,9 @@ function UnlockForm() {
 
       {snap().quickUnlockReady ? (
         <ActionButton
-          label={submitting() ? "Authenticating…" : "Unlock with System Authentication"}
+          label={submitting() ? "Authenticating…" : quickUnlockLabel()}
           testID="quick-unlock"
+          tone="primary"
           disabled={submitting()}
           onPress={() =>
             store.authenticate({
@@ -940,7 +954,7 @@ function UnlockForm() {
       <ActionButton
         label={submitting() ? "Unlocking…" : "Unlock Vault"}
         testID="unlock-submit"
-        tone="primary"
+        tone={snap().quickUnlockReady ? "secondary" : "primary"}
         disabled={submitting()}
         onPress={unlock}
       />
