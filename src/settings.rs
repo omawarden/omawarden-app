@@ -360,9 +360,13 @@ where
     }
 }
 
-/// Applies `input` to the real config and returns the refreshed snapshot.
+/// Applies `input` to the real config for the current host and returns the refreshed snapshot.
 fn real_update(input: SettingsUpdateInput) -> SettingsSnapshotView {
-    let host = Host::current();
+    real_update_for_host(Host::current(), input)
+}
+
+/// Applies `input` to the real config using `host`'s Quick Unlock enablement gate.
+fn real_update_for_host(host: Host, input: SettingsUpdateInput) -> SettingsSnapshotView {
     let previous_quick_unlock = load_config().quick_unlock;
     if let Err(reason) = gate_quick_unlock_for_host(
         host,
@@ -778,6 +782,21 @@ mod tests {
         );
     }
 
+    fn ready_system_auth() -> SystemAuthReadiness {
+        SystemAuthReadiness {
+            polkit: crate::polkit::PolkitReadiness {
+                pkcheck_installed: true,
+                policy_registered: true,
+                bundled_policy: Some(std::path::PathBuf::from("/opt/app/bundled.policy")),
+            },
+            macos: crate::system_auth::MacOsSystemAuthProbe {
+                daemon_capable: true,
+                local_auth_available: true,
+                unavailable_reason: None,
+            },
+        }
+    }
+
     /// Toggling Quick Unlock must notify the running daemon immediately so
     /// enabling takes effect for the next Soft Lock and disabling wipes any
     /// retained user key.
@@ -788,6 +807,7 @@ mod tests {
         let _polkit = crate::polkit::test_seam::set(|| {
             crate::polkit::PolicyRegisterOutcome::AlreadyRegistered
         });
+        let _system_auth = crate::system_auth::test_seam::set(|_| ready_system_auth());
 
         let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Value>::new()));
         let recorder = seen.clone();
@@ -837,6 +857,7 @@ mod tests {
         let _polkit = crate::polkit::test_seam::set(|| {
             crate::polkit::PolicyRegisterOutcome::AlreadyRegistered
         });
+        let _system_auth = crate::system_auth::test_seam::set(|_| ready_system_auth());
 
         let count_warnings = |logs: &[String]| {
             logs.iter()
@@ -917,7 +938,7 @@ mod tests {
 
         let mut input = base_input();
         input.quick_unlock = Some(true);
-        let snapshot = InProcess.update(input);
+        let snapshot = real_update_for_host(Host::Linux, input);
 
         assert!(snapshot.error.is_none());
         assert!(snapshot.config.quick_unlock);
@@ -964,7 +985,7 @@ mod tests {
 
         let mut input = base_input();
         input.quick_unlock = Some(true);
-        let snapshot = InProcess.update(input);
+        let snapshot = real_update_for_host(Host::Linux, input);
 
         assert!(snapshot.error.is_none());
         assert!(snapshot.config.quick_unlock);
@@ -1007,7 +1028,7 @@ mod tests {
 
             let mut input = base_input();
             input.quick_unlock = Some(true);
-            let snapshot = InProcess.update(input);
+            let snapshot = real_update_for_host(Host::Linux, input);
 
             assert!(
                 snapshot
@@ -1048,7 +1069,7 @@ mod tests {
 
             let mut input = base_input();
             input.quick_unlock = Some(true);
-            let snapshot = InProcess.update(input);
+            let snapshot = real_update_for_host(Host::Linux, input);
 
             assert_eq!(snapshot.error.as_deref(), Some("authorization denied"));
             assert!(!snapshot.config.quick_unlock);
@@ -1102,7 +1123,7 @@ mod tests {
 
             let mut input = base_input();
             input.quick_unlock = Some(true);
-            let snapshot = InProcess.update(input);
+            let snapshot = real_update_for_host(Host::Linux, input);
 
             assert!(snapshot.error.is_some());
             assert!(!snapshot.config.quick_unlock);
@@ -1130,7 +1151,7 @@ mod tests {
             });
             let mut input = base_input();
             input.quick_unlock = Some(true);
-            let snapshot = InProcess.update(input);
+            let snapshot = real_update_for_host(Host::Linux, input);
             assert!(snapshot.error.is_none());
             assert!(snapshot.config.quick_unlock);
         }
@@ -1147,7 +1168,7 @@ mod tests {
         let mut input = base_input();
         input.quick_unlock = Some(true);
         input.clipboard_clear_seconds = Some(60);
-        let snapshot = InProcess.update(input);
+        let snapshot = real_update_for_host(Host::Linux, input);
 
         assert!(snapshot.error.is_none());
         assert!(snapshot.config.quick_unlock);
@@ -1168,6 +1189,7 @@ mod tests {
         let _polkit = crate::polkit::test_seam::set(|| {
             crate::polkit::PolicyRegisterOutcome::AlreadyRegistered
         });
+        let _system_auth = crate::system_auth::test_seam::set(|_| ready_system_auth());
 
         let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Value>::new()));
         let recorder = seen.clone();
@@ -1257,5 +1279,70 @@ mod tests {
         };
         let err = gate_macos_quick_unlock_enablement(false, Some(true), &unavailable).unwrap_err();
         assert!(err.contains("LAError -1004"));
+    }
+
+    #[test]
+    fn real_update_on_macos_gates_quick_unlock_on_system_auth_readiness() {
+        let home = tempfile::tempdir().unwrap();
+        let _config = ConfigHome::new(home.path());
+
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Value>::new()));
+        let recorder = seen.clone();
+        let _daemon = crate::daemon::test_seam::set(move |action: Value| {
+            recorder.borrow_mut().push(action);
+            Some(json!({ "ok": true }))
+        });
+
+        {
+            let _system_auth = crate::system_auth::test_seam::set(|_| SystemAuthReadiness {
+                polkit: crate::polkit::PolkitReadiness {
+                    pkcheck_installed: false,
+                    policy_registered: false,
+                    bundled_policy: None,
+                },
+                macos: crate::system_auth::MacOsSystemAuthProbe {
+                    daemon_capable: false,
+                    local_auth_available: true,
+                    unavailable_reason: None,
+                },
+            });
+
+            let mut enable = base_input();
+            enable.quick_unlock = Some(true);
+            let snapshot = real_update_for_host(Host::MacOs, enable);
+            assert!(
+                snapshot
+                    .error
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains("macos_quick_unlock"),
+                "expected capability error, got {:?}",
+                snapshot.error
+            );
+            assert!(!snapshot.config.quick_unlock);
+            assert!(!load_config().quick_unlock);
+            assert!(
+                seen.borrow()
+                    .iter()
+                    .all(|action| action["action"] != "set_quick_unlock"),
+                "blocked macOS Quick Unlock must not notify daemon"
+            );
+        }
+
+        {
+            let _system_auth = crate::system_auth::test_seam::set(|_| ready_system_auth());
+
+            let mut enable = base_input();
+            enable.quick_unlock = Some(true);
+            let snapshot = real_update_for_host(Host::MacOs, enable);
+            assert!(snapshot.error.is_none());
+            assert!(snapshot.config.quick_unlock);
+            assert!(load_config().quick_unlock);
+            assert!(
+                seen.borrow()
+                    .iter()
+                    .any(|action| action["action"] == "set_quick_unlock" && action["enabled"] == true)
+            );
+        }
     }
 }

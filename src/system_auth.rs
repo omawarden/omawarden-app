@@ -137,6 +137,10 @@ fn probe_macos_in_process() -> MacOsSystemAuthProbe {
 
 /// Passively probes cross-platform **System Auth** readiness for `host`.
 pub(crate) fn probe_readiness(host: Host) -> SystemAuthReadiness {
+    #[cfg(test)]
+    if let Some(readiness) = test_seam::run(host) {
+        return readiness;
+    }
     match host {
         Host::Linux => SystemAuthReadiness {
             polkit: probe_polkit_readiness(Host::Linux),
@@ -154,6 +158,46 @@ pub(crate) fn probe_readiness(host: Host) -> SystemAuthReadiness {
             },
             macos: probe_macos_in_process(),
         },
+    }
+}
+
+/// Thread-local override for [`probe_readiness`], compiled only in unit tests.
+///
+/// Mirrors `crate::polkit::test_seam` and `crate::daemon::test_seam` so
+/// `SettingsEngine::update` unit tests exercise the real `InProcess` path on
+/// both Linux and macOS without touching live LocalAuthentication or daemon state.
+#[cfg(test)]
+pub(crate) mod test_seam {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::{Host, SystemAuthReadiness};
+
+    thread_local! {
+        static SEAM: RefCell<Option<Rc<dyn Fn(Host) -> SystemAuthReadiness>>> = RefCell::new(None);
+    }
+
+    /// Installs `f` as the system-auth readiness probe for the duration of the test.
+    pub(crate) fn set<F>(f: F) -> SeamGuard
+    where
+        F: Fn(Host) -> SystemAuthReadiness + 'static,
+    {
+        SEAM.with(|seam| *seam.borrow_mut() = Some(Rc::new(f)));
+        SeamGuard
+    }
+
+    /// Returns `Some(readiness)` when an override is installed on this thread.
+    pub(crate) fn run(host: Host) -> Option<SystemAuthReadiness> {
+        SEAM.with(|seam| seam.borrow().as_ref().map(|f| f(host)))
+    }
+
+    /// Drops the installed override.
+    pub(crate) struct SeamGuard;
+
+    impl Drop for SeamGuard {
+        fn drop(&mut self) {
+            SEAM.with(|seam| *seam.borrow_mut() = None);
+        }
     }
 }
 
