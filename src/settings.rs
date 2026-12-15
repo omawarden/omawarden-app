@@ -14,8 +14,8 @@ use crate::diagnostics::{process_rss_mb, recent_logs};
 use crate::host::Host;
 use crate::polkit::{PolicyRegisterOutcome, mock_ensure_policy_registered, register_policy};
 use crate::system_auth::{
-    SystemAuthReadiness, SystemAuthState, mock_readiness as mock_system_auth_readiness,
-    probe_readiness as probe_system_auth_readiness,
+    MACOS_DAEMON_UPGRADE_REQUIRED_REASON, SystemAuthReadiness, SystemAuthState,
+    mock_readiness as mock_system_auth_readiness, probe_readiness as probe_system_auth_readiness,
 };
 use crate::{
     DiagnosticsView, HealthSnapshotView, MockState, SshAgentPolicy, config_manager, load_config,
@@ -59,40 +59,53 @@ pub struct SettingsView {
     pub client_key_path: String,
 }
 
-/// Host Polkit readiness shown alongside the Quick Unlock setting.
+const LINUX_QUICK_UNLOCK_LABEL: &str = "Polkit Quick Unlock";
+const LINUX_QUICK_UNLOCK_DISCLOSURE: &str = "After a screen lock or idle timeout, unlocking asks for your login password or fingerprint via Polkit instead of your master password. The vault key stays in locked memory only: suspend, logout, and three denied prompts wipe it. Requires a registered Polkit policy.";
+
+const MACOS_QUICK_UNLOCK_LABEL: &str = "Touch ID & macOS Password";
+const MACOS_QUICK_UNLOCK_DISCLOSURE: &str = "After a screen lock or idle timeout, unlocking asks for Touch ID, Apple Watch, or your macOS login password instead of your master password. The vault key stays in locked memory only: sleep, logout, and three denied prompts wipe it.";
+
+/// Host **System Auth** readiness shown alongside the Quick Unlock setting.
 #[derive(Clone, Debug, JsObject)]
 pub struct QuickUnlockStatusView {
-    /// Whether this host supports Linux Polkit Quick Unlock (`true` on Linux,
-    /// `false` on macOS).
+    /// Whether this host supports Quick Unlock (`true` on Linux and macOS).
     pub supported: bool,
-    /// Whether `pkcheck` is available on the host.
+    /// Whether Quick Unlock can currently be enabled on this host.
+    pub can_enable: bool,
+    /// Platform-native toggle label (Polkit on Linux, Touch ID & macOS Password on macOS).
+    pub provider_label: String,
+    /// Platform-native disclosure text explaining the Quick Unlock security model.
+    pub disclosure: String,
+    /// Whether `pkcheck` is available on the host (Linux only).
     pub pkcheck_installed: bool,
-    /// Whether `POLKIT_ACTION_ID` is registered in a Polkit actions directory.
+    /// Whether `POLKIT_ACTION_ID` is registered in a Polkit actions directory (Linux only).
     pub policy_registered: bool,
     /// Whether a one-click "Register Polkit Policy" button can be offered
     /// (Linux only, `pkcheck` installed, policy unregistered, bundled policy present).
     pub can_register_policy: bool,
-    /// Inline readiness notice when Polkit or the policy is missing on Linux;
-    /// `None` when ready or unsupported (hidden on macOS).
+    /// Inline readiness notice when system authentication needs setup or is unavailable;
+    /// `None` when ready or unsupported.
     pub status_message: Option<String>,
 }
 
 /// Derives the Settings Quick Unlock readiness view from host + **System Auth** probe.
 fn quick_unlock_status_from(host: Host, readiness: &SystemAuthReadiness) -> QuickUnlockStatusView {
-    if host == Host::MacOs {
-        return QuickUnlockStatusView {
-            supported: false,
-            pkcheck_installed: false,
-            policy_registered: false,
-            can_register_policy: false,
-            status_message: None,
-        };
-    }
+    let (provider_label, disclosure) = match host {
+        Host::Linux => (
+            LINUX_QUICK_UNLOCK_LABEL.to_string(),
+            LINUX_QUICK_UNLOCK_DISCLOSURE.to_string(),
+        ),
+        Host::MacOs => (
+            MACOS_QUICK_UNLOCK_LABEL.to_string(),
+            MACOS_QUICK_UNLOCK_DISCLOSURE.to_string(),
+        ),
+    };
     match readiness.classify(host) {
-        SystemAuthState::Unsupported
-        | SystemAuthState::DaemonUpgradeRequired
-        | SystemAuthState::Unavailable { .. } => QuickUnlockStatusView {
+        SystemAuthState::Unsupported => QuickUnlockStatusView {
             supported: false,
+            can_enable: false,
+            provider_label,
+            disclosure,
             pkcheck_installed: false,
             policy_registered: false,
             can_register_policy: false,
@@ -100,13 +113,19 @@ fn quick_unlock_status_from(host: Host, readiness: &SystemAuthReadiness) -> Quic
         },
         SystemAuthState::Ready => QuickUnlockStatusView {
             supported: true,
-            pkcheck_installed: true,
-            policy_registered: true,
+            can_enable: true,
+            provider_label,
+            disclosure,
+            pkcheck_installed: host == Host::Linux,
+            policy_registered: host == Host::Linux,
             can_register_policy: false,
             status_message: None,
         },
         SystemAuthState::PkcheckMissing => QuickUnlockStatusView {
             supported: true,
+            can_enable: false,
+            provider_label,
+            disclosure,
             pkcheck_installed: false,
             policy_registered: false,
             can_register_policy: false,
@@ -117,6 +136,9 @@ fn quick_unlock_status_from(host: Host, readiness: &SystemAuthReadiness) -> Quic
         },
         SystemAuthState::PolicyMissing { can_register } => QuickUnlockStatusView {
             supported: true,
+            can_enable: can_register,
+            provider_label,
+            disclosure,
             pkcheck_installed: true,
             policy_registered: false,
             can_register_policy: can_register,
@@ -127,6 +149,26 @@ fn quick_unlock_status_from(host: Host, readiness: &SystemAuthReadiness) -> Quic
                 "Polkit policy is not registered and no bundled policy file was found beside the app binary. Install omawarden-bin or register the policy manually."
                     .to_string()
             }),
+        },
+        SystemAuthState::DaemonUpgradeRequired => QuickUnlockStatusView {
+            supported: true,
+            can_enable: false,
+            provider_label,
+            disclosure,
+            pkcheck_installed: false,
+            policy_registered: false,
+            can_register_policy: false,
+            status_message: Some(MACOS_DAEMON_UPGRADE_REQUIRED_REASON.to_string()),
+        },
+        SystemAuthState::Unavailable { reason } => QuickUnlockStatusView {
+            supported: true,
+            can_enable: false,
+            provider_label,
+            disclosure,
+            pkcheck_installed: false,
+            policy_registered: false,
+            can_register_policy: false,
+            status_message: Some(reason),
         },
     }
 }
@@ -224,7 +266,8 @@ fn real_settings() -> SettingsSnapshotView {
     let health = crate::engine::diagnostics().health();
     let engine_version = health.engine_version.clone();
     let host = Host::current();
-    let quick_unlock_status = quick_unlock_status_from(host, &probe_system_auth_readiness(host));
+    let quick_unlock_status =
+        quick_unlock_status_from(host, &crate::engine::system_auth().readiness());
     SettingsSnapshotView {
         config: SettingsView {
             server_url: config.server_url.clone(),
@@ -286,15 +329,43 @@ where
     }
 }
 
+/// Ensures macOS **System Auth** readiness before enabling Quick Unlock
+/// (`false -> true`), failing closed when the daemon lacks `"macos_quick_unlock"`
+/// or `LocalAuthentication` is unavailable in the current session.
+fn gate_macos_quick_unlock_enablement(
+    previous: bool,
+    requested: Option<bool>,
+    readiness: &SystemAuthReadiness,
+) -> Result<(), String> {
+    if !previous && requested == Some(true) {
+        match readiness.classify(Host::MacOs) {
+            SystemAuthState::Ready => Ok(()),
+            SystemAuthState::DaemonUpgradeRequired => {
+                Err(MACOS_DAEMON_UPGRADE_REQUIRED_REASON.to_string())
+            }
+            SystemAuthState::Unavailable { reason } => Err(reason),
+            _ => Err("Quick Unlock is not available on this host.".to_string()),
+        }
+    } else {
+        Ok(())
+    }
+}
+
 /// Applies `input` to the real config and returns the refreshed snapshot.
 fn real_update(input: SettingsUpdateInput) -> SettingsSnapshotView {
-    // Just-in-time Polkit policy registration on `false -> true` enablement.
-    // Checking before writing config ensures a cancelled or failed `pkexec`
-    // prompt never persists `quick_unlock: true` or notifies the daemon.
+    let host = Host::current();
     let previous_quick_unlock = load_config().quick_unlock;
-    if let Err(reason) =
-        gate_quick_unlock_enablement(previous_quick_unlock, input.quick_unlock, register_policy)
-    {
+    let gate_result = match host {
+        Host::Linux => {
+            gate_quick_unlock_enablement(previous_quick_unlock, input.quick_unlock, register_policy)
+        }
+        Host::MacOs => gate_macos_quick_unlock_enablement(
+            previous_quick_unlock,
+            input.quick_unlock,
+            &probe_system_auth_readiness(Host::MacOs),
+        ),
+    };
+    if let Err(reason) = gate_result {
         let mut snapshot = real_settings();
         snapshot.error = Some(reason);
         return snapshot;
@@ -431,8 +502,8 @@ fn mock_snapshot(state: &MockState) -> SettingsSnapshotView {
         client_cert_path: settings.client_cert_path.clone(),
         client_key_path: settings.client_key_path.clone(),
     };
-    let quick_unlock_status =
-        quick_unlock_status_from(state.host, &mock_system_auth_readiness(state));
+    let system_auth_readiness = mock_system_auth_readiness(state);
+    let quick_unlock_status = quick_unlock_status_from(state.host, &system_auth_readiness);
     let keychain_readiness = crate::keychain::mock_readiness(state);
     SettingsSnapshotView {
         config,
@@ -440,6 +511,7 @@ fn mock_snapshot(state: &MockState) -> SettingsSnapshotView {
             state.host,
             &settings.server_url,
             &keychain_readiness,
+            &system_auth_readiness,
         ),
         diagnostics: DiagnosticsView {
             server_url_sanitized: sanitize_server_url(&settings.server_url),
@@ -457,11 +529,19 @@ fn mock_snapshot(state: &MockState) -> SettingsSnapshotView {
 
 /// Applies `input` to the mock state and returns the refreshed snapshot.
 fn mock_update(state: &mut MockState, input: SettingsUpdateInput) -> SettingsSnapshotView {
-    if let Err(reason) =
-        gate_quick_unlock_enablement(state.settings.quick_unlock, input.quick_unlock, || {
-            mock_ensure_policy_registered(state)
-        })
-    {
+    let gate_result = match state.host {
+        Host::Linux => {
+            gate_quick_unlock_enablement(state.settings.quick_unlock, input.quick_unlock, || {
+                mock_ensure_policy_registered(state)
+            })
+        }
+        Host::MacOs => gate_macos_quick_unlock_enablement(
+            state.settings.quick_unlock,
+            input.quick_unlock,
+            &mock_system_auth_readiness(state),
+        ),
+    };
+    if let Err(reason) = gate_result {
         let mut snapshot = mock_snapshot(state);
         snapshot.error = Some(reason);
         return snapshot;
@@ -1134,5 +1214,46 @@ mod tests {
             "unchanged quick_unlock=true must not dispatch set_quick_unlock, got {:?}",
             seen.borrow()
         );
+    }
+
+    #[test]
+    fn macos_quick_unlock_gate_allows_ready_and_rejects_upgrade_or_unavailable() {
+        let ready = SystemAuthReadiness {
+            polkit: crate::polkit::PolkitReadiness {
+                pkcheck_installed: false,
+                policy_registered: false,
+                bundled_policy: None,
+            },
+            macos: crate::system_auth::MacOsSystemAuthProbe {
+                daemon_capable: true,
+                local_auth_available: true,
+                unavailable_reason: None,
+            },
+        };
+        assert!(gate_macos_quick_unlock_enablement(false, Some(true), &ready).is_ok());
+
+        let upgrade = SystemAuthReadiness {
+            polkit: ready.polkit.clone(),
+            macos: crate::system_auth::MacOsSystemAuthProbe {
+                daemon_capable: false,
+                local_auth_available: true,
+                unavailable_reason: None,
+            },
+        };
+        let err = gate_macos_quick_unlock_enablement(false, Some(true), &upgrade).unwrap_err();
+        assert!(err.contains("macos_quick_unlock"));
+        // Turning Quick Unlock OFF must always be permitted even on an older daemon.
+        assert!(gate_macos_quick_unlock_enablement(true, Some(false), &upgrade).is_ok());
+
+        let unavailable = SystemAuthReadiness {
+            polkit: ready.polkit.clone(),
+            macos: crate::system_auth::MacOsSystemAuthProbe {
+                daemon_capable: true,
+                local_auth_available: false,
+                unavailable_reason: Some("Background session (LAError -1004)".to_string()),
+            },
+        };
+        let err = gate_macos_quick_unlock_enablement(false, Some(true), &unavailable).unwrap_err();
+        assert!(err.contains("LAError -1004"));
     }
 }

@@ -2498,7 +2498,7 @@ test("settings shows quick unlock disclosure on Linux and hides notice when read
   expect(app.shows("id:settings-register-polkit-policy")).toBe(false);
 });
 
-test("settings hides quick unlock toggle completely on macOS", async () => {
+test("settings shows macOS Quick Unlock with native copy and no Polkit controls when ready", async () => {
   const app = await openMock({
     phase: "unlocked",
     host: "macos",
@@ -2510,9 +2510,68 @@ test("settings hides quick unlock toggle completely on macOS", async () => {
   await app.press("id:settings-tab-security");
 
   expect(app.shows("id:settings-security")).toBe(true);
-  expect(app.shows("id:settings-quick-unlock")).toBe(false);
-  expect(app.shows("id:settings-quick-unlock-disclosure")).toBe(false);
+  expect(app.shows("id:settings-quick-unlock")).toBe(true);
+  expect(app.shows("id:settings-quick-unlock-disclosure")).toBe(true);
   expect(app.shows("id:settings-quick-unlock-status")).toBe(false);
+  expect(app.shows("id:settings-register-polkit-policy")).toBe(false);
+
+  const texts = app.texts();
+  expect(texts.some((t) => t.includes("Touch ID & macOS Password"))).toBe(true);
+  expect(texts.some((t) => t.includes("Polkit"))).toBe(false);
+
+  // Enabling and saving succeeds cleanly on macOS without any Polkit step.
+  await app.press("id:settings-quick-unlock");
+  await app.press("id:settings-save");
+  expect(app.shows("id:settings-error")).toBe(false);
+});
+
+test("settings disables macOS Quick Unlock fail-closed when daemon lacks capability or session is unavailable", async () => {
+  // 1. Stale daemon missing macos_quick_unlock capability
+  const staleDaemon = await openMock({
+    phase: "unlocked",
+    host: "macos",
+    capabilities: ["vault_get", "shared_lock_epoch"],
+    items: [LOGIN_ITEM],
+    settings: { quickUnlock: false },
+  });
+
+  await staleDaemon.press("id:open-settings");
+  await staleDaemon.press("id:settings-tab-security");
+  expect(staleDaemon.shows("id:settings-quick-unlock")).toBe(true);
+  expect(staleDaemon.shows("id:settings-quick-unlock-status")).toBe(true);
+  expect(staleDaemon.shows("id:settings-register-polkit-policy")).toBe(false);
+  expect(
+    staleDaemon.texts().some((t) => t.includes("macos_quick_unlock")),
+  ).toBe(true);
+
+  // 2. Non-interactive background session (LocalAuthentication unavailable):
+  //    startup gate must NOT block, and Diagnose reports System Auth status.
+  const unavailable = await openMock({
+    phase: "unlocked",
+    host: "macos",
+    macosSystemAuthAvailable: false,
+    macosSystemAuthReason: "Background session (LAError -1004)",
+    items: [LOGIN_ITEM],
+    settings: { quickUnlock: false },
+  });
+
+  // Startup advances directly to unlocked vault (DependencyCheckView never blocks on Quick Unlock).
+  expect(unavailable.shows("id:dependency-check-view")).toBe(false);
+
+  await unavailable.press("id:open-settings");
+  await unavailable.press("id:settings-tab-security");
+  expect(unavailable.shows("id:settings-quick-unlock-status")).toBe(true);
+  expect(
+    unavailable.texts().some((t) => t.includes("LAError -1004")),
+  ).toBe(true);
+
+  await unavailable.press("id:settings-tab-diagnose");
+  expect(
+    unavailable.texts().some((t) => t.includes("System Auth (Quick Unlock)")),
+  ).toBe(true);
+  expect(
+    unavailable.texts().some((t) => t.includes("LAError -1004")),
+  ).toBe(true);
 });
 
 test("settings shows inline readiness notice when pkcheck or polkit policy is missing on Linux", async () => {

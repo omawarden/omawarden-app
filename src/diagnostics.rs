@@ -19,6 +19,9 @@ use serde_json::{Value, json};
 
 use crate::host::Host;
 use crate::polkit::{POLKIT_UNSUPPORTED_MACOS_REASON, PolkitReadiness, PolkitState};
+use crate::system_auth::{
+    MACOS_DAEMON_UPGRADE_REQUIRED_REASON, SystemAuthReadiness, SystemAuthState,
+};
 use crate::{
     DependencyStatusView, HealthCheckView, HealthSnapshotView, KeychainReadinessStateView,
     KeychainReadinessView, PackageStatusView, ReleaseNotesView, UpdateStatusView, daemon,
@@ -113,7 +116,13 @@ impl DiagnosticsEngine for Mock {
     fn health(&self) -> HealthSnapshotView {
         with_mock(|state| {
             let keychain_readiness = crate::keychain::mock_readiness(state);
-            mock_health(state.host, &state.settings.server_url, &keychain_readiness)
+            let system_auth = crate::system_auth::mock_readiness(state);
+            mock_health(
+                state.host,
+                &state.settings.server_url,
+                &keychain_readiness,
+                &system_auth,
+            )
         })
     }
 
@@ -371,6 +380,7 @@ fn real_health() -> HealthSnapshotView {
     let config = load_config();
     let status = check_system_health(&config.server_url);
     let keychain_readiness = crate::keychain::probe_readiness(host);
+    let system_auth_readiness = crate::system_auth::probe_readiness(host);
     let keyring_ok = keyring_health_ok(host, status.keyring_available, &keychain_readiness);
     let memory_locked = daemon(json!({ "action": "ping", "touch": false }))
         .and_then(|value| value.get("memory_locked").and_then(|value| value.as_bool()))
@@ -395,6 +405,7 @@ fn real_health() -> HealthSnapshotView {
         status.keyring_available,
         status.clipboard_available,
         &keychain_readiness,
+        &system_auth_readiness,
     ));
     checks.push(HealthCheckView {
         name: "Memory Locked".to_string(),
@@ -487,7 +498,33 @@ fn macos_keychain_health_row(
     }
 }
 
-/// The keyring and clipboard rows, named for what this host really uses.
+/// The **System Auth (Quick Unlock)** diagnostic row for Settings → Diagnose.
+fn system_auth_health_row(host: Host, readiness: &SystemAuthReadiness) -> HealthCheckView {
+    let (ok, detail) = match (host, readiness.classify(host)) {
+        (Host::Linux, SystemAuthState::Ready) => {
+            (true, "Polkit (pkcheck) and policy are ready".to_string())
+        }
+        (Host::Linux, SystemAuthState::PkcheckMissing) => (false, "pkcheck is missing".to_string()),
+        (Host::Linux, SystemAuthState::PolicyMissing { .. }) => {
+            (false, "Polkit policy is not registered".to_string())
+        }
+        (Host::MacOs, SystemAuthState::Ready) => {
+            (true, "Touch ID / macOS Password is ready".to_string())
+        }
+        (Host::MacOs, SystemAuthState::DaemonUpgradeRequired) => {
+            (false, MACOS_DAEMON_UPGRADE_REQUIRED_REASON.to_string())
+        }
+        (Host::MacOs, SystemAuthState::Unavailable { reason }) => (false, reason),
+        _ => (false, "System authentication is unsupported".to_string()),
+    };
+    HealthCheckView {
+        name: "System Auth (Quick Unlock)".to_string(),
+        ok,
+        detail,
+    }
+}
+
+/// The keyring, clipboard, and system-auth rows, named for what this host really uses.
 ///
 /// On Linux, the `ok` flags are the engine's values verbatim. On macOS, the
 /// keyring row surfaces live `Keychain Readiness` (`ready`, `locked`,
@@ -497,6 +534,7 @@ fn provider_rows(
     keyring_available: bool,
     clipboard_available: bool,
     keychain_readiness: &KeychainReadinessView,
+    system_auth_readiness: &SystemAuthReadiness,
 ) -> Vec<HealthCheckView> {
     let keyring_row = match host {
         Host::Linux => HealthCheckView {
@@ -535,6 +573,7 @@ fn provider_rows(
             }
             .to_string(),
         },
+        system_auth_health_row(host, system_auth_readiness),
     ]
 }
 
@@ -543,6 +582,7 @@ pub(crate) fn mock_health(
     host: Host,
     server_url: &str,
     keychain_readiness: &KeychainReadinessView,
+    system_auth_readiness: &SystemAuthReadiness,
 ) -> HealthSnapshotView {
     let keyring_ok = keyring_health_ok(host, true, keychain_readiness);
     let mut checks = vec![
@@ -557,7 +597,13 @@ pub(crate) fn mock_health(
             detail: sanitize_server_url(server_url),
         },
     ];
-    checks.extend(provider_rows(host, true, true, keychain_readiness));
+    checks.extend(provider_rows(
+        host,
+        true,
+        true,
+        keychain_readiness,
+        system_auth_readiness,
+    ));
     checks.push(HealthCheckView {
         name: "Memory Locked".to_string(),
         ok: true,
@@ -1224,32 +1270,54 @@ mod tests {
         }
     }
 
+    fn system_auth_ready() -> SystemAuthReadiness {
+        SystemAuthReadiness {
+            polkit: PolkitReadiness {
+                pkcheck_installed: true,
+                policy_registered: true,
+                bundled_policy: None,
+            },
+            macos: crate::system_auth::MacOsSystemAuthProbe {
+                daemon_capable: true,
+                local_auth_available: true,
+                unavailable_reason: None,
+            },
+        }
+    }
+
     #[test]
     fn each_host_names_its_own_keyring_and_clipboard() {
         let unsupported = crate::keychain::unsupported_view();
-        let linux = provider_rows(Host::Linux, true, true, &unsupported);
+        let auth = system_auth_ready();
+        let linux = provider_rows(Host::Linux, true, true, &unsupported, &auth);
         assert_eq!(linux[0].name, "Secret Service Keyring");
         assert_eq!(linux[0].detail, "secret-tool is available");
         assert_eq!(linux[1].name, "Wayland Clipboard");
         assert_eq!(linux[1].detail, "wl-copy is available");
+        assert_eq!(linux[2].name, "System Auth (Quick Unlock)");
+        assert!(linux[2].ok);
 
-        let macos = provider_rows(Host::MacOs, true, true, &keychain_ready());
+        let macos = provider_rows(Host::MacOs, true, true, &keychain_ready(), &auth);
         assert_eq!(macos[0].name, "macOS Keychain");
         assert!(macos[0].ok);
         assert!(macos[0].detail.contains("Ready"));
         assert!(macos[0].detail.contains("unlocked and ready"));
         assert_eq!(macos[1].name, "Clipboard");
         assert!(macos[1].detail.contains("pasteboard"));
+        assert_eq!(macos[2].name, "System Auth (Quick Unlock)");
+        assert!(macos[2].ok);
+        assert!(macos[2].detail.contains("Touch ID"));
     }
 
     #[test]
     fn an_unavailable_provider_is_reported_in_the_hosts_own_words() {
         let unsupported = crate::keychain::unsupported_view();
-        let linux = provider_rows(Host::Linux, false, false, &unsupported);
+        let auth = system_auth_ready();
+        let linux = provider_rows(Host::Linux, false, false, &unsupported, &auth);
         assert_eq!(linux[0].detail, "secret-tool is missing");
         assert_eq!(linux[1].detail, "wl-copy is missing");
 
-        let macos = provider_rows(Host::MacOs, false, false, &keychain_ready());
+        let macos = provider_rows(Host::MacOs, false, false, &keychain_ready(), &auth);
         assert!(!macos[0].ok);
         assert!(!macos[0].detail.contains("secret-tool"));
         assert!(!macos[1].detail.contains("wl-copy"));
@@ -1260,8 +1328,9 @@ mod tests {
     #[test]
     fn linux_ok_flag_is_the_engines_value_verbatim_regardless_of_keychain_readiness() {
         let locked = keychain_locked(Some(-128));
+        let auth = system_auth_ready();
         for (keyring, clipboard) in [(true, true), (true, false), (false, true), (false, false)] {
-            let rows = provider_rows(Host::Linux, keyring, clipboard, &locked);
+            let rows = provider_rows(Host::Linux, keyring, clipboard, &locked, &auth);
             assert_eq!(rows[0].ok, keyring, "Linux re-derived the keyring flag");
             assert_eq!(rows[1].ok, clipboard, "Linux re-derived the clipboard flag");
             assert_eq!(rows[0].name, "Secret Service Keyring");
@@ -1270,11 +1339,12 @@ mod tests {
 
     #[test]
     fn macos_keychain_row_reports_live_readiness_and_os_status() {
-        let ready = provider_rows(Host::MacOs, true, true, &keychain_ready());
+        let auth = system_auth_ready();
+        let ready = provider_rows(Host::MacOs, true, true, &keychain_ready(), &auth);
         assert!(ready[0].ok);
         assert!(ready[0].detail.contains("Ready"));
 
-        let locked_no_code = provider_rows(Host::MacOs, true, true, &keychain_locked(None));
+        let locked_no_code = provider_rows(Host::MacOs, true, true, &keychain_locked(None), &auth);
         assert!(!locked_no_code[0].ok);
         assert!(locked_no_code[0].detail.contains("Locked"));
         assert!(locked_no_code[0].detail.contains("Unlock it"));
@@ -1284,12 +1354,19 @@ mod tests {
             true,
             true,
             &keychain_locked(Some(omawarden::keyring::ERR_SEC_USER_CANCELED)),
+            &auth,
         );
         assert!(!locked_with_code[0].ok);
         assert!(locked_with_code[0].detail.contains("Locked"));
         assert!(locked_with_code[0].detail.contains("OSStatus -128"));
 
-        let blocked = provider_rows(Host::MacOs, true, true, &keychain_interaction_not_allowed());
+        let blocked = provider_rows(
+            Host::MacOs,
+            true,
+            true,
+            &keychain_interaction_not_allowed(),
+            &auth,
+        );
         assert!(!blocked[0].ok);
         assert!(blocked[0].detail.contains("Interaction not allowed"));
         assert!(blocked[0].detail.contains("OSStatus -25308"));
@@ -1297,7 +1374,8 @@ mod tests {
 
     #[test]
     fn macos_keychain_row_reports_live_readiness_when_keyring_available_is_false() {
-        let locked_no_code = provider_rows(Host::MacOs, false, true, &keychain_locked(None));
+        let auth = system_auth_ready();
+        let locked_no_code = provider_rows(Host::MacOs, false, true, &keychain_locked(None), &auth);
         assert!(!locked_no_code[0].ok);
         assert!(locked_no_code[0].detail.contains("Locked"));
         assert!(locked_no_code[0].detail.contains("Unlock it"));
@@ -1308,6 +1386,7 @@ mod tests {
             false,
             true,
             &keychain_locked(Some(omawarden::keyring::ERR_SEC_USER_CANCELED)),
+            &auth,
         );
         assert!(!locked_with_code[0].ok);
         assert!(locked_with_code[0].detail.contains("Locked"));
@@ -1319,6 +1398,7 @@ mod tests {
             false,
             true,
             &keychain_interaction_not_allowed(),
+            &auth,
         );
         assert!(!blocked[0].ok);
         assert!(blocked[0].detail.contains("Interaction not allowed"));
@@ -1330,17 +1410,55 @@ mod tests {
             false,
             true,
             &crate::keychain::unsupported_view(),
+            &auth,
         );
         assert!(!unsupported[0].ok);
         assert!(unsupported[0].detail.contains("Security.framework"));
     }
 
     #[test]
+    fn macos_system_auth_health_row_reports_ready_upgrade_and_unavailable() {
+        let upgrade = SystemAuthReadiness {
+            polkit: PolkitReadiness {
+                pkcheck_installed: false,
+                policy_registered: false,
+                bundled_policy: None,
+            },
+            macos: crate::system_auth::MacOsSystemAuthProbe {
+                daemon_capable: false,
+                local_auth_available: true,
+                unavailable_reason: None,
+            },
+        };
+        let row = system_auth_health_row(Host::MacOs, &upgrade);
+        assert!(!row.ok);
+        assert!(row.detail.contains("macos_quick_unlock"));
+
+        let unavailable = SystemAuthReadiness {
+            polkit: PolkitReadiness {
+                pkcheck_installed: false,
+                policy_registered: false,
+                bundled_policy: None,
+            },
+            macos: crate::system_auth::MacOsSystemAuthProbe {
+                daemon_capable: true,
+                local_auth_available: false,
+                unavailable_reason: Some("Background session (LAError -1004)".to_string()),
+            },
+        };
+        let row = system_auth_health_row(Host::MacOs, &unavailable);
+        assert!(!row.ok);
+        assert!(row.detail.contains("LAError -1004"));
+    }
+
+    #[test]
     fn mock_health_reflects_live_macos_keychain_readiness_and_keeps_linux_unchanged() {
+        let auth = system_auth_ready();
         let macos_blocked = mock_health(
             Host::MacOs,
             "https://vault.example.com",
             &keychain_interaction_not_allowed(),
+            &auth,
         );
         assert!(!macos_blocked.keyring_available);
         let kc_row = macos_blocked
@@ -1351,7 +1469,12 @@ mod tests {
         assert!(!kc_row.ok);
         assert!(kc_row.detail.contains("OSStatus -25308"));
 
-        let macos_ready = mock_health(Host::MacOs, "https://vault.example.com", &keychain_ready());
+        let macos_ready = mock_health(
+            Host::MacOs,
+            "https://vault.example.com",
+            &keychain_ready(),
+            &auth,
+        );
         assert!(macos_ready.keyring_available);
         let kc_row = macos_ready
             .checks
@@ -1364,6 +1487,7 @@ mod tests {
             Host::Linux,
             "https://vault.example.com",
             &keychain_interaction_not_allowed(),
+            &auth,
         );
         assert!(linux.keyring_available);
         let linux_row = linux

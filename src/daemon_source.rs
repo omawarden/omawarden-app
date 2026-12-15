@@ -102,6 +102,7 @@ pub(crate) const EXPECTED_CAPABILITIES: &[&str] = &[
     "attachment_upload",
     "attachment_delete",
     "vault_export_import",
+    "macos_quick_unlock",
 ];
 
 /// The daemon's protocol version, schema version, and advertised capabilities,

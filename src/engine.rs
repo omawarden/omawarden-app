@@ -141,7 +141,6 @@ pub(crate) fn polkit() -> &'static dyn PolkitEngine {
 }
 
 /// The cross-platform **System Auth** adapter for the current run mode.
-#[allow(dead_code)]
 pub(crate) fn system_auth() -> &'static dyn SystemAuthEngine {
     if crate::with_mock(|state| state.enabled) {
         static MOCK: MockSystemAuth = MockSystemAuth;

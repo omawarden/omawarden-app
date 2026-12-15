@@ -291,19 +291,20 @@ export function SettingsModal() {
                 {quickUnlockStatus().supported ? (
                   <View testID="settings-quick-unlock-section" style={{ gap: 6 }}>
                     <DraftToggle
-                      label="Polkit Quick Unlock"
+                      label={quickUnlockStatus().providerLabel}
                       testID="settings-quick-unlock"
                       checked={draft().quickUnlock ?? config().quickUnlock}
+                      disabled={
+                        !quickUnlockStatus().canEnable &&
+                        !(draft().quickUnlock ?? config().quickUnlock)
+                      }
                       onChange={(value) => store.updateSettingsDraft({ quickUnlock: value })}
                     />
                     <Text
                       testID="settings-quick-unlock-disclosure"
                       style={{ color: palette().muted, fontSize: store.type().xs }}
                     >
-                      After a screen lock or idle timeout, unlocking asks for your login password
-                      or fingerprint via Polkit instead of your master password. The vault key
-                      stays in locked memory only: suspend, logout, and three denied prompts wipe
-                      it. Requires a registered Polkit policy.
+                      {quickUnlockStatus().disclosure}
                     </Text>
                     {quickUnlockStatus().statusMessage ? (
                       <View
@@ -1118,6 +1119,7 @@ function DraftToggle(props: {
   label: string;
   testID: string;
   checked: boolean;
+  disabled?: boolean;
   onChange: (value: boolean) => void;
 }) {
   const palette = store.palette;
@@ -1135,6 +1137,7 @@ function DraftToggle(props: {
         label={props.checked ? "On" : "Off"}
         testID={props.testID}
         tone={props.checked ? "primary" : "secondary"}
+        disabled={props.disabled}
         onPress={() => props.onChange(!props.checked)}
       />
     </View>

@@ -918,8 +918,9 @@ function UnlockForm() {
 
       {snap().quickUnlockReady ? (
         <ActionButton
-          label="Unlock with System Authentication"
+          label={submitting() ? "Authenticating…" : "Unlock with System Authentication"}
           testID="quick-unlock"
+          disabled={submitting()}
           onPress={() =>
             store.authenticate({
               kind: "quickUnlock",

@@ -7,9 +7,8 @@
 
 use crate::host::Host;
 use crate::polkit::{
-    PolicyRegisterOutcome, PolkitReadiness, PolkitState, mock_ensure_policy_registered,
-    mock_readiness as mock_polkit_readiness, probe_readiness as probe_polkit_readiness,
-    register_policy,
+    PolkitReadiness, PolkitState, mock_readiness as mock_polkit_readiness,
+    probe_readiness as probe_polkit_readiness,
 };
 use crate::{MockState, with_mock};
 
@@ -104,9 +103,6 @@ impl SystemAuthReadiness {
 pub(crate) trait SystemAuthEngine {
     /// Passively probes host **System Auth** readiness without prompting.
     fn readiness(&self) -> SystemAuthReadiness;
-
-    /// Ensures Linux Polkit policy registration (no-op / unsupported on non-Linux).
-    fn ensure_policy_registered(&self) -> PolicyRegisterOutcome;
 }
 
 /// The real adapter backed by `crate::polkit` (Linux) and `omawarden` (macOS).
@@ -115,10 +111,6 @@ pub(crate) struct InProcess;
 impl SystemAuthEngine for InProcess {
     fn readiness(&self) -> SystemAuthReadiness {
         probe_readiness(Host::current())
-    }
-
-    fn ensure_policy_registered(&self) -> PolicyRegisterOutcome {
-        register_policy()
     }
 }
 
@@ -129,19 +121,16 @@ impl SystemAuthEngine for Mock {
     fn readiness(&self) -> SystemAuthReadiness {
         with_mock(|state| mock_readiness(state))
     }
-
-    fn ensure_policy_registered(&self) -> PolicyRegisterOutcome {
-        with_mock(mock_ensure_policy_registered)
-    }
 }
 
 /// Passively probes macOS **System Auth** readiness on the live host.
 fn probe_macos_in_process() -> MacOsSystemAuthProbe {
     let daemon_capable = crate::daemon_source::has_capability(CAPABILITY_MACOS_QUICK_UNLOCK);
+    let provider = omawarden::system_auth::resolve_default_provider();
     MacOsSystemAuthProbe {
         daemon_capable,
-        local_auth_available: false,
-        unavailable_reason: None,
+        local_auth_available: provider.is_available(),
+        unavailable_reason: provider.unavailable_reason(),
     }
 }
 
