@@ -1341,7 +1341,8 @@ mod tests {
             assert!(
                 seen.borrow()
                     .iter()
-                    .any(|action| action["action"] == "set_quick_unlock" && action["enabled"] == true)
+                    .any(|action| action["action"] == "set_quick_unlock"
+                        && action["enabled"] == true)
             );
         }
     }
