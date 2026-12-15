@@ -34,6 +34,7 @@ mod polkit;
 mod projection;
 mod settings;
 mod ssh;
+mod system_auth;
 mod types;
 mod ui_prefs;
 mod vault;
@@ -309,6 +310,8 @@ pub(crate) struct MockState {
     pub(crate) polkit_policy_registered: bool,
     pub(crate) polkit_bundled_policy: bool,
     pub(crate) polkit_register_error: Option<String>,
+    pub(crate) macos_system_auth_available: Option<bool>,
+    pub(crate) macos_system_auth_reason: Option<String>,
     pub(crate) keychain_readiness: Option<KeychainReadinessStateView>,
     pub(crate) keychain_os_status: Option<i32>,
     pub(crate) keychain_detail: Option<String>,
@@ -412,6 +415,8 @@ impl Default for MockState {
             polkit_policy_registered: true,
             polkit_bundled_policy: true,
             polkit_register_error: None,
+            macos_system_auth_available: None,
+            macos_system_auth_reason: None,
             keychain_readiness: None,
             keychain_os_status: None,
             keychain_detail: None,
@@ -933,6 +938,13 @@ fn configure_mock_from_json(state: &mut MockState, value: &Value) {
         state.polkit_bundled_policy = bundled;
     }
     state.polkit_register_error = json_string(value, "polkitRegisterError");
+    if let Some(available) = value
+        .get("macosSystemAuthAvailable")
+        .and_then(|v| v.as_bool())
+    {
+        state.macos_system_auth_available = Some(available);
+    }
+    state.macos_system_auth_reason = json_string(value, "macosSystemAuthReason");
     if let Some(readiness) = json_string(value, "keychainReadiness") {
         state.keychain_readiness = crate::keychain::parse_state(&readiness);
     }

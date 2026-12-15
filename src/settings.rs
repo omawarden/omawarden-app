@@ -12,9 +12,10 @@ use nsh_core::prelude::*;
 
 use crate::diagnostics::{process_rss_mb, recent_logs};
 use crate::host::Host;
-use crate::polkit::{
-    PolicyRegisterOutcome, PolkitReadiness, PolkitState, mock_ensure_policy_registered,
-    mock_readiness, probe_readiness, register_policy,
+use crate::polkit::{PolicyRegisterOutcome, mock_ensure_policy_registered, register_policy};
+use crate::system_auth::{
+    SystemAuthReadiness, SystemAuthState, mock_readiness as mock_system_auth_readiness,
+    probe_readiness as probe_system_auth_readiness,
 };
 use crate::{
     DiagnosticsView, HealthSnapshotView, MockState, SshAgentPolicy, config_manager, load_config,
@@ -76,24 +77,35 @@ pub struct QuickUnlockStatusView {
     pub status_message: Option<String>,
 }
 
-/// Derives the Settings Quick Unlock readiness view from host + Polkit probe.
-fn quick_unlock_status_from(host: Host, readiness: &PolkitReadiness) -> QuickUnlockStatusView {
+/// Derives the Settings Quick Unlock readiness view from host + **System Auth** probe.
+fn quick_unlock_status_from(host: Host, readiness: &SystemAuthReadiness) -> QuickUnlockStatusView {
+    if host == Host::MacOs {
+        return QuickUnlockStatusView {
+            supported: false,
+            pkcheck_installed: false,
+            policy_registered: false,
+            can_register_policy: false,
+            status_message: None,
+        };
+    }
     match readiness.classify(host) {
-        PolkitState::Unsupported => QuickUnlockStatusView {
+        SystemAuthState::Unsupported
+        | SystemAuthState::DaemonUpgradeRequired
+        | SystemAuthState::Unavailable { .. } => QuickUnlockStatusView {
             supported: false,
             pkcheck_installed: false,
             policy_registered: false,
             can_register_policy: false,
             status_message: None,
         },
-        PolkitState::Ready => QuickUnlockStatusView {
+        SystemAuthState::Ready => QuickUnlockStatusView {
             supported: true,
             pkcheck_installed: true,
             policy_registered: true,
             can_register_policy: false,
             status_message: None,
         },
-        PolkitState::PkcheckMissing => QuickUnlockStatusView {
+        SystemAuthState::PkcheckMissing => QuickUnlockStatusView {
             supported: true,
             pkcheck_installed: false,
             policy_registered: false,
@@ -103,7 +115,7 @@ fn quick_unlock_status_from(host: Host, readiness: &PolkitReadiness) -> QuickUnl
                     .to_string(),
             ),
         },
-        PolkitState::PolicyMissing { can_register } => QuickUnlockStatusView {
+        SystemAuthState::PolicyMissing { can_register } => QuickUnlockStatusView {
             supported: true,
             pkcheck_installed: true,
             policy_registered: false,
@@ -212,7 +224,7 @@ fn real_settings() -> SettingsSnapshotView {
     let health = crate::engine::diagnostics().health();
     let engine_version = health.engine_version.clone();
     let host = Host::current();
-    let quick_unlock_status = quick_unlock_status_from(host, &probe_readiness(host));
+    let quick_unlock_status = quick_unlock_status_from(host, &probe_system_auth_readiness(host));
     SettingsSnapshotView {
         config: SettingsView {
             server_url: config.server_url.clone(),
@@ -419,7 +431,8 @@ fn mock_snapshot(state: &MockState) -> SettingsSnapshotView {
         client_cert_path: settings.client_cert_path.clone(),
         client_key_path: settings.client_key_path.clone(),
     };
-    let quick_unlock_status = quick_unlock_status_from(state.host, &mock_readiness(state));
+    let quick_unlock_status =
+        quick_unlock_status_from(state.host, &mock_system_auth_readiness(state));
     let keychain_readiness = crate::keychain::mock_readiness(state);
     SettingsSnapshotView {
         config,
