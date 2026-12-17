@@ -272,11 +272,10 @@ fn real_authenticate(input: AuthActionInput) -> VaultSnapshotView {
     let mut result = match input.kind {
         AuthKind::Password | AuthKind::TwoFactor | AuthKind::NewDevice => {
             let code = input.code.trim();
-            let code = if code.is_empty() { None } else { Some(code) };
             auth.login_password(
                 &input.email,
                 &input.password,
-                code,
+                (!code.is_empty()).then_some(code),
                 input.provider.map(|id| id as i32),
                 input.new_device_otp.as_deref(),
             )

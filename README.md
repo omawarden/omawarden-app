@@ -15,7 +15,7 @@ Linux (GTK 4) and macOS (AppKit) are supported hosts. The same TSX app is struct
 | --- | --- |
 | **`omawarden-cli`** | The Rust cryptographic engine, keyring bridge, SSH agent, and Unix-socket daemon. The engine crate lives in the sibling `omawarden` repository. |
 | **`omawarden-app`** | This repository: the cross-platform `nsh` frontend. `OmawardenBridge` in `src/lib.rs` exposes the engine to the TSX UI through the `omawarden-app/native` native module. |
-| **`omarchy-bitwarden-plugin`** | The thin Quickshell/Omarchy Shell wrapper that launches and integrates the app with the Omarchy desktop. |
+| **`omarchy-bitwarden-plugin`** | The Omarchy Overlay, a Quickshell client maintained separately from the app. |
 
 `omawarden-app` does **not** shell out to the `omawarden` CLI for authentication or vault operations. The Rust crate is linked and executed in-process, while the daemon runs as a separate `omawarden` process that the app and the Omarchy Overlay share.
 
@@ -26,7 +26,7 @@ Linux (GTK 4) and macOS (AppKit) are supported hosts. The same TSX app is struct
 - **Password generator** with strict length validation and entropy display.
 - **EFF Diceware passphrase generator** with strict word-count validation.
 - **SSH keys**: generate, import, preview, save to the vault or export to `~/.ssh`, plus SSH agent signing-approval prompts.
-- **Polkit Quick Unlock** for re-unlocking a retained session with system authentication (Linux; macOS reports it as unavailable, so the action is hidden).
+- **Quick Unlock** reopens a retained session using system authentication on Linux and macOS.
 - **Clipboard guard** with sensitive-copy handling and automatic clearing after a configurable TTL, through the platform's clipboard provider.
 - **WCAG 2.1 contrast-aware themes**: Tokyo Night Dark and Catppuccin Latte Light.
 
@@ -73,12 +73,53 @@ sudo pacman -S --needed libfido2   # optional, for FIDO2 security keys
 sudo pacman -S --needed polkit     # optional, for Quick Unlock with system authentication
 ```
 
-### Polkit Quick Unlock (Linux, optional)
+### Omarchy shortcut
 
-Quick Unlock uses Linux Polkit (`pkcheck`) so you can re-unlock a soft-locked
-session with your login password or fingerprint instead of re-entering your
-master password. Polkit is optional — the app runs without it, and Quick Unlock
-is hidden on macOS where Polkit is unavailable.
+With a packaged build that supports single-instance activation on your
+`PATH`, add this binding to
+`~/.config/hypr/bindings.lua` on an Omarchy release that uses Lua bindings.
+Choose an unused key, or use `o.rebind` to replace the old overlay binding.
+Register the same function with the Keybindings menu so clicking its row
+works like pressing the shortcut.
+
+```lua
+function o.summon_omawarden()
+  local win = hl.get_window([[class:^com\.icyleaf\.omawarden$]])
+  if win then
+    hl.dispatch(hl.dsp.focus({ window = "address:" .. win.address }))
+  else
+    hl.exec_cmd(o.launch("Omawarden"))
+  end
+end
+
+if o.bind_expressions then
+  o.bind_expressions[o.summon_omawarden] = "o.summon_omawarden"
+end
+o.bind("SUPER + B", "Omawarden", o.summon_omawarden)
+```
+
+The shortcut focuses the Omawarden window by its Hyprland class, including
+when it is on another workspace. If the window is closed, launching the
+packaged app reopens the tray instance or starts a new one.
+
+For a floating window, add this optional rule to `~/.config/hypr/looknfeel.lua`.
+
+```lua
+o.window([[^com\.icyleaf\.omawarden$]], {
+  float = true,
+  center = true,
+  size = { 1100, 740 },
+})
+```
+
+### Quick Unlock (optional)
+
+Enable Quick Unlock in **Settings → Security** to reopen a soft-locked session
+with system authentication. On macOS, the setting is **Touch ID & macOS Password**.
+A compatible daemon and system authentication are required.
+
+On Linux, Quick Unlock uses Polkit (`pkcheck`). The following installation
+instructions apply to Linux only.
 
 - **AUR (`omawarden-app-git-bin`)**: `polkit` is listed in `optdepends`. The
   `omawarden-bin` dependency already installs the Polkit policy under

@@ -24,6 +24,7 @@ mod daemon;
 mod daemon_source;
 mod diagnostics;
 mod engine;
+mod fido2;
 mod format;
 mod generator;
 mod host;
@@ -307,6 +308,7 @@ pub(crate) struct MockState {
     identity_url: Option<String>,
     quick_unlock_ready: bool,
     dependencies_missing: Vec<String>,
+    package_installer_available: bool,
     pub(crate) polkit_policy_registered: bool,
     pub(crate) polkit_bundled_policy: bool,
     pub(crate) polkit_register_error: Option<String>,
@@ -414,6 +416,7 @@ impl Default for MockState {
             identity_url: None,
             quick_unlock_ready: false,
             dependencies_missing: Vec::new(),
+            package_installer_available: true,
             polkit_policy_registered: true,
             polkit_bundled_policy: true,
             polkit_register_error: None,
@@ -932,6 +935,12 @@ fn configure_mock_from_json(state: &mut MockState, value: &Value) {
             .filter_map(|entry| entry.as_str().map(str::to_string))
             .collect();
     }
+    if let Some(available) = value
+        .get("packageInstallerAvailable")
+        .and_then(Value::as_bool)
+    {
+        state.package_installer_available = available;
+    }
     if let Some(registered) = value
         .get("polkitPolicyRegistered")
         .and_then(|v| v.as_bool())
@@ -1305,7 +1314,12 @@ impl OmawardenBridge {
         outcome
     }
 
-    /// Launch a floating terminal to install missing system packages.
+    /// Check whether a pacman installer can be launched without running a full diagnostic.
+    pub fn package_installer_available() -> bool {
+        engine::diagnostics().installer_available()
+    }
+
+    /// Return true when a terminal launch request for these packages has been dispatched.
     pub fn install_missing_dependencies(packages: Vec<String>) -> bool {
         engine::diagnostics().install_missing(packages)
     }
@@ -1329,18 +1343,26 @@ impl OmawardenBridge {
     }
 
     /// Authenticate or unlock the vault (password, API key, 2FA, OTP, master password, quick unlock).
-    pub fn authenticate(mut input: AuthActionInput) -> VaultSnapshotView {
+    /// Returns no snapshot when discovery is still stopping and no login was attempted.
+    pub fn authenticate(mut input: AuthActionInput) -> Option<VaultSnapshotView> {
+        // A password retry can initiate WebAuthn when the key is the sole provider.
+        let may_assert = input.kind == AuthKind::Password
+            || (input.kind == AuthKind::TwoFactor && input.provider == Some(7));
+        if may_assert && !fido2::previous_probe_exited() {
+            return None;
+        }
         // A blank new-device code must reach the engine as `None`; `Some("")`
         // makes it skip the two-factor token and provider entirely, which is
         // what broke FIDO2 assertions after a successful key touch.
         input.new_device_otp = auth::normalize_optional_code(input.new_device_otp);
-        engine::auth().authenticate(input)
+        Some(engine::auth().authenticate(input))
     }
 
     /// Asynchronously triggers **Quick Unlock** off the UI thread so macOS
     /// Touch ID / Password or Linux Polkit prompts never freeze AppKit/GTK.
     pub async fn quick_unlock(mut input: AuthActionInput) -> VaultSnapshotView {
-        input.new_device_otp = auth::normalize_optional_code(input.new_device_otp);
+        // This asynchronous entry point is exclusively for system authentication.
+        input.kind = AuthKind::QuickUnlock;
         if with_mock(|state| state.enabled) {
             return engine::auth().authenticate(input);
         }
@@ -1394,17 +1416,19 @@ impl OmawardenBridge {
     /// The two-factor screen polls this while the security-key provider is
     /// selected, so a key plugged in after the challenge appeared is detected
     /// without restarting the sign-in, as the plugin does.
-    pub fn check_fido2_status() -> String {
+    pub async fn check_fido2_status() -> String {
         if with_mock(|state| state.enabled) {
             return with_mock(|state| {
                 state
                     .two_factor
                     .as_ref()
                     .and_then(|challenge| challenge.fido2_status.clone())
-                    .unwrap_or_else(|| "available".to_string())
+                    .unwrap_or_else(|| "other_error".to_string())
             });
         }
-        omawarden::webauthn::check_fido2_status()
+        background(fido2::check())
+            .await
+            .unwrap_or(omawarden::webauthn::Fido2Status::OtherError)
             .as_str()
             .to_string()
     }
@@ -2698,13 +2722,13 @@ mod tests {
             remember_email: Some(true),
             new_device_otp: None,
         };
-        let unlocked = OmawardenBridge::authenticate(input(AuthKind::Password));
+        let unlocked = OmawardenBridge::authenticate(input(AuthKind::Password)).unwrap();
         assert_eq!(unlocked.phase, AppPhase::Unlocked);
         assert!(unlocked.error.is_none());
 
         let locked = OmawardenBridge::lock_or_logout(false);
         assert_eq!(locked.phase, AppPhase::Locked);
-        let unlocked = OmawardenBridge::authenticate(input(AuthKind::QuickUnlock));
+        let unlocked = OmawardenBridge::authenticate(input(AuthKind::QuickUnlock)).unwrap();
         assert_eq!(unlocked.phase, AppPhase::Unlocked);
 
         let logged_out = OmawardenBridge::lock_or_logout(true);
@@ -2730,13 +2754,13 @@ mod tests {
             remember_email: None,
             new_device_otp: None,
         };
-        let challenge = OmawardenBridge::authenticate(input.clone());
+        let challenge = OmawardenBridge::authenticate(input.clone()).unwrap();
         assert_eq!(challenge.phase, AppPhase::TwoFactor);
         assert!(challenge.two_factor.is_some());
 
         input.kind = AuthKind::TwoFactor;
         input.code = "123456".to_string();
-        let unlocked = OmawardenBridge::authenticate(input);
+        let unlocked = OmawardenBridge::authenticate(input).unwrap();
         assert_eq!(unlocked.phase, AppPhase::Unlocked);
     }
 
@@ -2980,7 +3004,8 @@ mod tests {
             provider: Some(7),
             remember_email: None,
             new_device_otp: Some(String::new()),
-        });
+        })
+        .unwrap();
         assert_eq!(unlocked.phase, AppPhase::Unlocked);
         assert!(unlocked.error.is_none());
     }
@@ -3932,7 +3957,8 @@ mod tests {
             provider: None,
             remember_email: None,
             new_device_otp: None,
-        });
+        })
+        .unwrap();
         assert_eq!(failed.phase, AppPhase::Locked);
 
         OmawardenBridge::authenticate(AuthActionInput {
@@ -3945,7 +3971,8 @@ mod tests {
             provider: None,
             remember_email: None,
             new_device_otp: None,
-        });
+        })
+        .unwrap();
         OmawardenBridge::lock_or_logout(false);
 
         let logs = OmawardenBridge::get_settings().diagnostics.logs;

@@ -249,7 +249,7 @@ test("dependency check lists packages and launches the installer", async () => {
 
   await app.press("id:install-dependencies");
   expect(app.shows("id:toast")).toBe(true);
-  await app.waitFor(`text:Installing missing packages in a floating terminal.`);
+  await app.waitFor("text:Package installer launch requested.");
 
   await app.press("id:recheck-dependencies");
   expect(app.shows("id:dependency-check-view")).toBe(true);
@@ -869,9 +869,10 @@ test("FIDO2 is offered on Linux but not on macOS", async () => {
   // string ("tool_not_found") means "no fix exists" rather than "install the
   // tool". The tab has to be unavailable there, or the second factor becomes a
   // dead end with an install command that changes nothing.
-  const settle = async (host: "linux" | "macos") => {
+  const settle = async (host: "linux" | "macos", packageInstallerAvailable = true) => {
     const app = await openMock({
       host,
+      packageInstallerAvailable,
       phase: "login",
       email: "user@example.com",
       twoFactorRequired: true,
@@ -896,7 +897,21 @@ test("FIDO2 is offered on Linux but not on macOS", async () => {
   // Linux: the tool really is missing, and installing it is the answer.
   expect(linux.enabled("id:twofactor-provider-7")).toBe(true);
   await linux.press("id:twofactor-provider-7");
-  expect(linux.texts()).toContain("Install 'libfido2' to use security keys, or select another method:");
+  expect(linux.texts()).toContain("sudo pacman -S libfido2");
+  expect(linux.enabled("id:twofactor-retry-fido2")).toBe(true);
+  await linux.press("id:twofactor-install-fido2");
+  await linux.waitFor("text:Package installer launch requested.");
+
+  const manual = await settle("linux", false);
+  await manual.press("id:twofactor-provider-7");
+  expect(manual.texts()).toContain("Install the package that provides fido2-token, then choose Check Again.");
+  expect(manual.texts()).not.toContain("sudo pacman -S libfido2");
+  expect(manual.shows("id:twofactor-install-fido2")).toBe(false);
+  expect(manual.shows("id:twofactor-copy-install")).toBe(false);
+  expect(manual.enabled("id:twofactor-retry-fido2")).toBe(false);
+  await manual.press("id:twofactor-check-fido2");
+  await manual.press("id:twofactor-provider-0");
+  expect(manual.shows("id:twofactor-code")).toBe(true);
 
   const macos = await settle("macos");
   // macOS: the tab cannot be chosen, so no pacman command is dangled in front
