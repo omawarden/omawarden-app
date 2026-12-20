@@ -99,6 +99,14 @@ checked against the codebase:
 | `0.10.0` batched effect ordering and input-modality preservation in `app.type` / `app.clear` / `app.submit` | **Unaffected**: full headless `nsh test` suite (**488 tests: 488 passed, 0 failed**, 6m 50s), including Linux and macOS keymap tests and Inspector Form focus tests, passes with zero modifications. |
 | `0.10.1` stabilization (`TestStep::PressButton` dev-host compilation fix, no API changes) | **Verified**: Rust crate builds cleanly and `nsh check` / `nsh test` / `nsh package --target linux` all succeed. |
 
+### 4.1 Parallel headless test runner & suite split (`#142`, `#143`)
+
+- **Process isolation (`#142`)**: verified that `nsh test --jobs` (`nsh-testing-0.10.1`) runs each concurrent test file in a separate OS runner process, isolating Rust process-wide `Engine Adapter` `Mock` statics across files with no cross-file state leakage.
+- **Wall-clock measurements (16-core Linux)**:
+  - Pre-split monolithic `App.test.tsx`: **488 tests** in **6m 50s**
+  - Post-split domain-scoped suites (`#142`, warm parallel run): **488 tests** in **~37s**
+  - After adding `#143` accessibility & layout smoke tests (`AccessibilityLayout.test.tsx`): **492 tests** total, all passing.
+
 ## 5. Deferred `0.9` / `0.10` capabilities
 
 The following `0.9` and `0.10` capabilities are worth evaluating in future work

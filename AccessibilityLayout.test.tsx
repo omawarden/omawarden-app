@@ -1,15 +1,18 @@
 import {
   expect,
-  open,
   test,
   type AccessibilityNode,
   type LayoutTreeNode,
   type ViewLayout,
 } from "nsh/test";
-
-type MockState = Record<string, unknown>;
+import { openExpanded, type MockState } from "./test/headlessHelpers";
 
 const VIEWPORT = { width: 1440, height: 960 };
+
+const BASE_MOCK_STATE: MockState = {
+  serverUrl: "https://vault.example.com",
+  email: "user@example.com",
+};
 
 const SAMPLE_ITEMS: Record<string, unknown>[] = [
   {
@@ -31,31 +34,6 @@ const SAMPLE_ITEMS: Record<string, unknown>[] = [
     password: "mail-password",
   },
 ];
-
-function openApp(
-  mockState: MockState,
-  options: { sidebarCollapsed?: boolean; width?: number; height?: number } = {},
-) {
-  const sidebarCollapsed = options.sidebarCollapsed ?? false;
-  const prefs = (mockState.uiPrefs ?? {}) as Record<string, unknown>;
-  return open("./App.tsx", {
-    width: options.width ?? VIEWPORT.width,
-    height: options.height ?? VIEWPORT.height,
-    platform: "linux",
-    host: {
-      params: {
-        mock: true,
-        mockState: {
-          host: "linux",
-          serverUrl: "https://vault.example.com",
-          email: "user@example.com",
-          ...mockState,
-          uiPrefs: { sidebarCollapsed, ...prefs },
-        },
-      },
-    },
-  });
-}
 
 function collectAccessibilityNodes(root: AccessibilityNode | null): AccessibilityNode[] {
   if (!root) {
@@ -109,7 +87,8 @@ function expectVisibleInViewport(
 }
 
 test("unlock screen exposes accessible controls, keyboard focus, and non-overlapping layout", async () => {
-  const app = await openApp({
+  const app = await openExpanded({
+    ...BASE_MOCK_STATE,
     phase: "locked",
     quickUnlockReady: true,
     quickUnlockAvailable: true,
@@ -154,6 +133,14 @@ test("unlock screen exposes accessible controls, keyboard focus, and non-overlap
   expect(passwordLayout.y + passwordLayout.height).toBeLessThanOrEqual(quickUnlockLayout.y);
   expect(quickUnlockLayout.y + quickUnlockLayout.height).toBeLessThanOrEqual(unlockSubmitLayout.y);
 
+  // Keyboard Tab traversal walks the unlock action ring (Quick Unlock -> Unlock Vault)
+  // and Enter activates the focused Unlock Vault button, showing the validation error.
+  await app.keyboard.press("tab");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("enter");
+  expect(app.shows("id:auth-error-banner")).toBe(true);
+  expect(app.texts()).toContain("Master password is required.");
+
   // Focusing the password field and submitting unlocks the vault.
   await app.type("id:unlock-password", "master-secret");
   await app.submit("id:unlock-password");
@@ -162,13 +149,11 @@ test("unlock screen exposes accessible controls, keyboard focus, and non-overlap
 });
 
 test("modal dialog exposes dialog role and hides background workspace from assistive technologies", async () => {
-  const app = await openApp(
-    {
-      phase: "unlocked",
-      items: SAMPLE_ITEMS,
-    },
-    { sidebarCollapsed: false },
-  );
+  const app = await openExpanded({
+    ...BASE_MOCK_STATE,
+    phase: "unlocked",
+    items: SAMPLE_ITEMS,
+  });
 
   // Baseline: workspace navigation is visible in the accessibility tree and no dialog is open.
   const beforeTree = app.accessibility();
@@ -228,13 +213,11 @@ test("modal dialog exposes dialog role and hides background workspace from assis
 });
 
 test("unlocked workspace exposes navigation sidebar, item list, and inspector landmarks", async () => {
-  const app = await openApp(
-    {
-      phase: "unlocked",
-      items: SAMPLE_ITEMS,
-    },
-    { sidebarCollapsed: false },
-  );
+  const app = await openExpanded({
+    ...BASE_MOCK_STATE,
+    phase: "unlocked",
+    items: SAMPLE_ITEMS,
+  });
 
   await app.press("text:Example Login");
   await app.waitFor("id:item-inspector");
@@ -288,13 +271,11 @@ test("unlocked workspace exposes navigation sidebar, item list, and inspector la
 });
 
 test("unlocked workspace lays out panes side by side without overlap in expanded and collapsed modes", async () => {
-  const app = await openApp(
-    {
-      phase: "unlocked",
-      items: SAMPLE_ITEMS,
-    },
-    { sidebarCollapsed: false },
-  );
+  const app = await openExpanded({
+    ...BASE_MOCK_STATE,
+    phase: "unlocked",
+    items: SAMPLE_ITEMS,
+  });
 
   await app.press("text:Example Login");
   await app.waitFor("id:item-inspector");

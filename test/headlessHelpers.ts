@@ -1,3 +1,10 @@
+/**
+ * Shared fixtures and launch helpers for headless `nsh test` suites.
+ *
+ * `nsh test --jobs` (`nsh-testing-0.10.1`) spawns a separate OS runner process
+ * per concurrent test file, so Rust process-wide `Engine Adapter` `Mock` statics
+ * are isolated across test files without cross-file state leakage.
+ */
 import { open } from "nsh/test";
 
 export type MockState = Record<string, unknown>;
@@ -21,32 +28,34 @@ export function withCollapsed(mockState: MockState): MockState {
   return { ...mockState, host: mockState.host ?? MOCK_HOST, uiPrefs: { ...COLLAPSED, ...prefs } };
 }
 
-export function openMock(mockState: MockState, params: Record<string, unknown> = {}) {
+function openApp(
+  mockState: MockState,
+  options: {
+    width?: number;
+    height?: number;
+    clock?: Record<string, never>;
+    params?: Record<string, unknown>;
+  } = {},
+) {
   return open("./App.tsx", {
-    width: 1440,
-    height: 960,
+    width: options.width ?? 1440,
+    height: options.height ?? 960,
     platform: "linux",
-    host: { params: { mock: true, mockState: withCollapsed(mockState), ...params } },
+    ...(options.clock ? { clock: options.clock } : {}),
+    host: { params: { mock: true, mockState, ...options.params } },
   });
+}
+
+export function openMock(mockState: MockState, params: Record<string, unknown> = {}) {
+  return openApp(withCollapsed(mockState), { params });
 }
 
 export function openMockWithClock(mockState: MockState, params: Record<string, unknown> = {}) {
-  return open("./App.tsx", {
-    width: 1440,
-    height: 960,
-    platform: "linux",
-    clock: {},
-    host: { params: { mock: true, mockState: withCollapsed(mockState), ...params } },
-  });
+  return openApp(withCollapsed(mockState), { clock: {}, params });
 }
 
 export function openMockAt(width: number, height: number, mockState: MockState) {
-  return open("./App.tsx", {
-    width,
-    height,
-    platform: "linux",
-    host: { params: { mock: true, mockState: withCollapsed(mockState) } },
-  });
+  return openApp(withCollapsed(mockState), { width, height });
 }
 
 /**
@@ -54,18 +63,15 @@ export function openMockAt(width: number, height: number, mockState: MockState) 
  * it: 1440 clears `NAV_SIDEBAR_MIN_WINDOW_WIDTH`.
  */
 export function openExpanded(mockState: MockState, params: Record<string, unknown> = {}) {
-  return open("./App.tsx", {
-    width: 1440,
-    height: 960,
-    platform: "linux",
-    host: {
-      params: {
-        mock: true,
-        mockState: { ...mockState, uiPrefs: { ...(mockState.uiPrefs ?? {}), sidebarCollapsed: false } },
-        ...params,
-      },
+  const prefs = (mockState.uiPrefs ?? {}) as Record<string, unknown>;
+  return openApp(
+    {
+      ...mockState,
+      host: mockState.host ?? MOCK_HOST,
+      uiPrefs: { ...prefs, sidebarCollapsed: false },
     },
-  });
+    { params },
+  );
 }
 
 export const LOGIN_ITEM: Record<string, unknown> = {
