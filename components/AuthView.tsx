@@ -941,6 +941,8 @@ function UnlockForm() {
           unlockPasswordRef = node;
         }}
         testID="unlock-password"
+        role="textbox"
+        accessibilityLabel="Master password"
         value={unlockPassword()}
         placeholder="Master password"
         masked

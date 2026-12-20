@@ -50,7 +50,7 @@ omawarden Rust crate ── Unix socket ── omawarden daemon (separate proces
 ## Prerequisites
 
 - **Rust** `1.99.1` — pinned by [`rust-toolchain.toml`](rust-toolchain.toml).
-- **`nsh`** `0.8.1` — the Native Shell CLI.
+- **`nsh`** `0.10.1` — the Native Shell CLI.
 - **`mise`** — recommended for running the project tasks.
 - A sibling checkout of the engine workspace at `../omawarden` is used when present: `Cargo.toml` pins the engine by revision and `.cargo/config.toml` patches its `omawarden-engine` member to that checkout. Without the checkout, remove that `[patch]` table (CI does) and Cargo fetches the pinned revision.
 
@@ -238,7 +238,7 @@ worth pinning — so it prints the block to edit and the rest is a human step.
 
 ### GPUI preview
 
-NSH 0.8.1 packages Linux with GTK 4 only. GPUI is a development and embedding
+NSH 0.10.1 packages Linux with GTK 4 only. GPUI is a development and embedding
 backend (`nsh run --target gpui`), not a package target: `nsh package` has no
 GPUI runner, so `mise run gpui` opens the app as GPUI apps that embed it draw
 it but does not produce a release artifact. NSH ships only the host platform's
@@ -248,16 +248,18 @@ WebKitGTK 4.1 and GStreamer, besides the GTK 4 packages above.
 
 ### macOS code signing and Keychain persistence
 
-By default, `nsh run` and `nsh package --target macos` ad-hoc sign the macOS
-host binary. An ad-hoc signature's designated requirement is its code hash, so
-every Rust rebuild produces a new binary identity. Because the macOS login
-Keychain's per-item access control list (ACL) trusts the code signature of the
-binary that created an item, rebuilding an ad-hoc binary causes macOS to
-re-prompt for Keychain access (or fail Keychain item updates on ACL mismatch).
+Starting in NSH 0.10, `nsh package --target macos` no longer ad-hoc signs by
+default — pass `--sign -` explicitly for an ad-hoc signature, or pass a
+developer identity with `--sign "<identity>"`. An ad-hoc signature's designated
+requirement is its code hash, so every Rust rebuild produces a new binary
+identity. Because the macOS login Keychain's per-item access control list (ACL)
+trusts the code signature of the binary that created an item, rebuilding an
+ad-hoc binary causes macOS to re-prompt for Keychain access (or fail Keychain
+item updates on ACL mismatch).
 
-NSH 0.8+ supports passing a stable code signing identity with `--sign` on both
-`nsh run` and `nsh package`, keeping the binary's designated requirement — and
-its Keychain authorization — intact across rebuilds.
+Passing a stable code signing identity with `--sign` on both `nsh run` and
+`nsh package` keeps the binary's designated requirement — and its Keychain
+authorization — intact across rebuilds.
 
 1. List the code signing identities available in your Keychain (an Apple
    Development certificate, a Developer ID Application certificate, or a
@@ -278,11 +280,14 @@ its Keychain authorization — intact across rebuilds.
    (`nsh run` defaults to `--target macos` on macOS; `nsh dev` does not take
    `--sign`.)
 
-3. Use the same `--sign` flag when building a packaged `.app` bundle:
+3. Use `--sign -` for an ad-hoc packaged `.app` bundle, or pass the same
+   `--sign` identity for a stable signature:
 
    ```sh
+   nsh package --target macos --sign -                                 # ad-hoc signed
    nsh package --target macos --sign "Apple Development: Example Developer (TEAMID0000)"
    # or through mise:
+   TARGET=macos mise run package -- --sign -
    TARGET=macos mise run package -- --sign "Apple Development: Example Developer (TEAMID0000)"
    ```
 
@@ -302,9 +307,9 @@ nsh run --target gpui
 nsh build --release
 nsh package --target linux
 nsh package --target linux --run
-nsh package --target macos     # on a Mac
+nsh package --target macos --sign -                                 # ad-hoc signed on a Mac
 nsh package --target macos --sign "Apple Development: Example Developer (TEAMID0000)"
-nsh package --target macos --run
+nsh package --target macos --sign - --run
 
 cargo check
 cargo test
@@ -324,9 +329,10 @@ Linux (GTK 4) and macOS (AppKit); `TARGET=macos` selects the second.
 .nsh/out/Omawarden.tar.gz
 ```
 
-On a Mac the same command with `TARGET=macos` writes an ad hoc signed
-`.nsh/out/Omawarden.app` by default (pass `--sign "<identity>"` for a stable
-signature; see [macOS code signing and Keychain persistence](#macos-code-signing-and-keychain-persistence)),
+On a Mac the same command with `TARGET=macos` writes `.nsh/out/Omawarden.app`
+(starting in NSH 0.10, pass `--sign -` for ad-hoc signing or
+`--sign "<identity>"` for a stable signature; see
+[macOS code signing and Keychain persistence](#macos-code-signing-and-keychain-persistence)),
 with the executable in `Contents/MacOS/` and the bundled daemon beside it.
 
 Run the packaged binary directly with:

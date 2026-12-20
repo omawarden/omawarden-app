@@ -127,7 +127,12 @@ function App() {
           asks, and a `minWidth` on the content is not a documented way to widen
           it. It fills the height so the panes' `flex: 1` has something to
           resolve against. */}
-      <Scroll testID="shell-scroll" horizontal style={{ flex: 1 }}>
+      <Scroll
+        testID="shell-scroll"
+        horizontal
+        accessibilityElementsHidden={hasOpenModal()}
+        style={{ flex: 1 }}
+      >
         <View
           testID="shell-content"
           style={{
