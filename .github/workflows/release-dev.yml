@@ -83,10 +83,10 @@ jobs:
             libgtk-4-dev libssl-dev libxcb1-dev \
             libsecret-1-dev libzstd-dev file wget
 
-      - name: Setup NSH (v0.8.1)
+      - name: Setup NSH (v0.10.1)
         uses: native-shell/setup-nsh@v1
         with:
-          version: v0.8.1
+          version: v0.10.1
 
       # The bundled daemon is built from the same revision the app links, so
       # the engine checkout has to exist before Rust's cache step can key the
