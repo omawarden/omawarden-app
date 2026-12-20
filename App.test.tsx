@@ -24,7 +24,7 @@ test("dependency check lists packages and launches the installer", async () => {
 
   await app.press("id:install-dependencies");
   expect(app.shows("id:toast")).toBe(true);
-  await app.waitFor(`text:Installing missing packages in a floating terminal.`);
+  await app.waitFor("text:Package installer launch requested.");
 
   await app.press("id:recheck-dependencies");
   expect(app.shows("id:dependency-check-view")).toBe(true);

@@ -436,7 +436,7 @@ export function DependencyCheckView() {
               </View>
               <If when={canInstall()}>
                 <Text style={{ color: palette().muted, fontSize: store.type().sm }}>
-                  Installs in an Omarchy floating terminal through paru / yay / pacman.
+                  Opens a terminal to install packages with pacman.
                 </Text>
               </If>
             </View>

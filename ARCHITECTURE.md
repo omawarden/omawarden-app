@@ -6,7 +6,7 @@
 
 1. **`omawarden-engine`** (sibling checkout `../omawarden`): The Rust cryptographic engine, keyring bridge, SSH agent, and Unix socket daemon. The resident `omawarden` binary is the `omawarden-cli` member.
 2. **`omawarden-app`** (this repository): a 100% **TSX + Tailwind + `nsh/base`** UI backed by a thin Rust native module (`#[native_module("omawarden-app/native")]`) that links directly against the `omawarden-engine` crate, renamed to `omawarden` in `Cargo.toml` (`path = "../omawarden/omawarden-engine"`).
-3. **`omarchy-bitwarden-plugin`**: Thin Quickshell/Omarchy Shell wrapper (to be slimmed down in a later phase; **DO NOT modify the plugin checkout `../omarchy-bitwarden` in this phase**).
+3. **`omarchy-bitwarden-plugin`** is the Quickshell-based Omarchy Overlay. Omarchy can also launch the standalone app directly.
 
 ### Toolchain Paths
 - `nsh` binary: `~/.local/share/mise/installs/github-longbridge-nsh/latest/bin/nsh` (version `0.10.1`, installed via `mise`).
@@ -83,11 +83,18 @@ pub mod native {
         /// Re-check this host's system dependencies (the daemon, plus libsecret/secret-tool, wl-clipboard/wl-copy and optional libfido2 on Linux).
         pub fn check_dependencies() -> DependencyStatusView;
 
-        /// Launch floating terminal to install missing system packages.
+        /// Check for a usable pacman installer without running the other diagnostics.
+        pub fn package_installer_available() -> bool;
+
+        /// Return true when the terminal launch request has been dispatched.
         pub fn install_missing_dependencies(packages: Vec<String>) -> bool;
 
-        /// Authenticate or unlock the vault (password login, API key login, 2FA, Device OTP, master password unlock, Polkit quick unlock).
-        pub fn authenticate(input: AuthActionInput) -> VaultSnapshotView;
+        /// Authenticate or unlock the vault with a password, API key, 2FA or device OTP.
+        /// None means the probe is still stopping and no login was attempted.
+        pub fn authenticate(input: AuthActionInput) -> Option<VaultSnapshotView>;
+
+        /// Run the system authentication prompt off the UI thread.
+        pub async fn quick_unlock(input: AuthActionInput) -> VaultSnapshotView;
 
         /// Send two-factor verification email.
         pub fn send_two_factor_email(email: String, password: String) -> ActionOutcomeView;
@@ -341,7 +348,7 @@ engine's `Config`. The daemon and the CLI must never gain a presentation field.
 1. **`components/DependencyCheckView.tsx`** — the plugin's prerequisite gate, on the app's primitives:
    - Header: accent `terminal` glyph (the icon set has no wrench), `System Dependencies Required`, a `Prerequisite Setup` badge, and the Arch/AUR explanation.
    - One card per dependency row this host reports (`omawarden`, `libsecret`, `wl-clipboard`, `libfido2` on Linux; the daemon and the optional `libfido2` on macOS): background and border tinted by state (green installed, red missing required, warning missing optional), a state dot, the name, a `Required`/`Optional` tag, the version when known, the description, and a `✓ Ready` / `✗ Missing` pill.
-   - `↻ Recheck` beside one full-width install button whose label carries the state and the missing names (`⚡ Install Missing Packages (libsecret)`, or `✓ All Dependencies Installed` and disabled). It calls `OmawardenBridge.installMissingDependencies`; the floating-terminal note sits underneath. On a host whose packages the app cannot install, `canInstall()` hides the button and the note, and `↻ Recheck` stands alone.
+   - `↻ Recheck` beside one full-width install button whose label carries the state and the missing names (`⚡ Install Missing Packages (libsecret)`, or `✓ All Dependencies Installed` and disabled). `OmawardenBridge.installMissingDependencies` requests a terminal for pacman. The receipt confirms dispatch. On a host whose packages the app cannot install, `canInstall()` hides the button and the note, and `↻ Recheck` stands alone.
    - There is no `Continue`: a missing required package is not something the screen lets you click past. The engine minimum-version check is not ported — the app ships its own engine.
 2. **`components/AuthView.tsx`** — login, two-factor and lock share one flat, centred column (`maxWidth: 360`) and one header shape: the app's logo (login) or a `lock` glyph (locked), the action's title (`Log In to Bitwarden`, `Vault is Locked`), and a subtitle. The engine error banner sits between the header and the form.
    - **Login Step** — logging in takes two steps. This is a deliberate divergence from the plugin, which keeps the first factor's fields visible under the two-factor block:
@@ -352,10 +359,13 @@ engine's `Config`. The daemon and the CLI must never gain a presentation field.
    - **Second Factor Mode**:
      - Driven by the engine's `twoFactor` phase; the step decides whether the credentials or the challenge is on screen, under the shared header and column.
      - Supports Authenticator App (`0`), Email (`1`, with `"Resend Email"` button), YubiKey OTP (`3`), and FIDO2 WebAuthn Security Key (`7`, showing `fido2Status` and retry button), plus New Device Verification OTP (same step, no provider tabs).
+     - The security key card and primary action share one decision. Only `available` permits verification. A failed device check offers `Check Again`. When the selected Linux method needs `fido2-token`, both install buttons use the same lightweight launcher check as the dependency screen. The card owns installation advice, including manual steps for hosts without an eligible terminal.
+     - Passive discovery uses the initial engine result, then checks again two seconds after the last completed read. Hiding the window, leaving the challenge or switching providers retires the current read. Reopening checks once. Only one probe may run at a time. Only password sign-in and a security key submission wait for a running probe. A password retry after Back can start WebAuthn automatically. Authenticator, Email, YubiKey OTP and New Device Verification proceed without waiting.
+     - Passive `fido2-token -L` discovery has a two-second deadline and a 64 KiB output limit. On timeout, read failure or excess output the app terminates the child and waits up to 250 ms for exit. If exit is still unconfirmed, the app keeps the child handle and checks it before another probe or a sign-in that can start WebAuthn. If the sign-in cannot start, the bridge returns no snapshot. The form shows a retry message and keeps the current step, provider and challenge. Polling resumes only if the visible challenge still needs a security key. The engine controls the user-presence timeout.
      - The banner reads the store's `authError`, so a failed code's message is cleared with the step rather than following the user back to the credentials.
    - **Locked / Unlock Mode**:
      - Subtitle `Logged in as <email>`; the server URL is not repeated here.
-     - Master Password input, then **Polkit Quick Unlock (`ADR-0025`)** above `Unlock Vault` when `quickUnlockReady` is true (`OmawardenBridge.authenticate({ kind: "quickUnlock", ... })`), so the cheaper path is reached first.
+     - When `quickUnlockReady` is true, **Quick Unlock** appears above `Unlock Vault`. `OmawardenBridge.quickUnlock` runs asynchronously with Linux Polkit (ADR 0025) or macOS LocalAuthentication (ADR 0043). If system authentication is unavailable, focus returns to the password field.
      - A right-aligned `Log out from account` text button that expands in place into `Confirm Log Out` / `Cancel`.
 3. **`VaultWorkspace` (when `unlocked`)** — a row of two columns: the Navigation Sidebar, and a content column stacking the search row, the category tabs, the two content panes and the footer. Expanded, the sidebar is a full-height fixed column of `NAV_SIDEBAR_WIDTH` (240) and the content column takes the rest; collapsed, the sidebar is not rendered and the content column is the whole window, exactly the layout the app had before it (ADR 0005).
    - **`components/NavSidebar.tsx`** — the standing navigation furniture:
@@ -446,7 +456,7 @@ The card keeps the width it asks for, and the header wraps to fit it: the title 
    - 6 Tabs:
      - **General**: Server URL, Identity URL, Remember Email toggle, Show Website Icons toggle, Remember Last Search toggle, Check for Updates toggle, Download Directory, Max Attachment Size (MB).
      - **Appearance**: Theme Appearance (Dark Tokyo Night / Light Catppuccin Latte, persisted through the UI preferences bridge rather than the engine config) and Text size (a slider from 100% to 400% in 10% steps with a live percentage readout, persisted through the same preferences bridge). The display preferences live on their own tab so the connection form stays a form.
-     - **Security**: Auto-Lock Timeout (minutes), Clipboard Clear Timeout (seconds), Polkit Quick Unlock toggle (`quick_unlock`), SSH Agent toggle (`ssh_agent_enabled`), SSH Agent Confirmation Policy (`first-use`, `always`, `never`), Client mTLS Certificate & Key paths, Lock Now & Log Out actions.
+     - **Security**: Auto-Lock Timeout (minutes), Clipboard Clear Timeout (seconds), Quick Unlock toggle (`quick_unlock`) with the host provider’s label, SSH Agent toggle (`ssh_agent_enabled`), SSH Agent Confirmation Policy (`first-use`, `always`, `never`), Client mTLS Certificate & Key paths, Lock Now & Log Out actions.
      - **Diagnose**: Engine Health check cards (Engine Installed, Server Reachable, the host's keyring and clipboard rows, Memory Locked `mlock`) with a `Refresh` button. The keyring and clipboard rows are named for what the host really uses — "Secret Service Keyring" / `secret-tool` and "Wayland Clipboard" / `wl-copy` on Linux, "macOS Keychain" / Security.framework and "Clipboard" / the pasteboard on macOS — while each row's `ok` flag is the engine's value verbatim. Process memory is read from `/proc/self/statm` on Linux and from `ps -o rss=` on macOS; an unparseable reading yields zero rather than panicking.
      - **Logs**: Sanitized Server URL, Sanitized Log Viewer with All / Errors & Warnings / Info level filters and `"Copy Diagnostic Report"` and `"Refresh Health"` buttons.
      - **About**: App & Engine version, Git commit hash, Build date, Update check button (`checkUpdates(true)`), View Release Notes button, GitHub repository links.

@@ -1941,8 +1941,11 @@ dependencies = [
 name = "nsh-app-omawarden-app"
 version = "0.6.0"
 dependencies = [
+ "async-io",
+ "async-process",
  "base64 0.22.1",
  "chrono",
+ "futures-lite",
  "nsh-base",
  "nsh-core",
  "omawarden-engine",
@@ -2135,7 +2138,6 @@ dependencies = [
 [[package]]
 name = "omawarden-engine"
 version = "0.20.0"
-source = "git+https://github.com/omawarden/omawarden.git?rev=ef4c9fdeb5b99b592fb1b29e766c25cbdf442365#ef4c9fdeb5b99b592fb1b29e766c25cbdf442365"
 dependencies = [
  "aes",
  "argon2",
