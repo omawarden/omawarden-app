@@ -58,10 +58,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang pkg-config libgtk-4-dev libssl-dev libxcb1-dev libsecret-1-dev
 
-      - name: Setup NSH (v0.8.1)
+      - name: Setup NSH (v0.10.1)
         uses: native-shell/setup-nsh@v1
         with:
-          version: v0.8.1
+          version: v0.10.1
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
@@ -158,10 +158,10 @@ jobs:
           rustup default "$TOOLCHAIN"
           cargo fmt --version
 
-      - name: Setup NSH (v0.8.1)
+      - name: Setup NSH (v0.10.1)
         uses: native-shell/setup-nsh@v1
         with:
-          version: v0.8.1
+          version: v0.10.1
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2

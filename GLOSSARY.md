@@ -412,7 +412,8 @@ The version of Native Shell the app is built on and run by: the `nsh` CLI
 pinned in `mise.toml` and installed by CI, moved together with the `nsh-core`
 and `nsh-base` crates in `Cargo.toml`. It is deliberately independent of the
 `App Version`: NSH `0.5.1` carried `omawarden-app` `0.5.0`, NSH `0.6.1`
-carried `0.6.0`, and NSH `0.8.1` still carries `0.6.0`.
+carried `0.6.0`, NSH `0.8.1` carried `0.6.0`, and NSH `0.10.1` still carries
+`0.6.0`.
 
 ## Dev Release
 
@@ -427,9 +428,11 @@ the extra files only the Linux channel needs. On Linux
 (`nsh package --target linux`) it gains the Polkit authorization policy
 (`.policy`), install scriptlet, desktop entry, and application icon, and is
 distributable via GitHub Releases and packaged for Arch Linux as
-`omawarden-app-git-bin`. On macOS (`nsh package --target macos`) it is an ad
-hoc signed `.app`; the Polkit policy, the scriptlet and the AUR package stay
-behind, because only the Linux release channel needs them.
+`omawarden-app-git-bin`. On macOS (`nsh package --target macos`) it is a `.app` bundle (starting in NSH
+`0.10`, pass `--sign -` for ad-hoc signing or `--sign "<identity>"` for a
+stable signing identity, as `nsh package` no longer ad-hoc signs by default);
+the Polkit policy, the scriptlet and the AUR package stay behind, because only
+the Linux release channel needs them.
 
 ## Log Pipeline
 
