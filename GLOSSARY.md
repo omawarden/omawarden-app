@@ -417,7 +417,7 @@ carried `0.6.0`, NSH `0.8.1` carried `0.6.0`, and NSH `0.10.1` still carries
 
 ## Dev Release
 
-A rolling pre-release published on every push to `main` under the tag `dev`.
+A rolling pre-release published on every push to `develop` under the tag `dev`.
 Carries a SemVer string formatted as `<App Version>-dev.<short-sha>` and
 produces multi-architecture tarballs (`.tar.gz`) and standalone AppImages.
 
