@@ -7,6 +7,8 @@ export function EmptyInspector() {
   return (
     <View
       testID="empty-inspector"
+      role="region"
+      accessibilityLabel="Item inspector"
       style={{
         flex: 1,
         backgroundColor: palette().popups.background,

@@ -50,6 +50,8 @@ export function VaultItemList(props: { fit?: boolean } = {}) {
   return (
     <View
       testID="vault-item-list"
+      role="region"
+      accessibilityLabel={store.vaultView() === "trash" ? "Trash items" : "Vault items"}
       style={{
         width: props.fit ? undefined : itemListWidth(windowSize().width),
         flex: props.fit ? 1 : undefined,
