@@ -3,7 +3,7 @@ name: Release Omawarden App (Dev)
 on:
   push:
     branches:
-      - main
+      - develop
     paths:
       - 'App.tsx'
       - 'assets/**'
