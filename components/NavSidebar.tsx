@@ -159,6 +159,8 @@ export function NavSidebar() {
   return (
     <View
       testID="nav-sidebar"
+      role="navigation"
+      accessibilityLabel="Vault navigation"
       style={{
         width: NAV_SIDEBAR_WIDTH,
         flexShrink: 0,

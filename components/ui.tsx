@@ -298,6 +298,8 @@ export function ModalShell(props: {
       }}
     >
       <View
+        role="dialog"
+        accessibilityLabel={props.title}
         style={{
           width: "100%",
           maxWidth: props.width ?? 620,

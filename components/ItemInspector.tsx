@@ -74,7 +74,12 @@ function TrashInspector(props: { row: () => CipherRowView }) {
       }),
     ]);
   return (
-    <View testID="trash-inspector" style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
+    <View
+      testID="trash-inspector"
+      role="region"
+      accessibilityLabel="Item inspector"
+      style={{ flex: 1, minHeight: 0, overflow: "hidden" }}
+    >
       <Scroll testID="trash-inspector-scroll" style={{ flex: 1, minHeight: 0 }} contentStyle={{ padding: 12 }}>
         <View style={{ gap: 12 }}>
           {/* The header and fields need the detail view; the provenance and
@@ -335,6 +340,7 @@ function InspectorHeader(props: { item: () => InspectorView; readOnly?: boolean 
           </Text>
           <View
             testID={props.readOnly ? undefined : "toggle-favorite"}
+            role={canFavorite() ? "button" : undefined}
             accessibilityLabel={props.item().favorite ? "Unfavorite" : "Favorite"}
             style={{ cursor: canFavorite() ? "pointer" : "default", padding: 1 }}
             onPress={canFavorite() ? () => store.toggleFavorite() : undefined}
@@ -430,7 +436,12 @@ function InspectorHeader(props: { item: () => InspectorView; readOnly?: boolean 
 
 function InspectorBody(props: { item: () => InspectorView }) {
   return (
-    <View testID="item-inspector" style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
+    <View
+      testID="item-inspector"
+      role="region"
+      accessibilityLabel="Item inspector"
+      style={{ flex: 1, minHeight: 0, overflow: "hidden" }}
+    >
       <Scroll testID="item-inspector-scroll" style={{ flex: 1, minHeight: 0 }} contentStyle={{ padding: 12 }}>
         {/* The pane draws no card of its own: as in the plugin, the sections are
             the cards, and a capped content column would leave a wide pane half
