@@ -1,5 +1,6 @@
 import { expect, open, test, type App } from "nsh/test";
 import { OmawardenBridge } from "omawarden-app/native";
+import nshManifest from "./nsh.json";
 import { LOGIN_ITEM, openMock, openMockAt } from "./test/headlessHelpers";
 
 // ---------------------------------------------------------------------------
@@ -580,6 +581,6 @@ test("footer shows shortcut hints, theme, and engine version", async () => {
   expect(app.texts()).toContain("Ctrl+K");
   expect(app.texts()).toContain("Ctrl+,");
   expect(app.texts()).toContain("Theme: Dark");
-  expect(app.texts()).toContain("Engine 0.6.0");
+  expect(app.texts()).toContain(`Engine ${nshManifest.version}`);
 });
 
