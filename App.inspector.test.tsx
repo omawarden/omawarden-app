@@ -622,22 +622,39 @@ test("attachments support upload and confirmed delete and hide when capabilities
 });
 
 test("attachment preview and download fail closed with upgrade guidance when attachment_download capability is absent", async () => {
-  const restricted = await openMock({
+  const previewRestricted = await openMock({
     phase: "unlocked",
     items: [LOGIN_ITEM],
     capabilities: ["shared_lock_epoch", "vault_get"],
   });
-  await restricted.press("id:cipher-row-login1");
-
-  await restricted.press("id:preview-attachment-att1");
-  expect(restricted.shows("id:attachment-preview")).toBe(false);
+  await previewRestricted.press("id:cipher-row-login1");
+  await previewRestricted.press("id:preview-attachment-att1");
+  expect(previewRestricted.shows("id:attachment-preview")).toBe(false);
   expect(
-    restricted.texts().some((text) => text.includes("Settings → Engine")),
+    previewRestricted
+      .texts()
+      .some(
+        (text) =>
+          text.includes("attachment_download") &&
+          text.includes("Settings → Engine"),
+      ),
   ).toBe(true);
 
-  await restricted.press("id:download-attachment-att1");
+  const downloadRestricted = await openMock({
+    phase: "unlocked",
+    items: [LOGIN_ITEM],
+    capabilities: ["shared_lock_epoch", "vault_get"],
+  });
+  await downloadRestricted.press("id:cipher-row-login1");
+  await downloadRestricted.press("id:download-attachment-att1");
   expect(
-    restricted.texts().some((text) => text.includes("Settings → Engine")),
+    downloadRestricted
+      .texts()
+      .some(
+        (text) =>
+          text.includes("attachment_download") &&
+          text.includes("Settings → Engine"),
+      ),
   ).toBe(true);
 });
 

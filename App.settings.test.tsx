@@ -817,6 +817,7 @@ test("settings engine tab reports missing capabilities when daemon advertises a 
   const joined = app.texts().join(" ");
   expect(joined).toContain("cipher_mutation_v3");
   expect(joined).toContain("folder_crud");
+  expect(joined).toContain("attachment_download");
   expect(joined).toContain("vault_export_import");
   expect(joined).toContain("hidden until the daemon is updated");
 });

@@ -2607,7 +2607,7 @@ export function confirmOversizeAttachment(): void {
 }
 
 const ATTACHMENT_DOWNLOAD_UPGRADE_MSG =
-  "The connected daemon does not support daemon-side attachment download. Upgrade or restart the omawarden daemon in Settings → Engine.";
+  "The connected daemon does not advertise the 'attachment_download' capability. Select an updated daemon in Settings → Engine and restart the running omawarden daemon.";
 
 export function openAttachment(
   cipherId: string,

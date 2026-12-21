@@ -125,49 +125,47 @@ fn attachment_image_data_url(path: Option<&str>, filename: Option<&str>) -> Opti
     Some(format!("data:{mime};base64,{encoded}"))
 }
 
-fn require_unlocked_attachment_download_daemon() -> Result<(), AttachmentOutcomeView> {
-    let ping = daemon(json!({ "action": "ping", "touch": false }));
+fn attachment_error(message: impl Into<String>) -> AttachmentOutcomeView {
+    AttachmentOutcomeView {
+        ok: false,
+        path: None,
+        filename: None,
+        is_image: false,
+        is_text: false,
+        text_content: None,
+        preview_data_url: None,
+        size: 0,
+        error: Some(message.into()),
+    }
+}
+
+fn check_attachment_download_ping(ping: Option<&Value>) -> Result<(), AttachmentOutcomeView> {
     let unlocked = ping
-        .as_ref()
         .and_then(|value| value.get("unlocked"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
     if !unlocked {
-        return Err(AttachmentOutcomeView {
-            ok: false,
-            path: None,
-            filename: None,
-            is_image: false,
-            is_text: false,
-            text_content: None,
-            preview_data_url: None,
-            size: 0,
-            error: Some("Unlock the vault before opening attachments.".to_string()),
-        });
+        return Err(attachment_error(
+            "Unlock the vault before opening attachments.",
+        ));
     }
-    let supports_download = ping.as_ref().is_some_and(|value| {
+    let supports_download = ping.is_some_and(|value| {
         omawarden::daemon::ping_has_capability(
             value,
             omawarden::daemon::CAPABILITY_ATTACHMENT_DOWNLOAD,
         )
     });
     if !supports_download {
-        return Err(AttachmentOutcomeView {
-            ok: false,
-            path: None,
-            filename: None,
-            is_image: false,
-            is_text: false,
-            text_content: None,
-            preview_data_url: None,
-            size: 0,
-            error: Some(
-                "The connected daemon does not support daemon-side attachment download. Upgrade or restart the omawarden daemon in Settings → Engine."
-                    .to_string(),
-            ),
-        });
+        return Err(attachment_error(
+            "The connected daemon does not advertise the 'attachment_download' capability. Select an updated daemon in Settings → Engine and restart the running omawarden daemon.",
+        ));
     }
     Ok(())
+}
+
+fn require_unlocked_attachment_download_daemon() -> Result<(), AttachmentOutcomeView> {
+    let ping = daemon(json!({ "action": "ping", "touch": false }));
+    check_attachment_download_ping(ping.as_ref())
 }
 
 fn real_open_attachment(
@@ -609,5 +607,32 @@ mod tests {
         let expanded = expand_home(raw);
         assert!(expanded.is_absolute());
         assert!(attachment_openable(&candidate, &preview_root(), &expanded));
+    }
+
+    #[test]
+    fn attachment_download_ping_gate_requires_unlocked_vault_and_capability() {
+        let locked = check_attachment_download_ping(Some(&json!({
+            "unlocked": false,
+            "capabilities": ["attachment_download"]
+        })))
+        .expect_err("locked vault must fail closed");
+        assert!(locked.error.unwrap_or_default().contains("Unlock"));
+
+        let missing_cap = check_attachment_download_ping(Some(&json!({
+            "unlocked": true,
+            "capabilities": ["shared_lock_epoch", "vault_get"]
+        })))
+        .expect_err("missing attachment_download capability must fail closed");
+        let msg = missing_cap.error.unwrap_or_default();
+        assert!(msg.contains("attachment_download"), "{msg}");
+        assert!(msg.contains("Settings → Engine"), "{msg}");
+
+        assert!(
+            check_attachment_download_ping(Some(&json!({
+                "unlocked": true,
+                "capabilities": ["shared_lock_epoch", "attachment_download"]
+            })))
+            .is_ok()
+        );
     }
 }
