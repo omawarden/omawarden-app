@@ -20,11 +20,12 @@ nsh-base = "0.10.1"
 # this commit, and the app compares every external daemon against it. Update
 # the comment and the revision together. scripts/check_engine_pin.sh enforces it.
 #
-# `6ce5518` advances the pin past `ef4c9fd` (#47) to deliver daemon-side
+# `a9acd63` (`omawarden-0.21.0`) advances the pin past `6ce5518` (#52) to the
+# tagged `omawarden-0.21.0` formal release commit, carrying daemon-side
 # attachment download and decryption (`attachment_download` IPC action and
 # `"attachment_download"` Daemon Capability), fail-closed attachment key
-# resolution, and removal of `get_attachment_key` (`omawarden/omawarden#52`,
-# `omawarden/home#36`), along with `VaultItem.reprompt` (`#48`) and export/import
+# resolution, removal of `get_attachment_key` (`omawarden/omawarden#52`,
+# `omawarden/home#36`), `VaultItem.reprompt` (`#48`), and export/import
 # hardening (`#49`, `#50`).
 #
 # It also preserves macOS Quick Unlock (`ef4c9fd`, ADR 0043), password-based
@@ -42,7 +43,7 @@ nsh-base = "0.10.1"
 # string), the organization write path, Attachment V2, collections, import and
 # export. None of it changes what this app calls; `cargo check` and
 # `mise run test` are the guard.
-omawarden = { package = "omawarden-engine", git = "https://github.com/omawarden/omawarden.git", rev = "6ce551827b139868bdfa4b5844527fd296f89c7a" }
+omawarden = { package = "omawarden-engine", git = "https://github.com/omawarden/omawarden.git", rev = "a9acd63bd873c6ad8a161c5e1be546b71b94c2e4" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 base64 = "0.22"
