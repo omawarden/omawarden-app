@@ -262,3 +262,55 @@ jobs:
           draft: false
           prerelease: false
           make_latest: true
+
+  publish-aur:
+    name: Publish to AUR (omawarden-app-bin)
+    needs: [build, publish]
+    runs-on: ubuntu-24.04
+    env:
+      AUR_KEY: ${{ secrets.AUR_KEY }}
+      AUR_USERNAME: ${{ secrets.AUR_USERNAME }}
+      AUR_EMAIL: ${{ secrets.AUR_EMAIL }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+
+      - name: Check AUR configuration
+        if: env.AUR_KEY != '' && (env.AUR_USERNAME == '' || env.AUR_EMAIL == '')
+        run: |
+          echo "::warning::AUR_KEY is set but AUR_USERNAME and/or AUR_EMAIL is missing; skipping the AUR publish."
+
+      - name: Generate AUR PKGBUILD (omawarden-app-bin)
+        id: aur
+        if: env.AUR_KEY != '' && env.AUR_USERNAME != '' && env.AUR_EMAIL != ''
+        env:
+          CHANNEL: stable
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RAW_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          TAG_NAME="${RAW_TAG#refs/tags/}"
+          VERSION="${TAG_NAME#v}"
+          RELEASE_TAG="$TAG_NAME" VERSION="$VERSION" bash packaging/generate-aur-pkgbuild.sh
+          echo "pkgver=$(cat dist/aur/pkgver)" >> "$GITHUB_OUTPUT"
+
+      - name: Publish AUR package
+        if: env.AUR_KEY != '' && env.AUR_USERNAME != '' && env.AUR_EMAIL != ''
+        uses: KSXGitHub/github-actions-deploy-aur@2ac5a4c1d7035885d46b10e3193393be8460b6f1 # v4.1.1
+        with:
+          pkgname: omawarden-app-bin
+          pkgbuild: ./dist/aur/PKGBUILD
+          assets: ./dist/aur/omawarden-policy.install
+          commit_username: ${{ secrets.AUR_USERNAME }}
+          commit_email: ${{ secrets.AUR_EMAIL }}
+          ssh_private_key: ${{ secrets.AUR_KEY }}
+          commit_message: "upgpkg: omawarden-app-bin ${{ steps.aur.outputs.pkgver }}"
+          ssh_keyscan_types: rsa,ecdsa,ed25519
