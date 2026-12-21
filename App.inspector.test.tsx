@@ -621,3 +621,40 @@ test("attachments support upload and confirmed delete and hide when capabilities
   expect(restricted.shows("id:delete-attachment-att1")).toBe(false);
 });
 
+test("attachment preview and download fail closed with upgrade guidance when attachment_download capability is absent", async () => {
+  const previewRestricted = await openMock({
+    phase: "unlocked",
+    items: [LOGIN_ITEM],
+    capabilities: ["shared_lock_epoch", "vault_get"],
+  });
+  await previewRestricted.press("id:cipher-row-login1");
+  await previewRestricted.press("id:preview-attachment-att1");
+  expect(previewRestricted.shows("id:attachment-preview")).toBe(false);
+  expect(
+    previewRestricted
+      .texts()
+      .some(
+        (text) =>
+          text.includes("attachment_download") &&
+          text.includes("Settings → Engine"),
+      ),
+  ).toBe(true);
+
+  const downloadRestricted = await openMock({
+    phase: "unlocked",
+    items: [LOGIN_ITEM],
+    capabilities: ["shared_lock_epoch", "vault_get"],
+  });
+  await downloadRestricted.press("id:cipher-row-login1");
+  await downloadRestricted.press("id:download-attachment-att1");
+  expect(
+    downloadRestricted
+      .texts()
+      .some(
+        (text) =>
+          text.includes("attachment_download") &&
+          text.includes("Settings → Engine"),
+      ),
+  ).toBe(true);
+});
+
