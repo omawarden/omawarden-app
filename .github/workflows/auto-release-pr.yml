@@ -46,9 +46,8 @@ jobs:
         if: steps.check.outputs.is_bump == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUMP_TITLE: ${{ steps.check.outputs.bump_title }}
         run: |
-          TITLE="${{ steps.check.outputs.bump_title }}"
-
           cat << 'BODY_EOF' > /tmp/pr_body.md
           # Release Summary
 
@@ -77,10 +76,15 @@ jobs:
 
           if [ -n "$EXISTING_PR" ]; then
             echo "Updating existing Release PR #$EXISTING_PR"
-            gh pr edit "$EXISTING_PR" --title "$TITLE" --body-file /tmp/pr_body.md
+            gh pr edit "$EXISTING_PR" --title "$BUMP_TITLE" --body-file /tmp/pr_body.md
           else
             echo "Creating new Release PR"
-            if ! gh pr create --base main --head develop --title "$TITLE" --body-file /tmp/pr_body.md; then
-              echo "::warning::Could not create Release PR automatically (check repository Actions PR permissions). Open develop -> main manually."
+            if ! ERR=$(gh pr create --base main --head develop --title "$BUMP_TITLE" --body-file /tmp/pr_body.md 2>&1); then
+              if printf '%s\n' "$ERR" | grep -qi "not permitted to create or approve pull requests"; then
+                echo "::warning::GitHub Actions is not permitted to create pull requests in this repository. Open develop -> main manually."
+              else
+                echo "$ERR" >&2
+                exit 1
+              fi
             fi
           fi

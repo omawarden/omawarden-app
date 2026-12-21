@@ -22,8 +22,16 @@ jobs:
       - name: Gate to formal release merges
         id: release
         run: |
-          MSG=$(git log -1 --pretty=%s)
-          if echo "$MSG" | grep -Eq '^bump:' && ! echo "$MSG" | grep -Eq '(-dev|\.dev)'; then
+          # A GitHub Merge commit puts "Merge pull request #N ..." in %s and
+          # the PR title in %b, while the bumped branch tip is at HEAD^2.
+          # Check both the merge commit message body and HEAD^2's subject so
+          # standard Merge commits (Release PRs and Hotfix PRs) trigger tagging.
+          CANDIDATES=$(git log -1 --pretty=%B)
+          if git rev-parse --verify --quiet HEAD^2 >/dev/null 2>&1; then
+            CANDIDATES="${CANDIDATES}"$'\n'"$(git log -1 --pretty=%s HEAD^2)"
+          fi
+          if printf '%s\n' "$CANDIDATES" | grep -Eq '^bump:' \
+            && ! printf '%s\n' "$CANDIDATES" | grep -Eq '^bump:.*(-dev|\.dev)'; then
             echo "release=true" >> "$GITHUB_OUTPUT"
           else
             echo "release=false" >> "$GITHUB_OUTPUT"
@@ -62,6 +70,7 @@ jobs:
         if: steps.tag.outputs.tagged == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ steps.tag.outputs.tag_name }}
         run: |
-          echo "Dispatching release.yml for ${{ steps.tag.outputs.tag_name }}..."
-          gh workflow run release.yml -f tag="${{ steps.tag.outputs.tag_name }}"
+          echo "Dispatching release.yml for ${TAG_NAME}..."
+          gh workflow run release.yml -f tag="${TAG_NAME}"

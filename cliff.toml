@@ -1,5 +1,4 @@
-# git-cliff ~ configuration file
-# https://git-cliff.org/docs/configuration
+# git-cliff configuration file
 
 [changelog]
 body = """

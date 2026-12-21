@@ -20,6 +20,10 @@ ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 DIST_DIR=${DIST_DIR:-"$ROOT_DIR/dist"}
 OUT_DIR=${OUT_DIR:-"$DIST_DIR/aur"}
 VERSION=${VERSION:-$(grep '^version = ' "$ROOT_DIR/Cargo.toml" | head -n 1 | cut -d'"' -f2)}
+# Normalize any `-dev` / `.dev` suffix from bump-dev cycles so pacman pkgver
+# stays hyphen-free and dev asset filenames never double-suffix `-dev-dev`.
+VERSION="${VERSION%%-dev*}"
+VERSION="${VERSION%%.dev*}"
 SHORT_SHA=${SHORT_SHA:-$(git -C "$ROOT_DIR" rev-parse --short HEAD)}
 # Pacman versions cannot contain hyphens, so the dev suffix uses dots.
 PKGVER=${PKGVER:-"${VERSION}.dev.${SHORT_SHA}"}

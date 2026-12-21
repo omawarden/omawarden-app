@@ -43,8 +43,9 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
 
       - name: Validate release tag matches Cargo.toml and nsh.json
+        env:
+          RAW_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          RAW_TAG="${{ inputs.tag || github.ref_name }}"
           TAG_VER="${RAW_TAG#refs/tags/}"
           TAG_VER="${TAG_VER#v}"
           CARGO_VER=$(grep '^version = ' Cargo.toml | head -1 | cut -d'"' -f2)
@@ -193,9 +194,10 @@ jobs:
           fetch-depth: 0
 
       - name: Verify the release was produced by a merge, not a squash
+        env:
+          RAW_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          TAG_NAME="${{ inputs.tag || github.ref_name }}"
-          TAG_NAME="${TAG_NAME#refs/tags/}"
+          TAG_NAME="${RAW_TAG#refs/tags/}"
           TAG_COMMIT=$(git rev-parse --verify "${TAG_NAME}^{commit}")
 
           read -r -a REV <<< "$(git rev-list --parents -n 1 "${TAG_COMMIT}")"
