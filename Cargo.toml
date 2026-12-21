@@ -20,15 +20,15 @@ nsh-base = "0.10.1"
 # this commit, and the app compares every external daemon against it. Update
 # the comment and the revision together. scripts/check_engine_pin.sh enforces it.
 #
-# `ef4c9fd` advances the pin past `23a0b15` (#41) to deliver macOS Quick Unlock
-# via ADR 0043 (#47): the pluggable `SystemAuthProvider` seam (`system_auth`),
-# `MacOsLocalAuthProvider` (`LocalAuthentication` `DeviceOwnerAuthentication`
-# with `LAError` 3-strike mapping and passive Aqua session probing), macOS
-# daemon lifecycle & memory hardening (`CLOCK_MONOTONIC_RAW` vs `CLOCK_UPTIME_RAW`
-# suspend drift Hard Lock, `CGSessionCopyCurrentDictionary` screen-lock Soft Lock,
-# and `PT_DENY_ATTACH`), and the `"macos_quick_unlock"` Daemon Capability.
-# It also preserves password-based macOS Keychain unlock (`23a0b15`) and macOS
-# Keychain Readiness probing (`93106de`).
+# `6ce5518` advances the pin past `ef4c9fd` (#47) to deliver daemon-side
+# attachment download and decryption (`attachment_download` IPC action and
+# `"attachment_download"` Daemon Capability), fail-closed attachment key
+# resolution, and removal of `get_attachment_key` (`omawarden/omawarden#52`,
+# `omawarden/home#36`), along with `VaultItem.reprompt` (`#48`) and export/import
+# hardening (`#49`, `#50`).
+#
+# It also preserves macOS Quick Unlock (`ef4c9fd`, ADR 0043), password-based
+# macOS Keychain unlock (`23a0b15`), and macOS Keychain Readiness probing (`93106de`).
 #
 # The pin also carries the engine's move to omawarden/omawarden (the old
 # `a1af37c` revision does not exist after the repository move) and the workspace
@@ -42,7 +42,7 @@ nsh-base = "0.10.1"
 # string), the organization write path, Attachment V2, collections, import and
 # export. None of it changes what this app calls; `cargo check` and
 # `mise run test` are the guard.
-omawarden = { package = "omawarden-engine", git = "https://github.com/omawarden/omawarden.git", rev = "ef4c9fdeb5b99b592fb1b29e766c25cbdf442365" }
+omawarden = { package = "omawarden-engine", git = "https://github.com/omawarden/omawarden.git", rev = "6ce551827b139868bdfa4b5844527fd296f89c7a" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 base64 = "0.22"

@@ -101,6 +101,7 @@ pub(crate) const EXPECTED_CAPABILITIES: &[&str] = &[
     "org_write",
     "attachment_upload",
     "attachment_delete",
+    "attachment_download",
     "vault_export_import",
     "macos_quick_unlock",
 ];
@@ -1418,5 +1419,23 @@ mod tests {
         })
         .expect("a relative path must be rejected");
         assert!(rejected.contains("absolute"), "{rejected}");
+    }
+
+    #[test]
+    fn attachment_download_is_expected_and_reported_missing_on_older_daemons() {
+        assert!(EXPECTED_CAPABILITIES.contains(&"attachment_download"));
+        let view = build_capabilities_view(
+            true,
+            Some(1),
+            Some(3),
+            vec!["shared_lock_epoch".to_string(), "vault_get".to_string()],
+        );
+        assert!(
+            view.missing_capabilities
+                .iter()
+                .any(|cap| cap == "attachment_download"),
+            "missing_capabilities should include attachment_download: {:?}",
+            view.missing_capabilities
+        );
     }
 }

@@ -45,7 +45,7 @@ Following deep-module design principles ("Design It Twice" Hybrid Design 3 + Des
    - To avoid spawning the NSH GUI binary as `clipboard-holder`, `clipboard_copy(text, sensitive)` **MUST**:
      1. Call `ClipboardManager::default().copy(text, sensitive, 0)`, which copies through the engine's resolved Clipboard Provider (Wayland's `wl-copy` on Linux, the pasteboard on macOS) without spawning `current_exe()`.
      2. If `sensitive && config.clipboard_clear_seconds > 0`, take the next value of a global `AtomicU64` generation counter and spawn an in-process Rust timer thread that sleeps for `clipboard_clear_seconds` and then clears the clipboard through `ClipboardManager::default().clear()` if the generation counter has not changed. The clear MUST go through the engine rather than an external command, so the resolved provider decides how to clear instead of the app hardcoding a Linux command. Where a provider offers takeover protection it now applies: the macOS pasteboard provider compares the `changeCount` it recorded at copy time and declines to wipe a selection another application took over. (At this engine revision the Linux providers still clear unconditionally, so their behaviour is unchanged there.) Whether a scheduled clear is still the newest is a pure function of the counter, so tests exercise both answers without sleeping.
-4. **Stateful Vault & SSH Agent Operations**: Talk to the Unix socket daemon (`omawarden::daemon::send_request`) using the existing IPC actions (`ping`, `status`, `unlock`, `quick_unlock`, `wipe_quick_unlock`, `set_quick_unlock`, `lock`, `sync`, `list`, `search`, `ssh_key_create`, `get_item`, `get_ssh_key`, `get_attachment_key`, `totp`, `ssh_agent_apply`, `ssh_agent_status`, `ssh_agent_pending`, `ssh_agent_reply`).
+4. **Stateful Vault & SSH Agent Operations**: Talk to the Unix socket daemon (`omawarden::daemon::send_request`) using the existing IPC actions (`ping`, `status`, `unlock`, `quick_unlock`, `wipe_quick_unlock`, `set_quick_unlock`, `lock`, `sync`, `list`, `search`, `ssh_key_create`, `get_item`, `get_ssh_key`, `attachment_download`, `attachment_upload`, `attachment_delete`, `totp`, `ssh_agent_apply`, `ssh_agent_status`, `ssh_agent_pending`, `ssh_agent_reply`).
    - Background status/ping polls **MUST** pass `"touch": false` so daemon idle auto-lock is never reset by background UI timers.
 5. **Stateless Operations**: Call `omawarden` Rust library functions directly in-process:
    - `omawarden::generator::{generate_password, generate_passphrase, PasswordOptions, PassphraseOptions}`
@@ -219,7 +219,7 @@ pub mod native {
   `query_trash` keeps the reply's `VaultItem`s in a Trash-owned map beside the
   rows, so the inspector renders a deleted cipher's fields without a second
   request. The map never enters `CachedVault` and is cleared with the loaded
-  Trash rows. `get_item`, `get_ssh_key`, `totp` and `get_attachment_key` stay
+  Trash rows. `get_item`, `get_ssh_key`, `totp` and `attachment_download` stay
   active-only: widening one of them would move a state flag into the read every
   other feature depends on, and would turn row selection into a daemon request.
   The live TOTP code is computed locally from the in-memory seed, because the

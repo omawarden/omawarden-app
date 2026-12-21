@@ -125,15 +125,7 @@ fn attachment_image_data_url(path: Option<&str>, filename: Option<&str>) -> Opti
     Some(format!("data:{mime};base64,{encoded}"))
 }
 
-fn real_open_attachment(
-    cipher_id: String,
-    attachment_id: String,
-    mode: String,
-) -> AttachmentOutcomeView {
-    let config = load_config();
-    // `get_attachment` calls `ensure_daemon_running` internally. Only call
-    // it while the daemon reports unlocked, so that check never has to
-    // replace a locked daemon by spawning the nsh host as one.
+fn require_unlocked_attachment_download_daemon() -> Result<(), AttachmentOutcomeView> {
     let ping = daemon(json!({ "action": "ping", "touch": false }));
     let unlocked = ping
         .as_ref()
@@ -141,7 +133,7 @@ fn real_open_attachment(
         .and_then(Value::as_bool)
         .unwrap_or(false);
     if !unlocked {
-        return AttachmentOutcomeView {
+        return Err(AttachmentOutcomeView {
             ok: false,
             path: None,
             filename: None,
@@ -151,7 +143,45 @@ fn real_open_attachment(
             preview_data_url: None,
             size: 0,
             error: Some("Unlock the vault before opening attachments.".to_string()),
-        };
+        });
+    }
+    let supports_download = ping.as_ref().is_some_and(|value| {
+        omawarden::daemon::ping_has_capability(
+            value,
+            omawarden::daemon::CAPABILITY_ATTACHMENT_DOWNLOAD,
+        )
+    });
+    if !supports_download {
+        return Err(AttachmentOutcomeView {
+            ok: false,
+            path: None,
+            filename: None,
+            is_image: false,
+            is_text: false,
+            text_content: None,
+            preview_data_url: None,
+            size: 0,
+            error: Some(
+                "The connected daemon does not support daemon-side attachment download. Upgrade or restart the omawarden daemon in Settings → Engine."
+                    .to_string(),
+            ),
+        });
+    }
+    Ok(())
+}
+
+fn real_open_attachment(
+    cipher_id: String,
+    attachment_id: String,
+    mode: String,
+) -> AttachmentOutcomeView {
+    let config = load_config();
+    // `get_attachment` checks capabilities and may attempt to restart a stale
+    // standalone daemon. Verify unlocked state and `attachment_download` here
+    // first so an external daemon mismatch fails closed cleanly without
+    // spawning the nsh host as a daemon.
+    if let Err(outcome) = require_unlocked_attachment_download_daemon() {
+        return outcome;
     }
     let filename = daemon(json!({ "action": "get_item", "query": cipher_id, "touch": false }))
         .and_then(|value| {
@@ -326,6 +356,9 @@ fn real_save_attachment(
             size: 0,
             error: Some("The destination folder does not exist.".to_string()),
         };
+    }
+    if let Err(outcome) = require_unlocked_attachment_download_daemon() {
+        return outcome;
     }
     let filename = daemon(json!({ "action": "get_item", "query": cipher_id, "touch": false }))
         .and_then(|value| {

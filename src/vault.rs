@@ -392,7 +392,7 @@ pub(crate) fn cached_vault() -> &'static Mutex<Option<CachedVault>> {
 /// The decrypted ciphers the last Trash read carried, keyed by id.
 ///
 /// The daemon's `list` reply is the only channel that reaches a trashed cipher:
-/// every per-item read (`get_item`, `get_ssh_key`, `totp`, `get_attachment_key`)
+/// every per-item read (`get_item`, `get_ssh_key`, `totp`, `attachment_download`)
 /// resolves through the active-only `find_item`. So the Trash read keeps what it
 /// parsed instead of projecting it away and dropping it.
 ///
@@ -767,6 +767,7 @@ mod tests {
             sub_title: String::new(),
             notes: Some("a note".to_string()),
             favorite: false,
+            reprompt: None,
             created_at: None,
             updated_at: None,
             deleted_at: None,

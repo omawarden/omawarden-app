@@ -2606,12 +2606,19 @@ export function confirmOversizeAttachment(): void {
   }
 }
 
+const ATTACHMENT_DOWNLOAD_UPGRADE_MSG =
+  "The connected daemon does not support daemon-side attachment download. Upgrade or restart the omawarden daemon in Settings → Engine.";
+
 export function openAttachment(
   cipherId: string,
   attachmentId: string,
   mode: string,
   allowOversize = false,
 ): void {
+  if (!hasDaemonCapability("attachment_download")) {
+    notify(ATTACHMENT_DOWNLOAD_UPGRADE_MSG, "error");
+    return;
+  }
   if (!allowOversize && checkOversizeAttachment(cipherId, attachmentId, "preview", mode)) {
     return;
   }
@@ -2654,6 +2661,10 @@ export function saveAttachment(
   attachmentId: string,
   allowOversize = false,
 ): void {
+  if (!hasDaemonCapability("attachment_download")) {
+    notify(ATTACHMENT_DOWNLOAD_UPGRADE_MSG, "error");
+    return;
+  }
   if (!allowOversize && checkOversizeAttachment(cipherId, attachmentId, "download", "download")) {
     return;
   }
