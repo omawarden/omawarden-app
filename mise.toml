@@ -13,7 +13,7 @@
 # and `nsh` in sync with the version installed by CI (.github/workflows/*.yml).
 [tools]
 rust = "1.99.1"
-"github:longbridge/nsh" = "0.6.1"
+"github:longbridge/nsh" = "0.10.1"
 
 [tasks.run]
 description = "Run the app in the native development host"
@@ -23,9 +23,10 @@ run = "nsh run"
 description = "Run the app with hot reload"
 run = "nsh dev"
 
-# GPUI is a development/embedding backend in NSH 0.6.1, not a packaged target:
-# `nsh package` only ships the GTK 4 Linux runner. NSH installs the GPUI
-# component on first use; pre-add it with `nsh component add gpui` when offline.
+# GPUI is a development/embedding backend in NSH 0.10.1; `nsh package` writes
+# the GTK 4 Linux runner and (on a Mac) the AppKit macOS bundle, and neither
+# takes the GPUI backend. NSH installs the GPUI component on first use;
+# pre-add it with `nsh component add gpui` when offline.
 # This task previews the app as GPUI and GPUI Kit apps that embed it would draw it.
 [tasks.gpui]
 description = "Preview the app in the GPUI development host (not packaged)"
@@ -43,6 +44,37 @@ run = "nsh test"
 description = "Build the release bundle without packaging"
 run = "nsh build --release"
 
+[tasks.hooks]
+description = "Point git at the hooks in .githooks (once per clone)"
+run = "bash scripts/install_hooks.sh"
+
+# `mise run bump-engine <ref>`. Moves the pin, the lock file and (unless
+# --no-sibling) the sibling checkout; leaves the comment's prose to a human,
+# because it cannot know why a revision is worth pinning.
+[tasks.bump-engine]
+description = "Move the engine pin to a revision"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+bash scripts/bump_engine.sh "$@"
+'''
+
+[tasks.bump]
+description = "Bump Omawarden App version (Cargo.toml + nsh.json) and create a formal bump commit"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+bash scripts/bump_version.sh "$@"
+'''
+
+[tasks.bump-dev]
+description = "Bump Omawarden App version to a -dev pre-release cycle and create a bump(dev) commit"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+bash scripts/bump_version.sh --dev "$@"
+'''
+
 [tasks.package]
 description = "Package a release (TARGET defaults to linux, OUT to .nsh/out)"
 run = '''
@@ -52,7 +84,7 @@ nsh package --target "${TARGET:-linux}" --out "${OUT:-.nsh/out}" "$@"
 '''
 
 [tasks.release]
-description = "Check, test, then package the Linux release"
+description = "Check, test, then package the release (TARGET defaults to linux)"
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail

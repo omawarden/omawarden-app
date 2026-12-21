@@ -1,6 +1,7 @@
 import { Text, View } from "nsh";
+import { Input } from "nsh/base";
 import * as store from "../store/appStore";
-import { tint } from "../theme/palette";
+import { textOnTint, tint } from "../theme/palette";
 import { Icon } from "./Icon";
 import { ActionButton, Chip } from "./ui";
 
@@ -35,10 +36,30 @@ export function DependencyCheckView() {
     return `Daemon Source: ${mode} → ${source.resolvedPath}${suffix}${match}${note}`;
   };
 
-  // A package is green once it is there and red while it is missing; an
-  // optional one that is absent is a warning rather than a blocker.
-  const stateColor = (installed: boolean, required: boolean) =>
-    installed ? palette().success : required ? palette().danger : palette().warning;
+  // A package no install can provide is neither ready nor missing: it is
+  // unavailable on this host, and the row says why rather than suggesting an
+  // install that cannot help.
+  const stateColor = (installed: boolean, required: boolean, unsupported?: string | null) =>
+    unsupported
+      ? palette().muted
+      : installed
+        ? palette().success
+        : required
+          ? palette().danger
+          : palette().warning;
+
+  const stateLabel = (
+    installed: boolean,
+    unsupported?: string | null,
+    policyMissing?: boolean,
+  ) =>
+    unsupported
+      ? "— Unavailable"
+      : installed
+        ? "✓ Ready"
+        : policyMissing
+          ? "! Policy Missing"
+          : "✗ Missing";
 
   const installLabel = () => {
     const names = missing();
@@ -46,6 +67,24 @@ export function DependencyCheckView() {
       ? "✓ All Dependencies Installed"
       : `⚡ Install Missing Packages (${names.join(", ")})`;
   };
+
+  // macOS has no package manager the app may drive, so the action is absent
+  // rather than opening a terminal that cannot work.
+  const canInstall = () => status()?.installAvailable ?? false;
+
+  const keychain = () => status()?.keychainReadiness ?? null;
+  const keychainBlocked = () => {
+    const state = keychain()?.state;
+    return state === "locked" || state === "interactionNotAllowed";
+  };
+  const keychainLocked = () => keychain()?.state === "locked";
+  const keychainInteractionBlocked = () => keychain()?.state === "interactionNotAllowed";
+  const keychainTone = () => (keychainInteractionBlocked() ? palette().danger : palette().warning);
+  const keychainTitle = () =>
+    keychainInteractionBlocked()
+      ? "macOS Keychain Unavailable in Background Session"
+      : "macOS Keychain Locked";
+  const keychainBadge = () => (keychainInteractionBlocked() ? "✗ Blocked" : "! Locked");
 
   return (
     <View
@@ -70,10 +109,173 @@ export function DependencyCheckView() {
             <Chip label="Prerequisite Setup" color={palette().menu.selectedText} />
           </View>
           <Text style={{ color: palette().muted, fontSize: store.type().md }}>
-            Omawarden needs native Arch / AUR packages for background encryption, system keyring
-            session caching, and Wayland clipboard management.
+            Omawarden needs native packages for background encryption, system keyring session
+            caching, and clipboard management.
           </Text>
         </View>
+
+        <If when={keychainBlocked()}>
+          {() => (
+            <View
+              testID="keychain-readiness-card"
+              style={{
+                backgroundColor: tint(keychainTone(), palette().menu.background, 0.14),
+                borderColor: tint(keychainTone(), palette().menu.background, 0.45),
+                borderWidth: 1,
+                borderRadius: 8,
+                padding: 14,
+                gap: 10,
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+                <View
+                  style={{
+                    width: 10,
+                    height: 10,
+                    borderRadius: 5,
+                    backgroundColor: keychainTone(),
+                  }}
+                />
+                <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 8,
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: palette().menu.text,
+                        fontSize: store.type().lg,
+                        fontWeight: "bold",
+                      }}
+                    >
+                      {keychainTitle()}
+                    </Text>
+                    <Chip label="Required" color={palette().info} />
+                  </View>
+                  <Text
+                    testID="keychain-readiness-detail"
+                    style={{ color: palette().menu.text, fontSize: store.type().base }}
+                  >
+                    {keychain()?.detail ?? ""}
+                  </Text>
+                </View>
+                <View
+                  style={{
+                    backgroundColor: tint(keychainTone(), palette().menu.background, 0.18),
+                    borderColor: keychainTone(),
+                    borderWidth: 1,
+                    borderRadius: 999,
+                    paddingHorizontal: 10,
+                    paddingVertical: 3,
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: textOnTint(keychainTone(), palette().menu.background, 0.18),
+                      fontSize: store.type().sm,
+                      fontWeight: "bold",
+                    }}
+                  >
+                    {keychainBadge()}
+                  </Text>
+                </View>
+              </View>
+
+              <If when={keychainInteractionBlocked()}>
+                {() => (
+                  <View style={{ gap: 8 }}>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                      <Input
+                        testID="keychain-unlock-password"
+                        value={store.keychainUnlockPassword()}
+                        placeholder="macOS login password"
+                        masked
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        readonly={store.keychainUnlocking()}
+                        submitBehavior="submit"
+                        onChange={({ value }) => store.keychainUnlockPassword.set(value)}
+                        onSubmit={() => store.unlockMacosKeychainWithPassword()}
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          backgroundColor: palette().popups.background,
+                          borderColor: palette().popups.border,
+                          borderWidth: 1,
+                          borderRadius: 6,
+                          paddingHorizontal: 10,
+                          paddingVertical: 7,
+                          color: palette().popups.text,
+                          fontSize: store.type().base,
+                        }}
+                      />
+                      <ActionButton
+                        label={store.keychainUnlocking() ? "Unlocking…" : "Unlock Keychain"}
+                        testID="unlock-macos-keychain-password"
+                        tone="primary"
+                        disabled={store.keychainUnlocking()}
+                        onPress={store.unlockMacosKeychainWithPassword}
+                      />
+                    </View>
+                  </View>
+                )}
+              </If>
+
+              <If when={keychainInteractionBlocked() && Boolean(keychain()?.unlockCommand)}>
+                {() => (
+                  <View
+                    style={{
+                      backgroundColor: palette().popups.background,
+                      borderColor: palette().popups.border,
+                      borderWidth: 1,
+                      borderRadius: 6,
+                      paddingHorizontal: 12,
+                      paddingVertical: 8,
+                    }}
+                  >
+                    <Text
+                      testID="keychain-unlock-command"
+                      style={{
+                        color: palette().popups.text,
+                        fontSize: store.type().sm,
+                        fontWeight: "bold",
+                      }}
+                    >
+                      {keychain()?.unlockCommand ?? ""}
+                    </Text>
+                  </View>
+                )}
+              </If>
+
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <If when={keychainLocked()}>
+                  {() => (
+                    <ActionButton
+                      label={store.keychainUnlocking() ? "Unlocking Keychain…" : "Unlock Keychain"}
+                      testID="unlock-macos-keychain"
+                      tone="primary"
+                      disabled={store.keychainUnlocking()}
+                      onPress={store.unlockMacosKeychain}
+                    />
+                  )}
+                </If>
+                <If when={keychainInteractionBlocked() && Boolean(keychain()?.unlockCommand)}>
+                  {() => (
+                    <ActionButton
+                      label="Copy Command"
+                      testID="copy-keychain-unlock-command"
+                      onPress={store.copyKeychainUnlockCommand}
+                    />
+                  )}
+                </If>
+              </View>
+            </View>
+          )}
+        </If>
 
         <View style={{ gap: 10 }}>
           <Each of={packages()} key="index">
@@ -82,12 +284,12 @@ export function DependencyCheckView() {
                 testID={`dependency-${pkg().name}`}
                 style={{
                   backgroundColor: tint(
-                    stateColor(pkg().installed, pkg().required),
+                    stateColor(pkg().installed, pkg().required, pkg().unsupported),
                     palette().menu.background,
                     0.12,
                   ),
                   borderColor: tint(
-                    stateColor(pkg().installed, pkg().required),
+                    stateColor(pkg().installed, pkg().required, pkg().unsupported),
                     palette().menu.background,
                     0.4,
                   ),
@@ -102,7 +304,7 @@ export function DependencyCheckView() {
                       width: 10,
                       height: 10,
                       borderRadius: 5,
-                      backgroundColor: stateColor(pkg().installed, pkg().required),
+                      backgroundColor: stateColor(pkg().installed, pkg().required, pkg().unsupported),
                     }}
                   />
                   <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
@@ -135,6 +337,39 @@ export function DependencyCheckView() {
                     <Text style={{ color: palette().muted, fontSize: store.type().base }}>
                       {pkg().description}
                     </Text>
+                    {pkg().unsupported ? (
+                      <Text
+                        testID={`dependency-unsupported-${pkg().name}`}
+                        style={{ color: palette().muted, fontSize: store.type().sm }}
+                      >
+                        {pkg().unsupported}
+                      </Text>
+                    ) : null}
+                    {pkg().statusNote ? (
+                      <Text
+                        testID={`dependency-status-note-${pkg().name}`}
+                        style={{
+                          color: textOnTint(
+                            palette().warning,
+                            palette().menu.background,
+                            0.12,
+                          ),
+                          fontSize: store.type().sm,
+                        }}
+                      >
+                        {pkg().statusNote}
+                      </Text>
+                    ) : null}
+                    {pkg().canRegisterPolicy ? (
+                      <View style={{ alignSelf: "flex-start", marginTop: 4 }}>
+                        <ActionButton
+                          label="Register Polkit Policy"
+                          testID="register-polkit-policy"
+                          tone="primary"
+                          onPress={store.registerPolkitPolicy}
+                        />
+                      </View>
+                    ) : null}
                     {pkg().name === "omawarden" && status()?.daemonSource ? (
                       <Text
                         testID="dependency-daemon-source"
@@ -147,11 +382,11 @@ export function DependencyCheckView() {
                   <View
                     style={{
                       backgroundColor: tint(
-                        stateColor(pkg().installed, pkg().required),
+                        stateColor(pkg().installed, pkg().required, pkg().unsupported),
                         palette().menu.background,
                         0.18,
                       ),
-                      borderColor: stateColor(pkg().installed, pkg().required),
+                      borderColor: stateColor(pkg().installed, pkg().required, pkg().unsupported),
                       borderWidth: 1,
                       borderRadius: 999,
                       paddingHorizontal: 10,
@@ -160,12 +395,16 @@ export function DependencyCheckView() {
                   >
                     <Text
                       style={{
-                        color: stateColor(pkg().installed, pkg().required),
+                        color: textOnTint(
+                          stateColor(pkg().installed, pkg().required, pkg().unsupported),
+                          palette().menu.background,
+                          0.18,
+                        ),
                         fontSize: store.type().sm,
                         fontWeight: "bold",
                       }}
                     >
-                      {pkg().installed ? "✓ Ready" : "✗ Missing"}
+                      {stateLabel(pkg().installed, pkg().unsupported, pkg().policyMissing)}
                     </Text>
                   </View>
                 </View>
@@ -179,23 +418,27 @@ export function DependencyCheckView() {
             <View style={{ gap: 10 }}>
               <View style={{ flexDirection: "row", alignItems: "stretch", gap: 12 }}>
                 <ActionButton
-                  label="↻ Recheck"
+                  label="↻ Re-check"
                   testID="recheck-dependencies"
                   onPress={store.refreshDependencies}
                 />
-                <View style={{ flex: 1 }}>
-                  <ActionButton
-                    label={installLabel()}
-                    testID="install-dependencies"
-                    tone="primary"
-                    disabled={missing().length === 0}
-                    onPress={store.installMissingDependencies}
-                  />
-                </View>
+                <If when={canInstall()}>
+                  <View style={{ flex: 1 }}>
+                    <ActionButton
+                      label={installLabel()}
+                      testID="install-dependencies"
+                      tone="primary"
+                      disabled={missing().length === 0}
+                      onPress={store.installMissingDependencies}
+                    />
+                  </View>
+                </If>
               </View>
-              <Text style={{ color: palette().muted, fontSize: store.type().sm }}>
-                Installs in an Omarchy floating terminal through paru / yay / pacman.
-              </Text>
+              <If when={canInstall()}>
+                <Text style={{ color: palette().muted, fontSize: store.type().sm }}>
+                  Opens a terminal to install packages with pacman.
+                </Text>
+              </If>
             </View>
           )}
         </If>

@@ -68,7 +68,7 @@ The method tabs move to the centre (the plugin centres them), the field labels g
 
 ### Lock
 
-`Logged in as <email>` becomes the subtitle. Quick unlock renders **above** `Unlock Vault` and loses its hint line (the label already says what it does). The bottom row is right-aligned: `Log out from account` as a small text button, which expands in place into `Confirm Log Out` / `Cancel`, keeping the existing `logout`, `logout-confirm` and `logout-cancel` test IDs. The server URL line goes; the plugin does not show it here.
+The read-only server URL renders above `Logged in as <email>` in the header (no `Server` edit chip), a deliberate divergence from the plugin so the user can always verify which server a locked session belongs to before entering the master password. Quick unlock renders **above** `Unlock Vault` and loses its hint line (the label already says what it does). The bottom row is right-aligned: `Log out from account` as a small text button, which expands in place into `Confirm Log Out` / `Cancel`, keeping the existing `logout`, `logout-confirm` and `logout-cancel` test IDs.
 
 ### Dependency check
 
@@ -101,7 +101,7 @@ One seam: the app-level suite in `App.test.tsx`, where these screens already liv
 - **Dependency check** — the install button's label carries the state (`⚡ Install Missing Packages (libsecret)` / `✓ All Dependencies Installed`), `Continue` no longer exists, and a missing package still reaches `install-dependencies`.
 - **Server panel** — the chip opens it, `login-server-url` starts at the snapshot's URL, `Save & Apply` persists (assert via a following login attempt or the saved toast), and `Reset to Official` writes the official URL and hides the mTLS fields.
 - **mTLS** — the existing tests open the panel first; the toggle and both browse buttons still work, and the official server still hides the mTLS fields.
-- **Login / two-factor / lock** — the existing flow tests pass unchanged apart from the new entry points; the logout confirm test keeps its three test IDs.
+- **Login / two-factor / lock** — the existing flow tests pass unchanged apart from the new entry points; the lock screen shows the read-only server URL (`auth-server-url`) above `Logged in as <email>` without `login-server-chip`; the logout confirm test keeps its three test IDs.
 - **Login steps** — the second step hides the credentials and the server chip, Back restores the typed email and password and clears the step's error and code.
 
 ## Out of Scope

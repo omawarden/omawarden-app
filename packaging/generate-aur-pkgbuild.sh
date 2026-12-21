@@ -20,6 +20,10 @@ ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 DIST_DIR=${DIST_DIR:-"$ROOT_DIR/dist"}
 OUT_DIR=${OUT_DIR:-"$DIST_DIR/aur"}
 VERSION=${VERSION:-$(grep '^version = ' "$ROOT_DIR/Cargo.toml" | head -n 1 | cut -d'"' -f2)}
+# Normalize any `-dev` / `.dev` suffix from bump-dev cycles so pacman pkgver
+# stays hyphen-free and dev asset filenames never double-suffix `-dev-dev`.
+VERSION="${VERSION%%-dev*}"
+VERSION="${VERSION%%.dev*}"
 SHORT_SHA=${SHORT_SHA:-$(git -C "$ROOT_DIR" rev-parse --short HEAD)}
 # Pacman versions cannot contain hyphens, so the dev suffix uses dots.
 PKGVER=${PKGVER:-"${VERSION}.dev.${SHORT_SHA}"}
@@ -65,8 +69,11 @@ pkgdesc="Omawarden desktop app for Bitwarden/Vaultwarden (prebuilt development b
 arch=('x86_64' 'aarch64')
 url="https://github.com/$GITHUB_REPOSITORY"
 license=('MIT')
-depends=('gtk4' 'webkitgtk-6.0' 'libsecret' 'polkit' 'wl-clipboard' 'omawarden-bin')
-optdepends=('libfido2: WebAuthn / Passkey / FIDO2 security key support')
+depends=('gtk4' 'libsecret' 'wl-clipboard' 'omawarden-bin')
+optdepends=(
+  'libfido2: WebAuthn / Passkey / FIDO2 security key support'
+  'polkit: Quick Unlock with system authentication'
+)
 # The package was called omawarden-app-dev-bin before the rename. Naming the
 # old package in conflicts makes pacman replace it on upgrade instead of
 # failing with "exists in filesystem".

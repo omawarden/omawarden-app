@@ -1,35 +1,56 @@
 import { effect, keymap, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import * as store from "../store/appStore";
-import { windowBelowMinimum } from "../store/windowGate";
+import { windowTooShortForShell } from "../store/shellScroll";
 import { tint } from "../theme/palette";
 import { Icon, type IconName } from "./Icon";
 import { ModalShell } from "./ui";
 
 interface TypeOption {
-  cipherType: "login" | "note";
+  cipherType: store.TypePickerChoice;
   label: string;
   hint: string;
   key: string;
   icon: IconName;
 }
 
-const OPTIONS: TypeOption[] = [
-  {
+const TYPE_OPTIONS: Record<store.TypePickerChoice, TypeOption> = {
+  login: {
     cipherType: "login",
     label: "Login",
     hint: "A username, a password, and the websites it belongs to.",
     key: "L",
     icon: "key",
   },
-  {
+  note: {
     cipherType: "note",
     label: "Secure Note",
     hint: "A private note with no login fields.",
     key: "N",
     icon: "file-text",
   },
-];
+  card: {
+    cipherType: "card",
+    label: "Card",
+    hint: "A payment card with cardholder, number, expiry, and security code.",
+    key: "C",
+    icon: "credit-card",
+  },
+  identity: {
+    cipherType: "identity",
+    label: "Identity",
+    hint: "Personal contact details, identifiers, and address fields.",
+    key: "I",
+    icon: "user",
+  },
+  sshKey: {
+    cipherType: "sshKey",
+    label: "SSH Key",
+    hint: "Generate or import an SSH key pair.",
+    key: "S",
+    icon: "terminal",
+  },
+};
 
 /**
  * `Ctrl+N`'s "which kind?" step: a compact picker that answers the question
@@ -38,24 +59,24 @@ const OPTIONS: TypeOption[] = [
 export function TypePickerModal() {
   const palette = store.palette;
   const index = store.typePickerIndex;
-  const selected = () => OPTIONS[index()] ?? OPTIONS[0];
+  const options = () => store.typePickerChoices().map((choice) => TYPE_OPTIONS[choice]);
+  const selected = () => options()[index()] ?? options()[0];
 
   // The picker owns the keyboard while it is open: a single key chooses, the
   // arrows move, and Enter takes the highlighted row.
   effect(() => {
-    if (windowBelowMinimum()) {
+    if (windowTooShortForShell()) {
       return;
     }
-    return keymap.bind(
-      {
-        l: () => store.selectTypePicker("login"),
-        n: () => store.selectTypePicker("note"),
-        up: () => store.moveTypePicker(-1),
-        down: () => store.moveTypePicker(1),
-        enter: () => store.chooseTypePickerSelection(),
-      },
-      { when: "always" },
-    );
+    const bindings: Record<string, () => void> = {
+      up: () => store.moveTypePicker(-1),
+      down: () => store.moveTypePicker(1),
+      enter: () => store.chooseTypePickerSelection(),
+    };
+    for (const option of options()) {
+      bindings[option.key.toLowerCase()] = () => store.selectTypePicker(option.cipherType);
+    }
+    return keymap.bind(bindings, { when: "always" });
   });
 
   return (
@@ -66,7 +87,7 @@ export function TypePickerModal() {
       width={420}
       onClose={store.closeModal}
     >
-      <Each of={OPTIONS} key="index">
+      <Each of={options()} key="index">
         {(option, optionIndex) => (
           <TypeRow
             option={option()}

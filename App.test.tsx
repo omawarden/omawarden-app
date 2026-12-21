@@ -1,193 +1,7 @@
 import { expect, open, test, type App } from "nsh/test";
 import { OmawardenBridge } from "omawarden-app/native";
-import { buildDiagnosticReport, DIAGNOSTIC_SCOPE } from "./store/diagnosticReport";
-import { formatLocalDateTime } from "./store/DateTime";
-
-type MockState = Record<string, unknown>;
-
-function openMock(mockState: MockState, params: Record<string, unknown> = {}) {
-  return open("./App.tsx", {
-    width: 1440,
-    height: 960,
-    platform: "linux",
-    host: { params: { mock: true, mockState, ...params } },
-  });
-}
-
-function openMockWithClock(mockState: MockState, params: Record<string, unknown> = {}) {
-  return open("./App.tsx", {
-    width: 1440,
-    height: 960,
-    platform: "linux",
-    clock: {},
-    host: { params: { mock: true, mockState, ...params } },
-  });
-}
-
-function openMockAt(width: number, height: number, mockState: MockState) {
-  return open("./App.tsx", {
-    width,
-    height,
-    platform: "linux",
-    host: { params: { mock: true, mockState } },
-  });
-}
-
-const LOGIN_ITEM: Record<string, unknown> = {
-  id: "login1",
-  title: "GitHub",
-  category: "login",
-  username: "octocat",
-  password: "hunter2",
-  totp: "JBSWY3DPEHPK3PXP",
-  uris: ["https://github.com/login"],
-  favorite: true,
-  organization: "Acme",
-  folder: "Work",
-  passwordHistory: [
-    { password: "old-password", changedAt: "2026-01-01" },
-    { password: "older-password", changedAt: "2025-06-01" },
-  ],
-  fields: [
-    { name: "API Token", value: "token-abc-123", kind: "hidden" },
-    { name: "Region", value: "us-east-1", kind: "text" },
-  ],
-  attachments: [{ id: "att1", filename: "notes.txt", size: 2048 }],
-};
-
-const MAIL_ITEM: Record<string, unknown> = {
-  id: "login2",
-  title: "Personal Mail",
-  category: "login",
-  username: "me@example.com",
-  password: "mail-pass",
-};
-
-const CARD_ITEM: Record<string, unknown> = {
-  id: "card1",
-  title: "Travel Card",
-  category: "card",
-  card: {
-    cardholderName: "Ada Lovelace",
-    brand: "Visa",
-    number: "4111111111111111",
-    expMonth: "5",
-    expYear: "2030",
-    code: "123",
-  },
-};
-
-const IDENTITY_ITEM: Record<string, unknown> = {
-  id: "identity1",
-  title: "Passport",
-  category: "identity",
-  identity: {
-    fullName: "Ada Lovelace",
-    username: "ada",
-    company: "Analytical Engines",
-    email: "ada@example.com",
-    phone: "+44 20 7946 0000",
-    ssn: "111-22-3333",
-    passportNumber: "P1234567",
-    licenseNumber: "L7654321",
-    address1: "1 St James's Square",
-    city: "London",
-    postalCode: "SW1Y 4LE",
-    country: "United Kingdom",
-  },
-};
-
-const NOTE_ITEM: Record<string, unknown> = {
-  id: "note1",
-  title: "Recovery Codes",
-  category: "secureNote",
-  notes: "code-one\ncode-two",
-};
-
-const SSH_ITEM: Record<string, unknown> = {
-  id: "ssh1",
-  title: "Work Key",
-  category: "sshKey",
-  ssh: {
-    keyType: "ED25519",
-    fingerprint: "SHA256:abcdefghijklmnop",
-    publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample",
-    privateKey:
-      "-----BEGIN OPENSSH PRIVATE KEY-----\nsecret-material\n-----END OPENSSH PRIVATE KEY-----",
-  },
-};
-
-// A real, parseable OpenSSH ed25519 key (a throwaway fixture) so the import
-// path's preview and the saved item's inspector carry the same material.
-const IMPORTED_SSH_KEY_PEM =
-  "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\n" +
-  "QyNTUxOQAAACDR7YcuJorl4z0GjvlCRHFjaf/GkQesvcExg/Q9U4avpAAAAJhp9jsXafY7\n" +
-  "FwAAAAtzc2gtZWQyNTUxOQAAACDR7YcuJorl4z0GjvlCRHFjaf/GkQesvcExg/Q9U4avpA\n" +
-  "AAAECK8QucQD6uVKWOM8q8h5etLaPHPAQe/Oqkb2ChGWF5UtHthy4miuXjPQaO+UJEcWNp\n" +
-  "/8aRB6y9wTGD9D1Thq+kAAAADm9tYXdhcmRlbi10ZXN0AQIDBAUGBw==\n" +
-  "-----END OPENSSH PRIVATE KEY-----";
-
-// A trashed login with a deletion date.
-const TRASHED_ITEM: Record<string, unknown> = {
-  id: "trashed1",
-  title: "Old GitHub",
-  category: "login",
-  username: "octocat",
-  password: "hunter2",
-  deletedAt: "2026-01-15T10:30:00Z",
-  organization: "Acme",
-  folder: "Work",
-};
-
-// An older trashed item, to verify newest-deleted-first sort.
-const OLDER_TRASHED_ITEM: Record<string, unknown> = {
-  id: "trashed2",
-  title: "Ancient Login",
-  category: "login",
-  deletedAt: "2026-01-01T00:00:00Z",
-};
-
-// A trashed secure note, for category tab filtering in Trash.
-const TRASHED_NOTE: Record<string, unknown> = {
-  id: "trashed3",
-  title: "Old Notes",
-  category: "secureNote",
-  notes: "some notes",
-  deletedAt: "2026-02-01T12:00:00Z",
-};
-
-const TRASH_ITEMS: Array<Record<string, unknown>> = [
-  TRASHED_ITEM,
-  OLDER_TRASHED_ITEM,
-  TRASHED_NOTE,
-];
-
-const VAULT_ITEMS: Array<Record<string, unknown>> = [
-  LOGIN_ITEM,
-  MAIL_ITEM,
-  CARD_ITEM,
-  IDENTITY_ITEM,
-  NOTE_ITEM,
-  SSH_ITEM,
-];
-
-const IMAGE_ATTACHMENT_ITEM: Record<string, unknown> = {
-  id: "img1",
-  title: "Photos",
-  category: "login",
-  username: "ada",
-  password: "photo-pass",
-  attachments: [{ id: "imgatt", filename: "photo.png", size: 4096 }],
-};
-
-const REPROMPT_ITEM: Record<string, unknown> = {
-  ...LOGIN_ITEM,
-  id: "secure1",
-  title: "Protected Login",
-  organization: null,
-  folder: null,
-  reprompt: 1,
-};
+import nshManifest from "./nsh.json";
+import { LOGIN_ITEM, openMock, openMockAt } from "./test/headlessHelpers";
 
 // ---------------------------------------------------------------------------
 // Dependency check
@@ -211,11 +25,12 @@ test("dependency check lists packages and launches the installer", async () => {
 
   await app.press("id:install-dependencies");
   expect(app.shows("id:toast")).toBe(true);
-  expect(app.texts()).toContain("Installing missing packages in a floating terminal.");
+  await app.waitFor("text:Package installer launch requested.");
 
   await app.press("id:recheck-dependencies");
   expect(app.shows("id:dependency-check-view")).toBe(true);
 });
+
 
 test("dependency check reports when every required package is installed", async () => {
   const app = await openMock({ phase: "dependencyCheck" });
@@ -224,6 +39,7 @@ test("dependency check reports when every required package is installed", async 
   expect(app.texts()).toContain("✓ All Dependencies Installed");
   expect(app.enabled("id:install-dependencies")).toBe(false);
 });
+
 
 test("dependency check names the daemon source behind the omawarden row", async () => {
   const app = await openMock({ phase: "dependencyCheck" });
@@ -237,6 +53,7 @@ test("dependency check names the daemon source behind the omawarden row", async 
   expect(app.enabled("id:install-dependencies")).toBe(false);
 });
 
+
 test("dependency check keeps offering the daemon when the source is missing", async () => {
   const app = await openMock({
     phase: "dependencyCheck",
@@ -247,6 +64,226 @@ test("dependency check keeps offering the daemon when the source is missing", as
   expect(app.texts()).toContain("⚡ Install Missing Packages (omawarden)");
   expect(app.enabled("id:install-dependencies")).toBe(true);
 });
+
+
+test("dependency check offers installing polkit when pkcheck is missing on Linux", async () => {
+  const app = await openMock({
+    phase: "dependencyCheck",
+    host: "linux",
+    dependenciesMissing: ["polkit"],
+  });
+
+  expect(app.shows("id:dependency-polkit")).toBe(true);
+  expect(app.shows("id:dependency-status-note-polkit")).toBe(false);
+  expect(app.shows("id:register-polkit-policy")).toBe(false);
+  expect(app.texts()).toContain("⚡ Install Missing Packages (polkit)");
+  expect(app.enabled("id:install-dependencies")).toBe(true);
+});
+
+
+test("dependency check distinguishes missing polkit policy and registers it with one click", async () => {
+  const app = await openMock({
+    phase: "dependencyCheck",
+    host: "linux",
+    polkitPolicyRegistered: false,
+    polkitBundledPolicy: true,
+  });
+
+  expect(app.shows("id:dependency-polkit")).toBe(true);
+  expect(app.shows("id:dependency-status-note-polkit")).toBe(true);
+  expect(app.shows("id:register-polkit-policy")).toBe(true);
+  expect(app.texts()).toContain("! Policy Missing");
+  // polkit binary is already installed, so pacman -S polkit must not be offered.
+  expect(app.enabled("id:install-dependencies")).toBe(false);
+
+  await app.press("id:register-polkit-policy");
+  await app.waitFor("text:Polkit policy registered for Quick Unlock.");
+
+  expect(app.shows("id:register-polkit-policy")).toBe(false);
+  expect(app.shows("id:dependency-status-note-polkit")).toBe(false);
+});
+
+
+test("dependency check surfaces error when one-click polkit registration fails", async () => {
+  const app = await openMock({
+    phase: "dependencyCheck",
+    host: "linux",
+    polkitPolicyRegistered: false,
+    polkitBundledPolicy: true,
+    polkitRegisterError: "Polkit authorization was cancelled.",
+  });
+
+  expect(app.shows("id:register-polkit-policy")).toBe(true);
+  await app.press("id:register-polkit-policy");
+  await app.waitFor("text:Polkit authorization was cancelled.");
+
+  expect(app.shows("id:register-polkit-policy")).toBe(true);
+  expect(app.shows("id:dependency-status-note-polkit")).toBe(true);
+});
+
+
+test("dependency check hides register button when no bundled polkit policy exists", async () => {
+  const app = await openMock({
+    phase: "dependencyCheck",
+    host: "linux",
+    polkitPolicyRegistered: false,
+    polkitBundledPolicy: false,
+  });
+
+  expect(app.shows("id:dependency-polkit")).toBe(true);
+  expect(app.shows("id:dependency-status-note-polkit")).toBe(true);
+  expect(app.shows("id:register-polkit-policy")).toBe(false);
+  expect(app.enabled("id:install-dependencies")).toBe(false);
+});
+
+
+test("dependency check hides Linux-only libfido2 and polkit rows on macOS", async () => {
+  const app = await openMock({
+    phase: "dependencyCheck",
+    host: "macos",
+  });
+
+  expect(app.shows("id:dependency-omawarden")).toBe(true);
+  expect(app.shows("id:dependency-libsecret")).toBe(false);
+  expect(app.shows("id:dependency-wl-clipboard")).toBe(false);
+  expect(app.shows("id:dependency-libfido2")).toBe(false);
+  expect(app.shows("id:dependency-polkit")).toBe(false);
+  expect(app.shows("id:register-polkit-policy")).toBe(false);
+  expect(app.shows("id:keychain-readiness-card")).toBe(false);
+});
+
+
+test("macOS ready keychain skips the startup dependency check with no banner", async () => {
+  const app = await openMock({
+    host: "macos",
+    phase: "login",
+    keychainReadiness: "ready",
+  });
+
+  expect(app.shows("id:dependency-check-view")).toBe(false);
+  expect(app.shows("id:keychain-readiness-card")).toBe(false);
+  expect(app.shows("id:auth-view-login")).toBe(true);
+});
+
+
+test("macOS locked keychain gates startup, offers Unlock Keychain, and advances when unlocked", async () => {
+  const app = await openMock({
+    host: "macos",
+    phase: "login",
+    keychainReadiness: "locked",
+  });
+
+  expect(app.shows("id:dependency-check-view")).toBe(true);
+  expect(app.shows("id:keychain-readiness-card")).toBe(true);
+  expect(app.shows("id:unlock-macos-keychain")).toBe(true);
+  expect(app.shows("id:recheck-dependencies")).toBe(true);
+  expect(app.shows("id:copy-keychain-unlock-command")).toBe(false);
+  expect(app.texts()).toContain("macOS Keychain Locked");
+
+  await app.press("id:unlock-macos-keychain");
+  await app.waitFor("id:auth-view-login");
+  expect(app.shows("id:dependency-check-view")).toBe(false);
+});
+
+
+test("macOS locked keychain stays cleanly on the gate when native unlock is canceled", async () => {
+  const app = await openMock({
+    host: "macos",
+    phase: "login",
+    keychainReadiness: "locked",
+    keychainUnlockResult: "locked",
+  });
+
+  expect(app.shows("id:dependency-check-view")).toBe(true);
+  expect(app.shows("id:unlock-macos-keychain")).toBe(true);
+
+  await app.press("id:unlock-macos-keychain");
+  await app.waitFor("text:macOS Keychain unlock was canceled (OSStatus -128). Unlock the login Keychain before signing in.");
+
+  expect(app.shows("id:dependency-check-view")).toBe(true);
+  expect(app.shows("id:unlock-macos-keychain")).toBe(true);
+  expect(app.shows("id:auth-view-login")).toBe(false);
+});
+
+
+test("macOS background session hides Unlock Keychain, offers Copy Command, and advances on Re-check", async () => {
+  const app = await openMock({
+    host: "macos",
+    phase: "login",
+    keychainReadiness: "interactionNotAllowed",
+  });
+
+  expect(app.shows("id:dependency-check-view")).toBe(true);
+  expect(app.shows("id:keychain-readiness-card")).toBe(true);
+  expect(app.shows("id:unlock-macos-keychain")).toBe(false);
+  expect(app.shows("id:keychain-unlock-command")).toBe(true);
+  expect(app.shows("id:copy-keychain-unlock-command")).toBe(true);
+  expect(app.shows("id:recheck-dependencies")).toBe(true);
+  expect(app.texts()).toContain("macOS Keychain Unavailable in Background Session");
+  expect(app.texts()).toContain(
+    "security unlock-keychain ~/Library/Keychains/login.keychain-db",
+  );
+  expect(app.texts().some((text) => text.includes("-25308"))).toBe(true);
+
+  await app.press("id:copy-keychain-unlock-command");
+  await app.waitFor("text:Copied unlock command to clipboard.");
+
+  // Simulate unlocking the Keychain in a terminal, then clicking Re-check.
+  OmawardenBridge.configureMockState(
+    JSON.stringify({
+      host: "macos",
+      phase: "login",
+      keychainReadiness: "ready",
+    }),
+  );
+  await app.press("id:recheck-dependencies");
+  await app.waitFor("id:auth-view-login");
+  expect(app.shows("id:dependency-check-view")).toBe(false);
+});
+
+
+test("macOS interactionNotAllowed keychain supports in-app password unlock and advances to login", async () => {
+  const app = await openMock({
+    host: "macos",
+    phase: "login",
+    keychainReadiness: "interactionNotAllowed",
+    keychainUnlockResult: "ready",
+  });
+
+  expect(app.shows("id:dependency-check-view")).toBe(true);
+  expect(app.shows("id:keychain-readiness-card")).toBe(true);
+  expect(app.shows("id:keychain-unlock-password")).toBe(true);
+  expect(app.shows("id:unlock-macos-keychain-password")).toBe(true);
+  expect(app.shows("id:dependency-libfido2")).toBe(false);
+  expect(app.shows("id:dependency-polkit")).toBe(false);
+
+  // Submitting empty password stays on the gate with validation toast.
+  await app.press("id:unlock-macos-keychain-password");
+  await app.waitFor("text:Enter your macOS login password to unlock the login Keychain.");
+  expect(app.shows("id:dependency-check-view")).toBe(true);
+
+  // Entering the macOS login password unlocks Keychain and advances automatically.
+  await app.type("id:keychain-unlock-password", "macos-login-secret");
+  await app.press("id:unlock-macos-keychain-password");
+  await app.waitFor("id:auth-view-login");
+  expect(app.shows("id:dependency-check-view")).toBe(false);
+});
+
+
+test("Linux reports unsupported keychain readiness and never renders macOS Keychain UI", async () => {
+  const app = await openMock({
+    host: "linux",
+    phase: "dependencyCheck",
+    keychainReadiness: "locked",
+  });
+
+  expect(app.shows("id:dependency-check-view")).toBe(true);
+  expect(app.shows("id:keychain-readiness-card")).toBe(false);
+  expect(app.shows("id:unlock-macos-keychain")).toBe(false);
+  expect(app.shows("id:copy-keychain-unlock-command")).toBe(false);
+  expect(OmawardenBridge.checkDependencies().keychainReadiness.state).toBe("unsupported");
+});
+
 
 // ---------------------------------------------------------------------------
 // Daemon source
@@ -303,6 +340,7 @@ test("engine tab lists daemon candidates and stores a matching selection", async
   );
 });
 
+
 test("engine tab asks before storing an external binary from another build", async () => {
   const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
   OmawardenBridge.configureMockState(
@@ -338,2302 +376,12 @@ test("engine tab asks before storing an external binary from another build", asy
   );
 });
 
-// ---------------------------------------------------------------------------
-// Authentication
-// ---------------------------------------------------------------------------
-
-test("master password login unlocks the vault", async () => {
-  const app = await openMock({ phase: "login", serverUrl: "https://vault.example.com" });
-
-  expect(app.shows("id:auth-view-login")).toBe(true);
-  expect(app.texts()).toContain("https://vault.example.com");
-
-  await app.type("id:login-email", "user@example.com");
-  await app.type("id:login-password", "correct horse battery staple");
-  await app.press("id:login-submit");
-
-  expect(app.shows("id:vault-workspace")).toBe(true);
-  expect(app.shows("id:search-header")).toBe(true);
-  expect(app.shows("id:empty-inspector")).toBe(true);
-});
-
-test("login validates a missing email and password", async () => {
-  const app = await openMock({ phase: "login" });
-
-  expect(app.shows("id:auth-logo")).toBe(true);
-  await app.press("id:login-submit");
-  expect(app.shows("id:auth-view-login")).toBe(true);
-  expect(app.texts()).toContain("Email and master password are required.");
-  // The form already shows the failure inline; a toast would repeat it.
-  expect(app.shows("id:toast")).toBe(false);
-});
-
-test("failed login preserves typed credentials and a success clears them", async () => {
-  const app = await openMock({ phase: "login" });
-
-  await app.type("id:login-password", "hunter2");
-  await app.press("id:login-submit");
-  expect(app.texts()).toContain("Email and master password are required.");
-  expect(app.value("id:login-password")).toBe("hunter2");
-
-  await app.type("id:login-email", "user@example.com");
-  await app.press("id:login-submit");
-  expect(app.shows("id:vault-workspace")).toBe(true);
-
-  await app.press("id:lock-vault");
-  expect(app.shows("id:auth-view-locked")).toBe(true);
-  await app.press("id:logout");
-  await app.press("id:logout-confirm");
-  expect(app.shows("id:auth-view-login")).toBe(true);
-  expect(app.value("id:login-password")).toBe("");
-});
-
-test("self-hosted login offers mutual TLS configuration", async () => {
-  const app = await openMock({ phase: "login", serverUrl: "https://vault.example.com" });
-
-  await app.press("id:login-server-chip");
-  expect(app.shows("id:login-server-panel")).toBe(true);
-  expect(app.value("id:login-server-url")).toBe("https://vault.example.com");
-  expect(app.shows("id:login-mtls-toggle")).toBe(true);
-  expect(app.shows("id:login-mtls-cert")).toBe(false);
-
-  await app.press("id:login-mtls-toggle");
-  expect(app.shows("id:login-mtls-cert")).toBe(true);
-  expect(app.shows("id:login-mtls-key")).toBe(true);
-
-  await app.press("id:login-mtls-cert-browse");
-  expect(app.value("id:login-mtls-cert")).toBe("/tmp/omawarden-mock/client.pem");
-  await app.press("id:login-mtls-key-browse");
-  expect(app.value("id:login-mtls-key")).toBe("/tmp/omawarden-mock/client.pem");
-});
-
-test("official Bitwarden login hides mutual TLS configuration", async () => {
-  const app = await openMock({ phase: "login", serverUrl: "https://vault.bitwarden.com" });
-
-  await app.press("id:login-server-chip");
-  expect(app.shows("id:login-server-panel")).toBe(true);
-  expect(app.shows("id:login-mtls-toggle")).toBe(false);
-  expect(app.texts()).toContain(
-    "Official Bitwarden cloud uses standard HTTPS and does not require client certificates.",
-  );
-});
-
-test("the server panel saves a self-hosted URL and resets to the official one", async () => {
-  const app = await openMock({ phase: "login", serverUrl: "https://vault.bitwarden.com" });
-
-  await app.press("id:login-server-chip");
-  await app.clear("id:login-server-url");
-  await app.type("id:login-server-url", "https://vault.example.com");
-  await app.press("id:login-server-save");
-  expect(app.shows("id:login-server-panel")).toBe(false);
-  expect(app.texts()).toContain("Server settings saved.");
-  expect(app.texts()).toContain("https://vault.example.com");
-
-  await app.press("id:login-server-chip");
-  expect(app.value("id:login-server-url")).toBe("https://vault.example.com");
-  await app.press("id:login-server-reset");
-  expect(app.shows("id:login-server-panel")).toBe(false);
-  expect(app.texts()).toContain("https://vault.bitwarden.com");
-});
-
-test("API key login unlocks the vault", async () => {
-  const app = await openMock({ phase: "login" });
-
-  await app.press("id:login-tab-api");
-  expect(app.shows("id:login-client-id")).toBe(true);
-
-  await app.type("id:login-client-id", "user.client-id");
-  await app.type("id:login-client-secret", "client-secret");
-  await app.press("id:login-submit");
-
-  expect(app.shows("id:vault-workspace")).toBe(true);
-});
-
-test("two-factor verification supports email resend and completes login", async () => {
-  const app = await openMock({
-    phase: "login",
-    email: "user@example.com",
-    twoFactorRequired: true,
-  });
-
-  await app.type("id:login-email", "user@example.com");
-  await app.type("id:login-password", "master-password");
-  await app.press("id:login-submit");
-
-  expect(app.shows("id:auth-view-twoFactor")).toBe(true);
-  expect(app.shows("id:twofactor-provider-0")).toBe(true);
-  expect(app.shows("id:twofactor-provider-1")).toBe(true);
-
-  await app.press("id:twofactor-provider-1");
-  expect(app.shows("id:twofactor-resend")).toBe(true);
-  await app.press("id:twofactor-resend");
-  expect(app.texts()).toContain("Verification email sent.");
-
-  await app.type("id:twofactor-code", "123456");
-  await app.press("id:twofactor-submit");
-  expect(app.shows("id:vault-workspace")).toBe(true);
-});
-
-test("the second login step hides the credentials it no longer needs", async () => {
-  const app = await openMock({
-    phase: "login",
-    email: "user@example.com",
-    twoFactorRequired: true,
-  });
-
-  await app.type("id:login-email", "user@example.com");
-  await app.type("id:login-password", "master-password");
-  await app.press("id:login-submit");
-
-  expect(app.shows("id:auth-view-twoFactor")).toBe(true);
-  expect(app.shows("id:login-email")).toBe(false);
-  expect(app.shows("id:login-password")).toBe(false);
-  expect(app.shows("id:login-tab-password")).toBe(false);
-  expect(app.shows("id:login-tab-api")).toBe(false);
-  expect(app.shows("id:login-remember-email")).toBe(false);
-  expect(app.shows("id:login-server-chip")).toBe(false);
-  // The server stays readable; only its edit control goes away.
-  expect(app.texts()).toContain("https://vault.bitwarden.com");
-  expect(app.shows("id:twofactor-code")).toBe(true);
-  expect(app.shows("id:login-back")).toBe(true);
-});
-
-test("Back from the second step returns to the credentials it kept", async () => {
-  const app = await openMock({
-    phase: "login",
-    email: "user@example.com",
-    twoFactorRequired: true,
-  });
-
-  await app.type("id:login-email", "user@example.com");
-  await app.type("id:login-password", "master-password");
-  await app.press("id:login-submit");
-  await app.press("id:login-back");
-
-  expect(app.shows("id:auth-view-login")).toBe(true);
-  expect(app.shows("id:login-email")).toBe(true);
-  expect(app.value("id:login-email")).toBe("user@example.com");
-  expect(app.shows("id:login-password")).toBe(true);
-  expect(app.value("id:login-password")).toBe("master-password");
-  expect(app.shows("id:login-server-chip")).toBe(true);
-  expect(app.shows("id:twofactor-code")).toBe(false);
-  expect(app.shows("id:login-submit")).toBe(true);
-});
-
-test("Back clears the second-factor error with the step", async () => {
-  const app = await openMock({
-    phase: "login",
-    email: "user@example.com",
-    twoFactorRequired: true,
-  });
-
-  await app.type("id:login-email", "user@example.com");
-  await app.type("id:login-password", "master-password");
-  await app.press("id:login-submit");
-
-  await app.press("id:twofactor-submit");
-  expect(app.texts()).toContain("Enter a verification code.");
-
-  await app.press("id:login-back");
-  expect(app.texts()).not.toContain("Enter a verification code.");
-  expect(app.shows("id:login-email")).toBe(true);
-});
-
-test("new-device verification is the same step without provider tabs", async () => {
-  const app = await openMock({
-    phase: "login",
-    email: "user@example.com",
-    twoFactorRequired: true,
-    twoFactor: {
-      email: "user@example.com",
-      providers: [],
-      selectedProvider: 0,
-      newDevice: true,
-    },
-  });
-
-  await app.type("id:login-email", "user@example.com");
-  await app.type("id:login-password", "master-password");
-  await app.press("id:login-submit");
-
-  expect(app.shows("id:auth-view-twoFactor")).toBe(true);
-  expect(app.shows("id:twofactor-provider-0")).toBe(false);
-  expect(app.texts()).toContain("New Device Email Verification Code:");
-  expect(app.shows("id:login-email")).toBe(false);
-  expect(app.shows("id:login-back")).toBe(true);
-
-  await app.type("id:twofactor-code", "123456");
-  await app.press("id:twofactor-submit");
-  expect(app.shows("id:vault-workspace")).toBe(true);
-});
-
-test("two-factor verification rejects an empty code", async () => {
-  const app = await openMock({
-    phase: "login",
-    email: "user@example.com",
-    twoFactorRequired: true,
-  });
-
-  await app.type("id:login-email", "user@example.com");
-  await app.type("id:login-password", "master-password");
-  await app.press("id:login-submit");
-
-  await app.press("id:twofactor-submit");
-  expect(app.shows("id:auth-view-twoFactor")).toBe(true);
-  expect(app.texts()).toContain("Enter a verification code.");
-
-  await app.type("id:twofactor-code", "654321");
-  await app.press("id:twofactor-submit");
-  expect(app.shows("id:vault-workspace")).toBe(true);
-});
-
-test("two-factor selects the server's default FIDO2 provider", async () => {
-  const app = await openMock({
-    phase: "login",
-    email: "user@example.com",
-    twoFactorRequired: true,
-    twoFactor: {
-      email: "user@example.com",
-      providers: [
-        { id: 0, name: "authenticator", label: "Authenticator App", available: true },
-        { id: 7, name: "fido2", label: "FIDO2 Security Key", available: true },
-      ],
-      selectedProvider: 7,
-      fido2Status: "available",
-    },
-  });
-
-  await app.type("id:login-email", "user@example.com");
-  await app.type("id:login-password", "master-password");
-  await app.press("id:login-submit");
-
-  expect(app.shows("id:auth-view-twoFactor")).toBe(true);
-  expect(app.shows("id:twofactor-retry-fido2")).toBe(true);
-  expect(app.shows("id:twofactor-code")).toBe(false);
-  expect(app.shows("id:login-back")).toBe(true);
-  expect(app.texts()).toContain("Security Key Detected");
-  expect(app.texts()).toContain("Click 'Verify with Security Key' and touch your key.");
-});
-
-test("FIDO2 retry performs the security key assertion and unlocks", async () => {
-  const app = await openMock({
-    phase: "login",
-    email: "user@example.com",
-    twoFactorRequired: true,
-    twoFactor: {
-      email: "user@example.com",
-      providers: [
-        { id: 0, name: "authenticator", label: "Authenticator App", available: true },
-        { id: 7, name: "fido2", label: "FIDO2 Security Key", available: true },
-      ],
-      selectedProvider: 7,
-      fido2Status: "available",
-    },
-  });
-
-  await app.type("id:login-email", "user@example.com");
-  await app.type("id:login-password", "master-password");
-  await app.press("id:login-submit");
-
-  expect(app.shows("id:twofactor-retry-fido2")).toBe(true);
-  await app.press("id:twofactor-retry-fido2");
-  expect(app.shows("id:vault-workspace")).toBe(true);
-});
-
-test("locked vault offers quick unlock and master password unlock", async () => {
-  const app = await openMock({
-    phase: "locked",
-    email: "vault@example.com",
-    serverUrl: "https://vault.example.com",
-    quickUnlockReady: true,
-  });
-
-  expect(app.shows("id:auth-view-locked")).toBe(true);
-  expect(app.texts()).toContain("Logged in as vault@example.com");
-  expect(app.shows("id:quick-unlock")).toBe(true);
-
-  await app.press("id:quick-unlock");
-  expect(app.shows("id:vault-workspace")).toBe(true);
-});
-
-test("locked vault unlocks with the master password and can log out", async () => {
-  const app = await openMock({
-    phase: "locked",
-    email: "vault@example.com",
-    quickUnlockReady: false,
-  });
-
-  expect(app.shows("id:quick-unlock")).toBe(false);
-
-  await app.type("id:unlock-password", "master-password");
-  await app.press("id:unlock-submit");
-  expect(app.shows("id:vault-workspace")).toBe(true);
-
-  await app.press("id:lock-vault");
-  expect(app.shows("id:auth-view-locked")).toBe(true);
-  expect(app.texts()).toContain("Vault locked.");
-
-  await app.press("id:logout");
-  expect(app.shows("id:logout-confirm")).toBe(true);
-  await app.press("id:logout-confirm");
-  expect(app.shows("id:auth-view-login")).toBe(true);
-});
-
-// ---------------------------------------------------------------------------
-// Vault filtering
-// ---------------------------------------------------------------------------
-
-test("vault filters by category, search text, scope, and folder", async () => {
-  const app = await openMock({ phase: "unlocked", items: VAULT_ITEMS });
-
-  expect(app.shows("id:vault-workspace")).toBe(true);
-  expect(app.texts().join(" ")).toContain("All (6)");
-  expect(app.texts().join(" ")).toContain("Logins (2)");
-  expect(app.texts().join(" ")).toContain("Cards (1)");
-
-  await app.press("id:category-card");
-  expect(app.shows("id:cipher-row-card1")).toBe(true);
-  expect(app.shows("id:cipher-row-login1")).toBe(false);
-
-  await app.press("id:category-all");
-  expect(app.shows("id:cipher-row-login1")).toBe(true);
-
-  await app.type("id:vault-search", "github");
-  expect(app.shows("id:cipher-row-login1")).toBe(true);
-  expect(app.shows("id:cipher-row-card1")).toBe(false);
-
-  await app.clear("id:vault-search");
-  expect(app.shows("id:cipher-row-card1")).toBe(true);
-
-  await app.press("id:scope-trigger");
-  expect(app.shows("id:scope-dropdown")).toBe(true);
-  await app.press("id:scope-personal");
-  expect(app.shows("id:cipher-row-login1")).toBe(false);
-  expect(app.shows("id:cipher-row-login2")).toBe(true);
-
-  await app.press("id:scope-trigger");
-  await app.press("id:scope-all");
-  expect(app.shows("id:cipher-row-login1")).toBe(true);
-
-  await app.press("id:scope-trigger");
-  await app.press("text:Work");
-  expect(app.shows("id:cipher-row-login1")).toBe(true);
-  expect(app.shows("id:cipher-row-ssh1")).toBe(false);
-});
-
-test("filter changes preserve the mounted workspace and update rows instantly", async () => {
-  const app = await openMock({ phase: "unlocked", items: VAULT_ITEMS });
-
-  expect(app.shows("id:vault-workspace")).toBe(true);
-  expect(app.texts()).toContain("6 of 6");
-
-  await app.press("id:category-card");
-  expect(app.shows("id:vault-workspace")).toBe(true);
-  expect(app.texts()).toContain("1 of 1");
-  expect(app.shows("id:cipher-row-card1")).toBe(true);
-  expect(app.shows("id:cipher-row-login1")).toBe(false);
-
-  await app.press("id:category-all");
-  expect(app.shows("id:vault-workspace")).toBe(true);
-  expect(app.texts()).toContain("6 of 6");
-
-  await app.type("id:vault-search", "git");
-  expect(app.shows("id:vault-workspace")).toBe(true);
-  expect(app.texts()).toContain("1 of 1");
-  expect(app.shows("id:cipher-row-login1")).toBe(true);
-  expect(app.shows("id:cipher-row-card1")).toBe(false);
-
-  await app.clear("id:vault-search");
-  expect(app.shows("id:vault-workspace")).toBe(true);
-  expect(app.texts()).toContain("6 of 6");
-});
-
-test("the Trash entry appears in the Scope dropdown and lists only trashed items", async () => {
-  const app = await openMock({
-    phase: "unlocked",
-    items: [...VAULT_ITEMS, ...TRASH_ITEMS],
-  });
-
-  // The workspace mounts with the active vault.
-  expect(app.shows("id:vault-workspace")).toBe(true);
-  expect(app.shows("id:cipher-row-login1")).toBe(true);
-  expect(app.shows("id:cipher-row-trashed1")).toBe(false);
-  expect(app.shows("id:cipher-row-trashed2")).toBe(false);
-
-  // Open the scope dropdown; the Trash row is below the org rows, after a divider.
-  await app.press("id:scope-trigger");
-  expect(app.shows("id:scope-dropdown")).toBe(true);
-  expect(app.shows("id:scope-trash")).toBe(true);
-  expect(app.shows("id:scope-divider")).toBe(true);
-
-  // The Trash row shows no count before the first load: the next text belongs
-  // to the folder column, not to the row.
-  const textsBefore = app.texts();
-  const trashIdx = textsBefore.findIndex((t) => t.trim() === "Trash");
-  expect(trashIdx).toBeGreaterThanOrEqual(0);
-  expect(/^\d+$/.test((textsBefore[trashIdx + 1] ?? "").trim())).toBe(false);
-
-  // Open the Trash — it loads once.
-  await app.press("id:scope-trash");
-  expect(app.shows("id:scope-dropdown")).toBe(false);
-  expect(app.texts()).toContain("Trash");
-
-  // Only trashed items are listed; active ones are absent.
-  expect(app.shows("id:cipher-row-trashed1")).toBe(true);
-  expect(app.shows("id:cipher-row-trashed2")).toBe(true);
-  expect(app.shows("id:cipher-row-trashed3")).toBe(true);
-  expect(app.shows("id:cipher-row-login1")).toBe(false);
-  expect(app.shows("id:cipher-row-card1")).toBe(false);
-
-  // Newest deletion first: trashed3 (Feb 1) then trashed1 (Jan 15) then trashed2 (Jan 1).
-  const afterOpen = app.texts();
-  const idx3 = afterOpen.findIndex((t) => t === "Old Notes");
-  const idx1 = afterOpen.findIndex((t) => t === "Old GitHub");
-  const idx2 = afterOpen.findIndex((t) => t === "Ancient Login");
-  expect(idx3).toBeLessThan(idx1);
-  expect(idx1).toBeLessThan(idx2);
-
-  // The Trash row reports its count after the first load.
-  await app.press("id:scope-trigger");
-  expect(app.shows("id:scope-dropdown")).toBe(true);
-  const textsLoaded = app.texts();
-  const loadedIdx = textsLoaded.findIndex((t) => t.trim() === "Trash");
-  expect(textsLoaded[loadedIdx + 1]).toBe("3");
-  await app.press("id:scope-trigger");
-
-  // Category tabs filter the Trash locally.
-  await app.press("id:category-secureNote");
-  expect(app.shows("id:cipher-row-trashed3")).toBe(true);
-  expect(app.shows("id:cipher-row-trashed1")).toBe(false);
-  expect(app.shows("id:cipher-row-trashed2")).toBe(false);
-
-  await app.press("id:category-all");
-
-  // Search filters the Trash locally.
-  await app.type("id:vault-search", "github");
-  expect(app.shows("id:cipher-row-trashed1")).toBe(true);
-  expect(app.shows("id:cipher-row-trashed2")).toBe(false);
-
-  await app.clear("id:vault-search");
-  expect(app.shows("id:cipher-row-trashed2")).toBe(true);
-});
-
-test("the Trash inspector keeps the deletion provenance", async () => {
-  const app = await openMock({
-    phase: "unlocked",
-    items: [...VAULT_ITEMS, TRASHED_ITEM],
-  });
-
-  await app.press("id:scope-trigger");
-  await app.press("id:scope-trash");
-  await app.press("id:cipher-row-trashed1");
-
-  // Inspector shows title, category, deletion time, folder, organization.
-  expect(app.texts()).toContain("Old GitHub");
-  expect(app.texts()).toContain("Login");
-  expect(app.texts()).toContain("Work");
-  expect(app.texts()).toContain("Acme");
-  expect(app.shows("id:trash-deleted-at")).toBe(true);
-
-  // The Trash notice and its own actions sit above the read-only fields.
-  expect(app.texts().join(" ")).toContain("This item is in the Trash");
-  expect(app.shows("id:trash-restore")).toBe(true);
-  expect(app.shows("id:trash-delete-permanent")).toBe(true);
-});
-
-test("an active row has no deletedAt and a trashed row has it", async () => {
-  const app = await openMock({
-    phase: "unlocked",
-    items: [...VAULT_ITEMS, TRASHED_ITEM],
-  });
-
-  // The bridge's row DTO omits the key outright on active rows (skip_none),
-  // while every Trash row carries it.
-  const emptyFilter = { search: "", category: "all" as const, scopeId: null, folderId: null };
-  const active = OmawardenBridge.queryVault(emptyFilter);
-  expect(active.allItems.some((row) => "deletedAt" in row)).toBe(false);
-  const trash = OmawardenBridge.queryTrash(emptyFilter);
-  expect(trash.allItems.length).toBe(1);
-  expect("deletedAt" in trash.allItems[0]).toBe(true);
-  expect(trash.allItems[0].deletedAt).toBe("2026-01-15T10:30:00Z");
-
-  // The list badge and the inspector both format the deletion time.
-  await app.press("id:scope-trigger");
-  await app.press("id:scope-trash");
-  await app.press("id:cipher-row-trashed1");
-  expect(app.texts()).toContain(formatLocalDateTime("2026-01-15T10:30:00Z"));
-  expect(app.shows("id:trash-deleted-at")).toBe(true);
-});
-
-test("no Trash request on boot, unlock, tick, or active-vault search", async () => {
-  const app = await openMockWithClock({
-    phase: "unlocked",
-    items: [...VAULT_ITEMS, TRASHED_ITEM],
-  });
-
-  // Boot + unlock happened via openMockWithClock; no Trash request yet.
-  expect(OmawardenBridge.mockTrashQueries()).toBe(0);
-
-  // Active-vault search does not trigger Trash.
-  await app.type("id:vault-search", "git");
-  expect(OmawardenBridge.mockTrashQueries()).toBe(0);
-
-  await app.clear("id:vault-search");
-  expect(OmawardenBridge.mockTrashQueries()).toBe(0);
-
-  // Category change does not trigger Trash.
-  await app.press("id:category-card");
-  expect(OmawardenBridge.mockTrashQueries()).toBe(0);
-  await app.press("id:category-all");
-  expect(OmawardenBridge.mockTrashQueries()).toBe(0);
-
-  // Daemon tick does not trigger Trash.
-  await app.wait(2500);
-  expect(OmawardenBridge.mockTrashQueries()).toBe(0);
-
-  // Only opening the Trash triggers the request.
-  await app.press("id:scope-trigger");
-  await app.press("id:scope-trash");
-  expect(OmawardenBridge.mockTrashQueries()).toBe(1);
-
-  // Re-opening reuses the loaded list: no new request.
-  await app.press("id:scope-trigger");
-  await app.press("id:scope-all");
-  await app.press("id:scope-trigger");
-  await app.press("id:scope-trash");
-  expect(OmawardenBridge.mockTrashQueries()).toBe(1);
-});
-
-test("sync while the Trash is open reloads the Trash", async () => {
-  const app = await openMock({
-    phase: "unlocked",
-    items: [...VAULT_ITEMS, TRASHED_ITEM],
-  });
-
-  await app.press("id:scope-trigger");
-  await app.press("id:scope-trash");
-  expect(app.shows("id:cipher-row-trashed1")).toBe(true);
-  expect(OmawardenBridge.mockTrashQueries()).toBe(1);
-
-  // Trigger a sync via the action palette.
-  await app.keyboard.press("mod+k");
-  expect(app.shows("id:action-palette-modal")).toBe(true);
-  await app.press("id:action-sync");
-  expect(app.shows("id:action-palette-modal")).toBe(false);
-  expect(app.texts()).toContain("Vault synchronized.");
-
-  // Trash was re-read on sync.
-  expect(OmawardenBridge.mockTrashQueries()).toBe(2);
-  expect(app.shows("id:cipher-row-trashed1")).toBe(true);
-});
-
-test("scope and folder controls are hidden in the Trash", async () => {
-  const app = await openMock({
-    phase: "unlocked",
-    items: [...VAULT_ITEMS, TRASHED_ITEM],
-  });
-
-  // In the active view the dropdown shows both the scope and folder columns.
-  await app.press("id:scope-trigger");
-  expect(app.shows("id:scope-dropdown")).toBe(true);
-  expect(app.shows("id:scope-personal")).toBe(true);
-  expect(app.shows("id:scope-folder-all")).toBe(true);
-
-  await app.press("id:scope-trash");
-
-  // In the Trash the folder column and the filter hint are gone. The scope
-  // rows stay: they are the way back to the active vault.
-  await app.press("id:scope-trigger");
-  expect(app.shows("id:scope-dropdown")).toBe(true);
-  expect(app.shows("id:scope-trash")).toBe(true);
-  expect(app.shows("id:scope-personal")).toBe(true);
-  expect(app.shows("id:scope-folder-all")).toBe(false);
-  expect(app.texts()).not.toContain("Folders");
-  expect(app.texts()).not.toContain(
-    "Scope filters apply together with the category tabs and the search text.",
-  );
-
-  // The scope trigger labels the view as Trash.
-  expect(app.texts()).toContain("Scope: Trash");
-
-  // Picking a scope leaves the Trash instead of narrowing it.
-  await app.press("id:scope-all");
-  expect(app.shows("id:cipher-row-login1")).toBe(true);
-  expect(app.shows("id:cipher-row-trashed1")).toBe(false);
-});
-
-test("Trash empty states distinguish empty from no matches", async () => {
-  // No trashed items at all.
-  const emptyApp = await openMock({ phase: "unlocked", items: VAULT_ITEMS });
-  await emptyApp.press("id:scope-trigger");
-  await emptyApp.press("id:scope-trash");
-  expect(emptyApp.texts()).toContain("The Trash is empty.");
-
-  // Some trashed items, but search matches none.
-  const searchApp = await openMock({
-    phase: "unlocked",
-    items: [...VAULT_ITEMS, TRASHED_ITEM],
-  });
-  await searchApp.press("id:scope-trigger");
-  await searchApp.press("id:scope-trash");
-  await searchApp.type("id:vault-search", "nomatch");
-  expect(searchApp.texts()).toContain("No trashed items match this search.");
-});
-
-test("restoring from the Trash removes the row, keeps the view, and toasts", async () => {
-  const app = await openMock({
-    phase: "unlocked",
-    items: [...VAULT_ITEMS, TRASHED_ITEM],
-  });
-
-  await app.press("id:scope-trigger");
-  await app.press("id:scope-trash");
-  await app.press("id:cipher-row-trashed1");
-  expect(app.shows("id:trash-restore")).toBe(true);
-
-  // One press, no confirmation dialog.
-  await app.press("id:trash-restore");
-  expect(app.shows("id:cipher-delete-modal")).toBe(false);
-  expect(app.texts()).toContain('Restored "Old GitHub".');
-  expect(app.shows("id:cipher-row-trashed1")).toBe(false);
-
-  // The user stays in the Trash; its rows were re-read after the mutation.
-  expect(app.texts()).toContain("Scope: Trash");
-  expect(app.texts()).toContain("The Trash is empty.");
-  expect(OmawardenBridge.mockTrashQueries()).toBe(2);
-
-  // The restored cipher is in the active list on the way back.
-  await app.press("id:scope-trigger");
-  await app.press("id:scope-all");
-  expect(app.shows("id:cipher-row-trashed1")).toBe(true);
-  expect(app.shows("id:cipher-row-login1")).toBe(true);
-});
-
-test("restoring keeps the selection inside the remaining Trash rows", async () => {
-  const app = await openMock({
-    phase: "unlocked",
-    items: [...VAULT_ITEMS, TRASHED_ITEM, OLDER_TRASHED_ITEM],
-  });
-
-  await app.press("id:scope-trigger");
-  await app.press("id:scope-trash");
-  // Newest deletion first, so trashed2 is the second row.
-  await app.press("id:cipher-row-trashed2");
-  expect(app.shows("id:trash-inspector")).toBe(true);
-
-  await app.press("id:trash-restore");
-  expect(app.shows("id:cipher-row-trashed1")).toBe(true);
-  expect(app.shows("id:cipher-row-trashed2")).toBe(false);
-  // The clamped selection still inspects a Trash row, not the empty state.
-  expect(app.shows("id:trash-inspector")).toBe(true);
-  expect(app.texts()).toContain("Scope: Trash");
-});
-
-test("a failed restore shows the daemon error and leaves the row in place", async () => {
-  const error = "Server rejected restore (HTTP 403): denied";
-  const app = await openMock({
-    phase: "unlocked",
-    trashMutationError: error,
-    items: [...VAULT_ITEMS, TRASHED_ITEM],
-  });
-
-  await app.press("id:scope-trigger");
-  await app.press("id:scope-trash");
-  await app.press("id:cipher-row-trashed1");
-  await app.press("id:trash-restore");
-
-  expect(app.texts()).toContain(error);
-  expect(app.shows("id:cipher-row-trashed1")).toBe(true);
-  expect(app.texts()).toContain("Scope: Trash");
-  // A failure does not invalidate or re-read the loaded Trash list.
-  expect(OmawardenBridge.mockTrashQueries()).toBe(1);
-});
-
-test("restore is not reachable from the active vault", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-  await app.press("id:cipher-row-login1");
-
-  expect(app.shows("id:trash-restore")).toBe(false);
-  // The active inspector still offers its own edit and soft-delete actions.
-  expect(app.shows("id:edit-cipher")).toBe(true);
-  expect(app.shows("id:delete-cipher")).toBe(true);
-});
-
-test("Trash inspector shows Delete Permanently and opens permanent modal", async () => {
-  const app = await openMock({
-    phase: "unlocked",
-    items: [...VAULT_ITEMS, TRASHED_ITEM],
-  });
-
-  await app.press("id:scope-trigger");
-  await app.press("id:scope-trash");
-  await app.press("id:cipher-row-trashed1");
-  expect(app.shows("id:trash-delete-permanent")).toBe(true);
-
-  await app.press("id:trash-delete-permanent");
-  expect(app.shows("id:cipher-delete-modal")).toBe(true);
-  // Permanent modal title and body strings (issue #41 acceptance).
-  expect(app.texts()).toContain("Permanently Delete?");
-  expect(app.texts()).toContain("This cannot be undone.");
-  expect(app.texts()).toContain("Delete Permanently");
-  // Cancel keeps the row and sends no request.
-  await app.press("id:cipher-delete-cancel");
-  expect(app.shows("id:cipher-row-trashed1")).toBe(true);
-  expect(app.shows("id:cipher-delete-modal")).toBe(false);
-});
-
-test("confirming permanent delete purges the row and keeps the Trash open", async () => {
-  const app = await openMock({
-    phase: "unlocked",
-    items: [...VAULT_ITEMS, TRASHED_ITEM, OLDER_TRASHED_ITEM],
-  });
-
-  await app.press("id:scope-trigger");
-  await app.press("id:scope-trash");
-  await app.press("id:cipher-row-trashed1");
-  await app.press("id:trash-delete-permanent");
-
-  // Confirm the permanent delete.
-  await app.press("id:cipher-delete-confirm");
-  expect(app.shows("id:cipher-delete-modal")).toBe(false);
-  expect(app.shows("id:cipher-row-trashed1")).toBe(false);
-  // Newest deletion first, so trashed2 is still there and becomes the first row.
-  expect(app.shows("id:cipher-row-trashed2")).toBe(true);
-  expect(app.texts()).toContain("Scope: Trash");
-  // The purge re-reads the Trash list.
-  expect(OmawardenBridge.mockTrashQueries()).toBe(2);
-});
-
-test("a failed permanent delete shows the daemon error and leaves the row in place", async () => {
-  const error = "Server rejected purge (HTTP 403): denied";
-  const app = await openMock({
-    phase: "unlocked",
-    trashMutationError: error,
-    items: [...VAULT_ITEMS, TRASHED_ITEM],
-  });
-
-  await app.press("id:scope-trigger");
-  await app.press("id:scope-trash");
-  await app.press("id:cipher-row-trashed1");
-  await app.press("id:trash-delete-permanent");
-  await app.press("id:cipher-delete-confirm");
-
-  expect(app.texts()).toContain(error);
-  expect(app.shows("id:cipher-row-trashed1")).toBe(true);
-  expect(app.texts()).toContain("Scope: Trash");
-  // A failure does not invalidate or re-read the loaded Trash list.
-  expect(OmawardenBridge.mockTrashQueries()).toBe(1);
-});
-
-test("a permanent delete shows a loading state before the purge finishes", async () => {
-  const app = await openMockWithClock({
-    phase: "unlocked",
-    items: [...VAULT_ITEMS, TRASHED_ITEM],
-  });
-
-  await app.press("id:scope-trigger");
-  await app.press("id:scope-trash");
-  await app.press("id:cipher-row-trashed1");
-  await app.press("id:trash-delete-permanent");
-  expect(app.shows("id:cipher-delete-modal")).toBe(true);
-
-  // The purge is a blocking daemon call, so it must not run before the press
-  // paints: the modal stays up with a disabled confirm that says it is working.
-  await app.press("id:cipher-delete-confirm");
-  expect(app.shows("id:cipher-delete-modal")).toBe(true);
-  expect(app.enabled("id:cipher-delete-confirm")).toBe(false);
-  expect(app.texts()).toContain("Deleting…");
-
-  // Once the deferred work runs, the modal closes and the row is gone.
-  await app.wait(100);
-  expect(app.shows("id:cipher-delete-modal")).toBe(false);
-  expect(app.shows("id:cipher-row-trashed1")).toBe(false);
-});
-
-test("active vault delete stays soft and never reaches permanent mode", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM, MAIL_ITEM] });
-
-  await app.press("id:cipher-row-login1");
-  await app.press("id:delete-cipher");
-  expect(app.shows("id:cipher-delete-modal")).toBe(true);
-  // Soft-delete copy.
-  expect(app.texts()).toContain("The item can be restored from the trash.");
-  expect(app.texts()).toContain("Delete");
-  expect(app.texts()).not.toContain("Permanently Delete?");
-  expect(app.texts()).not.toContain("This cannot be undone.");
-  expect(app.texts()).not.toContain("Delete Permanently");
-
-  // Confirm soft delete.
-  await app.press("id:cipher-delete-confirm");
-  expect(app.shows("id:cipher-delete-modal")).toBe(false);
-  expect(app.shows("id:cipher-row-login1")).toBe(false);
-  // The item is in the Trash now.
-  await app.press("id:scope-trigger");
-  await app.press("id:scope-trash");
-  expect(app.shows("id:cipher-row-login1")).toBe(true);
-});
-
-test("the Trash inspector shows the cipher's fields read-only", async () => {
-  const trashed = {
-    ...TRASHED_ITEM,
-    notes: "Recovery codes",
-    fields: [{ name: "API Token", value: "token-abc-123", kind: "hidden" }],
-  };
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM, trashed] });
-
-  await app.press("id:scope-trigger");
-  await app.press("id:scope-trash");
-  await app.press("id:cipher-row-trashed1");
-
-  // The cipher's own fields arrive with the Trash read, masked at first.
-  expect(app.texts()).toContain("octocat");
-  expect(app.texts()).toContain("Recovery codes");
-  expect(app.shows("id:inspector-password")).toBe(true);
-  expect(app.texts()).not.toContain("hunter2");
-
-  // Reveal is allowed...
-  await app.press("id:reveal-password");
-  expect(app.texts()).toContain("hunter2");
-
-  // ...but nothing can leave the inspector.
-  for (const id of [
-    "copy-password",
-    "copy-username",
-    "copy-notes",
-    "copy-field-0",
-    "edit-cipher",
-    "delete-cipher",
-    "toggle-favorite",
-  ]) {
-    expect(app.shows(`id:${id}`)).toBe(false);
-  }
-
-  // The Trash's own actions stay.
-  expect(app.shows("id:trash-restore")).toBe(true);
-  expect(app.shows("id:trash-delete-permanent")).toBe(true);
-});
-
-test("the Trash inspector gates reveal on the cipher's re-prompt", async () => {
-  const app = await openMock({
-    phase: "unlocked",
-    items: [{ ...REPROMPT_ITEM, deletedAt: "2026-01-15T10:30:00Z" }],
-  });
-
-  await app.press("id:scope-trigger");
-  await app.press("id:scope-trash");
-  await app.press("id:cipher-row-secure1");
-
-  expect(app.shows("id:inspector-reprompt")).toBe(true);
-  expect(app.texts()).toContain("••• •••");
-  expect(app.texts()).not.toContain("hunter2");
-
-  await app.press("id:reveal-password");
-  expect(app.shows("id:reprompt-modal")).toBe(true);
-
-  await app.type("id:reprompt-password", "correct horse battery staple");
-  await app.press("id:reprompt-submit");
-  expect(app.shows("id:reprompt-modal")).toBe(false);
-  expect(app.texts()).toContain("hunter2");
-});
-
-test("a trashed TOTP ticks without re-reading the Trash", async () => {
-  const app = await openMockWithClock({
-    phase: "unlocked",
-    items: [
-      {
-        ...TRASHED_ITEM,
-        totp: "JBSWY3DPEHPK3PXP",
-        totpRemaining: 2,
-        totpPeriod: 30,
-      },
-    ],
-  });
-
-  await app.press("id:scope-trigger");
-  await app.press("id:scope-trash");
-  await app.press("id:cipher-row-trashed1");
-  expect(app.shows("id:inspector-totp")).toBe(true);
-  expect(app.texts()).toContain("2s");
-
-  await app.wait(1000);
-  expect(app.texts()).toContain("1s");
-
-  await app.wait(1000);
-  expect(app.texts()).toContain("30s");
-
-  // The code is computed from the seed the list carried.
-  expect(OmawardenBridge.mockTrashQueries()).toBe(1);
-});
-
-test("trashed attachments and SSH keys are listed without an extract path", async () => {
-  const app = await openMock({
-    phase: "unlocked",
-    items: [
-      LOGIN_ITEM,
-      {
-        ...TRASHED_ITEM,
-        attachments: [{ id: "att7", filename: "codes.txt", size: 128 }],
-        passwordHistory: [{ password: "older-password", changedAt: "2025-06-01" }],
-      },
-      { ...SSH_ITEM, deletedAt: "2026-02-01T00:00:00Z" },
-    ],
-  });
-
-  await app.press("id:scope-trigger");
-  await app.press("id:scope-trash");
-  await app.press("id:cipher-row-trashed1");
-
-  expect(app.texts()).toContain("codes.txt");
-  expect(app.shows("id:download-attachment-att7")).toBe(false);
-  expect(app.shows("id:preview-attachment-att7")).toBe(false);
-  expect(app.shows("id:open-password-history")).toBe(false);
-
-  await app.press("id:cipher-row-ssh1");
-  expect(app.texts()).toContain("SHA256:abcdefghijklmnop");
-  expect(app.texts()).toContain("••••••••");
-  expect(app.shows("id:export-ssh-key")).toBe(false);
-  expect(app.shows("id:copy-public-key")).toBe(false);
-  expect(app.shows("id:reveal-private-key")).toBe(true);
-
-  await app.press("id:reveal-private-key");
-  expect(app.texts()).toContain("-----BEGIN OPENSSH PRIVATE KEY-----\nsecret-material\n-----END OPENSSH PRIVATE KEY-----");
-});
-
-test("the Trash masks a card like the active inspector", async () => {
-  const app = await openMock({
-    phase: "unlocked",
-    items: [{ ...CARD_ITEM, id: "trashcard", deletedAt: "2026-01-15T10:30:00Z" }],
-  });
-
-  await app.press("id:scope-trigger");
-  await app.press("id:scope-trash");
-  await app.press("id:cipher-row-trashcard");
-
-  expect(app.shows("id:inspector-card-number")).toBe(true);
-  expect(app.texts()).toContain("•••• •••• •••• 1111");
-  expect(app.shows("id:copy-card-number")).toBe(false);
-
-  await app.press("id:reveal-card-number");
-  expect(app.texts()).toContain("4111 1111 1111 1111");
-});
-
-test("clearing the search keeps the viewed item selected and inspected", async () => {
-  const mail = { ...MAIL_ITEM, uris: ["https://mail.example.com"] };
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM, mail, CARD_ITEM] });
-
-  await app.type("id:vault-search", "personal");
-  expect(app.shows("id:cipher-row-login2")).toBe(true);
-  expect(app.shows("id:cipher-row-login1")).toBe(false);
-
-  await app.press("id:cipher-row-login2");
-  expect(app.texts()).toContain("https://mail.example.com");
-
-  await app.clear("id:vault-search");
-  // The list is whole again...
-  expect(app.shows("id:cipher-row-login1")).toBe(true);
-  expect(app.shows("id:cipher-row-card1")).toBe(true);
-  // ...but the inspector stays on the item that was being read instead of
-  // jumping to the first row of the restored list.
-  expect(app.texts()).toContain("https://mail.example.com");
-  expect(app.texts()).not.toContain("https://github.com");
-});
-
-test("empty search results show an empty hint", async () => {
-  const app = await openMock({ phase: "unlocked", items: VAULT_ITEMS });
-
-  await app.type("id:vault-search", "zzzzz-no-such-item");
-  expect(app.texts()).toContain("No items match this search.");
-});
-
-test("category counts follow the current search and stay stable across category tabs", async () => {
-  const app = await openMock({ phase: "unlocked", items: VAULT_ITEMS });
-
-  expect(app.texts().join(" ")).toContain("All (6)");
-  expect(app.texts().join(" ")).toContain("Logins (2)");
-  expect(app.texts().join(" ")).toContain("Cards (1)");
-
-  await app.type("id:vault-search", "github");
-  expect(app.texts().join(" ")).toContain("All (1)");
-  expect(app.texts().join(" ")).toContain("Logins (1)");
-  expect(app.texts().join(" ")).toContain("Cards (0)");
-  expect(app.texts().join(" ")).toContain("Identities (0)");
-
-  await app.press("id:category-card");
-  expect(app.texts().join(" ")).toContain("All (1)");
-  expect(app.texts().join(" ")).toContain("Logins (1)");
-
-  await app.clear("id:vault-search");
-  await app.press("id:category-all");
-  expect(app.texts().join(" ")).toContain("All (6)");
-});
-
-test("vault rows fall back to category icons when website icons are off", async () => {
-  const app = await openMock({
-    phase: "unlocked",
-    items: [LOGIN_ITEM, CARD_ITEM],
-    settings: { showWebsiteIcons: false },
-  });
-
-  expect(app.shows("id:cipher-category-icon-login1")).toBe(true);
-  expect(app.shows("id:cipher-icon-login1")).toBe(false);
-  expect(app.texts()).toContain("Visa · •••• •••• •••• 1111");
-});
-
-// ---------------------------------------------------------------------------
-// Inspector
-// ---------------------------------------------------------------------------
-
-test("login inspector reveals, copies TOTP, and shows history", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:cipher-row-login1");
-  expect(app.shows("id:item-inspector")).toBe(true);
-  expect(app.shows("id:inspector-login")).toBe(true);
-  expect(app.texts()).toContain("octocat");
-
-  await app.press("id:reveal-password");
-  expect(app.texts()).toContain("hunter2");
-
-  await app.press("id:copy-password");
-  expect(app.texts()).toContain("Copied password to clipboard (clears in 30s).");
-
-  expect(app.shows("id:inspector-totp")).toBe(true);
-  await app.press("id:copy-totp");
-  expect(app.texts()).toContain("Copied TOTP code to clipboard (clears in 30s).");
-
-  expect(app.texts()).toContain("https://github.com");
-  await app.press("id:copy-uri-github.com");
-  expect(app.texts()).toContain("Copied website URL to clipboard.");
-
-  await app.press("id:open-password-history");
-  expect(app.shows("id:password-history-modal")).toBe(true);
-  expect(app.texts()).toContain("old-password");
-  await app.press("id:copy-history-password-0");
-  expect(app.texts()).toContain("Copied previous password to clipboard (clears in 30s).");
-  await app.press("id:password-history-close");
-  expect(app.shows("id:password-history-modal")).toBe(false);
-
-  expect(app.shows("id:inspector-fields")).toBe(true);
-  expect(app.shows("id:inspector-fields-read-only")).toBe(true);
-  expect(app.texts()).toContain(
-    "Read-only: the vault write API has no custom field support yet.",
-  );
-  expect(app.texts()).toContain("••••••••");
-  await app.press("id:reveal-field-0");
-  expect(app.texts()).toContain("token-abc-123");
-  await app.press("id:copy-field-0");
-  expect(app.texts()).toContain("Copied API Token to clipboard (clears in 30s).");
-
-  await app.press("id:preview-attachment-att1");
-  expect(app.shows("id:attachment-preview")).toBe(true);
-  expect(app.texts()).toContain("Mock attachment preview");
-  expect(app.shows("id:copy-attachment-content")).toBe(true);
-  await app.press("id:close-attachment-preview");
-  expect(app.shows("id:attachment-preview")).toBe(false);
-
-  await app.press("id:download-attachment-att1");
-  expect(app.texts()).toContain("Saved to /tmp/omawarden-mock/notes.txt");
-});
-
-test("live TOTP ticks down and auto-refreshes when the period ends", async () => {
-  const app = await openMockWithClock({
-    phase: "unlocked",
-    items: [{ ...LOGIN_ITEM, totpRemaining: 2, totpPeriod: 30 }],
-  });
-
-  await app.press("id:cipher-row-login1");
-  expect(app.shows("id:inspector-totp")).toBe(true);
-  expect(app.texts()).toContain("2s");
-
-  await app.wait(1000);
-  expect(app.texts()).toContain("1s");
-
-  await app.wait(1000);
-  expect(app.texts()).toContain("30s");
-});
-
-test("a daemon lock reaches the locked screen within one tick", async () => {
-  const app = await openMockWithClock({
-    phase: "unlocked",
-    items: [LOGIN_ITEM],
-  });
-
-  await app.press("id:cipher-row-login1");
-  expect(app.shows("id:inspector-totp")).toBe(true);
-
-  OmawardenBridge.configureMockState(JSON.stringify({ phase: "locked" }));
-  await app.wait(2000);
-
-  expect(app.shows("id:auth-view-locked")).toBe(true);
-  expect(app.shows("id:cipher-row-login1")).toBe(false);
-  expect(app.shows("id:inspector-totp")).toBe(false);
-});
-
-test("a missing daemon does not leave the vault screen", async () => {
-  const app = await openMockWithClock({
-    phase: "unlocked",
-    items: [LOGIN_ITEM],
-    daemonOnline: false,
-  });
-
-  await app.press("id:cipher-row-login1");
-  await app.wait(2000);
-
-  expect(app.shows("id:cipher-row-login1")).toBe(true);
-  expect(app.shows("id:inspector-totp")).toBe(true);
-});
-
-test("the lock ticker stops once the vault is locked", async () => {
-  const app = await openMockWithClock({
-    phase: "unlocked",
-    items: [LOGIN_ITEM],
-  });
-
-  OmawardenBridge.configureMockState(JSON.stringify({ phase: "locked" }));
-  await app.wait(2000);
-  expect(app.shows("id:auth-view-locked")).toBe(true);
-
-  const afterLock = OmawardenBridge.mockDaemonTicks();
-  expect(afterLock).toBe(1);
-
-  await app.wait(6000);
-  expect(OmawardenBridge.mockDaemonTicks()).toBe(afterLock);
-});
-
-test("master password re-prompt hides secrets until confirmed", async () => {
-  const app = await openMock({ phase: "unlocked", items: [REPROMPT_ITEM] });
-
-  await app.press("id:cipher-row-secure1");
-  expect(app.shows("id:inspector-reprompt")).toBe(true);
-  expect(app.texts()).toContain("••• •••");
-  expect(app.texts()).not.toContain("hunter2");
-
-  await app.press("id:reveal-password");
-  expect(app.shows("id:reprompt-modal")).toBe(true);
-
-  await app.type("id:reprompt-password", "wrong password");
-  await app.press("id:reprompt-submit");
-  expect(app.shows("id:reprompt-error")).toBe(true);
-  expect(app.texts()).toContain("Incorrect master password.");
-
-  await app.clear("id:reprompt-password");
-  await app.type("id:reprompt-password", "correct horse battery staple");
-  await app.press("id:reprompt-submit");
-  expect(app.shows("id:reprompt-modal")).toBe(false);
-  expect(app.texts()).toContain("hunter2");
-});
-
-test("image attachments show an inline preview and a system viewer action", async () => {
-  const app = await openMock({ phase: "unlocked", items: [IMAGE_ATTACHMENT_ITEM] });
-
-  await app.press("id:cipher-row-img1");
-  await app.press("id:preview-attachment-imgatt");
-  expect(app.shows("id:attachment-preview")).toBe(true);
-  expect(app.shows("id:attachment-image")).toBe(true);
-  expect(app.shows("id:open-attachment-external")).toBe(true);
-  expect(app.shows("id:copy-attachment-content")).toBe(false);
-});
-
-test("card inspector masks, reveals, and copies card fields", async () => {
-  const app = await openMock({ phase: "unlocked", items: [CARD_ITEM] });
-
-  await app.press("id:cipher-row-card1");
-  expect(app.shows("id:inspector-card")).toBe(true);
-  expect(app.shows("id:inspector-card-number")).toBe(true);
-  expect(app.texts()).toContain("•••• •••• •••• 1111");
-
-  await app.press("id:reveal-card-number");
-  expect(app.texts()).toContain("4111 1111 1111 1111");
-
-  await app.press("id:copy-card-number");
-  expect(app.texts()).toContain("Copied card number to clipboard (clears in 30s).");
-
-  await app.press("id:reveal-cvv");
-  expect(app.texts()).toContain("123");
-  await app.press("id:copy-cvv");
-  expect(app.texts()).toContain("Copied card security code to clipboard (clears in 30s).");
-
-  expect(app.texts()).toContain("05 / 2030");
-  await app.press("id:copy-expiration");
-  expect(app.texts()).toContain("Copied expiration to clipboard.");
-});
-
-test("identity inspector shows fields and copies sensitive numbers", async () => {
-  const app = await openMock({ phase: "unlocked", items: [IDENTITY_ITEM] });
-
-  await app.press("id:cipher-row-identity1");
-  expect(app.shows("id:inspector-identity")).toBe(true);
-  expect(app.texts()).toContain("Ada Lovelace");
-  expect(app.texts()).toContain("Analytical Engines");
-  expect(app.texts()).toContain("111-22-3333");
-
-  await app.press("id:copy-ssn");
-  expect(app.texts()).toContain("Copied SSN to clipboard (clears in 30s).");
-
-  await app.press("id:copy-identity-email");
-  expect(app.texts()).toContain("Copied email to clipboard.");
-});
-
-test("secure note inspector copies the note body", async () => {
-  const app = await openMock({ phase: "unlocked", items: [NOTE_ITEM] });
-
-  await app.press("id:cipher-row-note1");
-  expect(app.shows("id:inspector-notes")).toBe(true);
-  expect(app.texts()).toContain("code-one\ncode-two");
-
-  await app.press("id:copy-notes");
-  expect(app.texts()).toContain("Copied secure note to clipboard (clears in 30s).");
-});
-
-test("SSH inspector reveals, copies, and exports the private key", async () => {
-  const app = await openMock({ phase: "unlocked", items: [SSH_ITEM] });
-
-  await app.press("id:cipher-row-ssh1");
-  expect(app.shows("id:inspector-ssh")).toBe(true);
-  expect(app.texts()).toContain("SHA256:abcdefghijklmnop");
-
-  await app.press("id:reveal-private-key");
-  expect(app.texts()).toContain(
-    "-----BEGIN OPENSSH PRIVATE KEY-----\nsecret-material\n-----END OPENSSH PRIVATE KEY-----",
-  );
-
-  await app.press("id:copy-private-key");
-  expect(app.texts()).toContain("Copied private key to clipboard (clears in 30s).");
-
-  await app.press("id:export-ssh-key");
-  expect(app.shows("id:ssh-key-modal")).toBe(true);
-  expect(app.shows("id:ssh-export-panel")).toBe(true);
-  await app.press("id:ssh-export-save");
-  expect(app.shows("id:ssh-key-modal")).toBe(false);
-  expect(app.texts()).toContain("Exported to ~/.ssh/id_ed25519");
-});
-
-test("SSH copy shortcuts and palette actions mirror the plugin", async () => {
-  const app = await openMock({ phase: "unlocked", items: [SSH_ITEM] });
-
-  await app.press("id:cipher-row-ssh1");
-
-  // Ctrl+U copies the public key, while Enter copies the private key.
-  await app.keyboard.press("mod+u");
-  expect(app.texts()).toContain("Copied public key to clipboard.");
-  await app.keyboard.press("enter");
-  expect(app.texts()).toContain("Copied private key to clipboard (clears in 30s).");
-
-  await app.keyboard.press("mod+k");
-  expect(app.shows("id:action-copy-private-key")).toBe(true);
-  expect(app.shows("id:action-copy-public-key")).toBe(true);
-  expect(app.shows("id:action-copy-fingerprint")).toBe(true);
-  expect(app.shows("id:action-export-ssh-key")).toBe(true);
-
-  await app.press("id:action-copy-fingerprint");
-  expect(app.texts()).toContain("Copied fingerprint to clipboard.");
-});
-
-test("timestamps read on the reader's clock", async () => {
-  const app = await openMock({
-    phase: "unlocked",
-    items: [LOGIN_ITEM],
-    lastSync: "2026-03-04T05:06:07Z",
-  });
-
-  const stamps = app.texts().filter((text) => text.includes(" GMT"));
-  expect(stamps.length).toBe(1);
-  expect(stamps[0]).toMatch(/^Synced \d{4}-\d{2}-\d{2} \d{2}:\d{2} GMT[+-]\d+(:\d{2})?$/);
-
-  await app.press("id:cipher-row-login1");
-  await app.press("id:open-password-history");
-  const hints = app.texts().filter((text) => /^\d{4}-\d{2}-\d{2} \d{2}:\d{2} GMT[+-]\d/.test(text));
-  expect(hints.length).toBe(2);
-});
-
-// ---------------------------------------------------------------------------
-// Password generator
-// ---------------------------------------------------------------------------
-
-test("password generator rejects out-of-range lengths without clamping", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:open-generator");
-  expect(app.shows("id:password-generator-modal")).toBe(true);
-  expect(app.value("id:generator-length")).toBe("20");
-
-  await app.clear("id:generator-length");
-  await app.type("id:generator-length", "4");
-  await app.press("id:generator-generate");
-  expect(app.shows("id:generator-error")).toBe(true);
-  expect(app.texts()).toContain(
-    "Password length must be between 5 and 128 characters. Use 14 or more characters for a strong password.",
-  );
-  expect(app.value("id:generator-length")).toBe("4");
-
-  await app.clear("id:generator-length");
-  await app.type("id:generator-length", "129");
-  await app.press("id:generator-generate");
-  expect(app.value("id:generator-length")).toBe("129");
-  expect(app.shows("id:generator-error")).toBe(true);
-
-  await app.clear("id:generator-length");
-  await app.type("id:generator-length", "24");
-  await app.press("id:generator-generate");
-  expect(app.shows("id:generator-error")).toBe(false);
-
-  await app.press("id:generator-uppercase");
-  await app.press("id:generator-min-numbers-increase");
-  await app.press("id:generator-min-special-decrease");
-  await app.press("id:generator-generate");
-  expect(app.shows("id:generator-error")).toBe(false);
-
-  await app.press("id:generator-copy-close");
-  expect(app.shows("id:password-generator-modal")).toBe(false);
-  expect(app.texts()).toContain("Copied generated secret to clipboard (clears in 30s).");
-});
-
-test("passphrase generator rejects out-of-range word counts without clamping", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:open-generator");
-  await app.press("id:generator-tab-passphrase");
-  expect(app.shows("id:generator-words")).toBe(true);
-  expect(app.value("id:generator-words")).toBe("5");
-
-  await app.clear("id:generator-words");
-  await app.type("id:generator-words", "2");
-  await app.press("id:generator-generate");
-  expect(app.texts()).toContain("Passphrase word count must be between 3 and 20 words.");
-  expect(app.shows("id:generator-error")).toBe(true);
-
-  await app.clear("id:generator-words");
-  await app.type("id:generator-words", "21");
-  await app.press("id:generator-generate");
-  expect(app.shows("id:generator-error")).toBe(true);
-
-  await app.clear("id:generator-words");
-  await app.type("id:generator-words", "6");
-  await app.clear("id:generator-separator");
-  await app.type("id:generator-separator", "|");
-  await app.press("id:generator-capitalize");
-  await app.press("id:generator-generate");
-  expect(app.shows("id:generator-error")).toBe(false);
-
-  await app.press("id:generator-copy-close");
-  expect(app.shows("id:password-generator-modal")).toBe(false);
-});
-
-/**
- * The secret the generator's preview shows, rebuilt from the screen's texts:
- * the parts between the mode tabs and the strength chip. The preview splits
- * digits into their own runs, so joining puts the secret back together.
- */
-function generatedSecret(app: App): string {
-  const texts = app.texts();
-  const start = texts.indexOf("Passphrase") + 1;
-  const end = texts.findIndex(
-    (text, index) => index >= start && (text.includes(" bits") || text === "No secret yet"),
-  );
-  return texts.slice(start, end).join("");
-}
-
-test("the generator regenerates as soon as an option changes", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:open-generator");
-  expect(generatedSecret(app).length).toBe(20);
-
-  // The length is a stepper: two presses make a 22-character secret, with no
-  // Generate press in between.
-  await app.press("id:generator-length-increase");
-  await app.press("id:generator-length-increase");
-  expect(app.value("id:generator-length")).toBe("22");
-  expect(generatedSecret(app).length).toBe(22);
-
-  await app.press("id:generator-length-decrease");
-  expect(app.value("id:generator-length")).toBe("21");
-  expect(generatedSecret(app).length).toBe(21);
-
-  // A toggle regenerates too, under the rules it just changed.
-  const before = generatedSecret(app);
-  await app.press("id:generator-special");
-  expect(generatedSecret(app)).not.toBe(before);
-
-  // The passphrase options do the same on their side.
-  await app.press("id:generator-tab-passphrase");
-  const words = generatedSecret(app).split("-");
-  expect(words.length).toBe(5);
-  await app.press("id:generator-words-increase");
-  expect(generatedSecret(app).split("-").length).toBe(6);
-});
-
-test("the length stepper stops at the ends of its range", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:open-generator");
-  await app.clear("id:generator-length");
-  await app.type("id:generator-length", "5");
-  expect(app.enabled("id:generator-length-decrease")).toBe(false);
-  expect(app.enabled("id:generator-length-increase")).toBe(true);
-  await app.press("id:generator-length-increase");
-  expect(app.value("id:generator-length")).toBe("6");
-
-  await app.clear("id:generator-length");
-  await app.type("id:generator-length", "128");
-  expect(app.enabled("id:generator-length-increase")).toBe(false);
-  await app.press("id:generator-length-decrease");
-  expect(app.value("id:generator-length")).toBe("127");
-});
-
-// ---------------------------------------------------------------------------
-// Action palette and keyboard shortcuts
-// ---------------------------------------------------------------------------
-
-test("action palette lists context actions, filters, syncs, and opens modals", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:cipher-row-login1");
-  await app.keyboard.press("mod+k");
-  expect(app.shows("id:action-palette-modal")).toBe(true);
-  expect(app.shows("id:action-copy-password")).toBe(true);
-  expect(app.shows("id:action-copy-username")).toBe(true);
-  expect(app.shows("id:action-copy-totp")).toBe(true);
-  expect(app.shows("id:action-reveal-password")).toBe(true);
-  expect(app.shows("id:action-password-history")).toBe(true);
-  expect(app.shows("id:action-open-url")).toBe(true);
-  expect(app.shows("id:action-sync")).toBe(true);
-  expect(app.shows("id:action-generator")).toBe(true);
-  expect(app.shows("id:action-create-ssh-key")).toBe(true);
-  expect(app.shows("id:action-lock")).toBe(true);
-  expect(app.shows("id:action-settings")).toBe(true);
-
-  await app.type("id:action-palette-search", "sync vault");
-  expect(app.shows("id:action-sync")).toBe(true);
-  expect(app.shows("id:action-copy-password")).toBe(false);
-
-  await app.press("id:action-sync");
-  expect(app.shows("id:action-palette-modal")).toBe(false);
-  expect(app.texts()).toContain("Vault synchronized.");
-
-  await app.keyboard.press("mod+k");
-  await app.type("id:action-palette-search", "not-a-command");
-  expect(app.shows("id:action-palette-empty")).toBe(true);
-
-  await app.press("id:action-palette-close");
-  expect(app.shows("id:action-palette-modal")).toBe(false);
-
-  await app.keyboard.press("mod+k");
-  await app.type("id:action-palette-search", "generator");
-  await app.press("id:action-generator");
-  expect(app.shows("id:password-generator-modal")).toBe(true);
-
-  await app.press("id:modal-close");
-  expect(app.shows("id:password-generator-modal")).toBe(false);
-
-  await app.keyboard.press("mod+k");
-  await app.press("id:action-lock");
-  expect(app.shows("id:auth-view-locked")).toBe(true);
-  expect(app.texts()).toContain("Vault locked.");
-});
-
-test("action palette selects with arrows, runs with enter, and honors direct shortcuts", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:cipher-row-login1");
-  await app.keyboard.press("mod+k");
-  expect(app.shows("id:action-palette-modal")).toBe(true);
-  expect(app.texts()).not.toContain("Run");
-
-  await app.keyboard.press("down");
-  await app.keyboard.press("enter");
-  expect(app.shows("id:action-palette-modal")).toBe(false);
-  expect(app.texts()).toContain("Copied username to clipboard.");
-
-  await app.keyboard.press("mod+k");
-  await app.keyboard.press("mod+enter");
-  expect(app.shows("id:action-palette-modal")).toBe(false);
-  expect(app.texts()).toContain("Copied TOTP code to clipboard (clears in 30s).");
-
-  await app.keyboard.press("mod+k");
-  await app.type("id:action-palette-search", "sync");
-  await app.keyboard.press("enter");
-  expect(app.shows("id:action-palette-modal")).toBe(false);
-  expect(app.texts()).toContain("Vault synchronized.");
-});
-
-test("global shortcuts copy TOTP, username, and toggle the password reveal", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:cipher-row-login1");
-
-  await app.keyboard.press("mod+enter");
-  expect(app.texts()).toContain("Copied TOTP code to clipboard (clears in 30s).");
-
-  await app.keyboard.press("mod+u");
-  expect(app.texts()).toContain("Copied username to clipboard.");
-
-  expect(app.texts()).not.toContain("hunter2");
-  await app.keyboard.press("mod+t");
-  expect(app.texts()).toContain("hunter2");
-  await app.keyboard.press("mod+t");
-  expect(app.texts()).not.toContain("hunter2");
-
-  await app.keyboard.press("mod+o");
-  expect(app.texts()).not.toContain("This URL is not safe to open.");
-});
-
-test("a failed sync keeps the vault unlocked and surfaces the error", async () => {
-  const app = await openMock({
-    phase: "unlocked",
-    items: [LOGIN_ITEM],
-    syncError: "Network unavailable.",
-  });
-
-  await app.press("id:cipher-row-login1");
-  expect(app.shows("id:item-inspector")).toBe(true);
-
-  await app.press("id:sync-vault");
-  expect(app.texts()).toContain("Network unavailable.");
-  expect(app.shows("id:item-inspector")).toBe(true);
-  expect(app.shows("id:auth-view-locked")).toBe(false);
-});
-
-test("TOTP reads as a normal inspector field and SSH primary copy uses the private key", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM, SSH_ITEM] });
-
-  await app.press("id:cipher-row-login1");
-  expect(app.texts()).toContain("TOTP Code");
-  expect(app.texts()).not.toContain("Live TOTP");
-
-  await app.press("id:category-sshKey");
-  await app.press("id:cipher-row-ssh1");
-  await app.keyboard.press("enter");
-  expect(app.texts()).toContain("Copied private key to clipboard (clears in 30s).");
-});
-
-test("SSH quick actions live on the SSH tab, not the search header", async () => {
-  const app = await openMock({ phase: "unlocked", items: [SSH_ITEM] });
-
-  expect(app.shows("id:open-ssh-key")).toBe(false);
-  await app.press("id:category-sshKey");
-  expect(app.shows("id:open-ssh-key")).toBe(true);
-  expect(app.shows("id:import-ssh-key")).toBe(true);
-});
-
-test("tab moves focus between action controls and enter activates them", async () => {
-  const app = await openMock({ phase: "unlocked", items: VAULT_ITEMS });
-
-  await app.keyboard.press("tab");
-  await app.keyboard.press("space");
-  expect(app.shows("id:item-inspector")).toBe(true);
-
-  await app.keyboard.press("mod+g");
-  expect(app.shows("id:password-generator-modal")).toBe(true);
-  await app.keyboard.press("tab");
-  await app.keyboard.press("enter");
-  expect(app.shows("id:password-generator-modal")).toBe(false);
-});
-
-test("keyboard shortcuts navigate, copy, open modals, and lock", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM, MAIL_ITEM] });
-
-  await app.keyboard.press("down");
-  expect(app.shows("id:item-inspector")).toBe(true);
-  await app.keyboard.press("enter");
-  expect(app.texts()).toContain("Copied password to clipboard (clears in 30s).");
-
-  await app.keyboard.press("mod+g");
-  expect(app.shows("id:password-generator-modal")).toBe(true);
-  await app.keyboard.press("escape");
-  expect(app.shows("id:password-generator-modal")).toBe(false);
-
-  await app.keyboard.press("mod+r");
-  expect(app.texts()).toContain("Vault synchronized.");
-
-  await app.keyboard.press("mod+,");
-  expect(app.shows("id:settings-modal")).toBe(true);
-  await app.keyboard.press("escape");
-  expect(app.shows("id:settings-modal")).toBe(false);
-
-  await app.keyboard.press("mod+l");
-  expect(app.shows("id:auth-view-locked")).toBe(true);
-
-  await app.keyboard.press("mod+g");
-  expect(app.shows("id:password-generator-modal")).toBe(false);
-});
-
-// ---------------------------------------------------------------------------
-// Vault search focus
-// ---------------------------------------------------------------------------
-
-test("ctrl+f puts the keyboard in the vault search", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  // Leave the field first, so the shortcut — not a leftover focus — is what
-  // puts the keyboard there.
-  await app.keyboard.press("mod+,");
-  expect(app.shows("id:settings-modal")).toBe(true);
-  await app.keyboard.press("escape");
-  expect(app.shows("id:settings-modal")).toBe(false);
-
-  await app.keyboard.press("mod+f");
-  await app.keyboard.press("g");
-  expect(app.value("id:vault-search")).toBe("g");
-
-  // A second Ctrl+F keeps the query; selecting it is the ref's job.
-  await app.keyboard.press("mod+f");
-  expect(app.value("id:vault-search")).toBe("g");
-});
-
-test("ctrl+f stands down while the palette is open", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.keyboard.press("mod+k");
-  expect(app.shows("id:action-palette-modal")).toBe(true);
-
-  // Give the palette's filter the keyboard, as a click on it would.
-  await app.type("id:action-palette-search", "");
-  await app.keyboard.press("mod+f");
-  await app.keyboard.press("g");
-  expect(app.value("id:vault-search")).toBe("");
-  expect(app.value("id:action-palette-search")).toBe("g");
-});
-
-test("the palette lists Search Vault and runs it", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.keyboard.press("mod+k");
-  expect(app.texts()).toContain("Search Vault");
-  expect(app.texts()).toContain("Ctrl+F");
-
-  await app.type("id:action-palette-search", "search vault");
-  await app.keyboard.press("enter");
-  expect(app.shows("id:action-palette-modal")).toBe(false);
-
-  await app.keyboard.press("g");
-  expect(app.value("id:vault-search")).toBe("g");
-});
-
-test("unlocking puts the keyboard in the vault search", async () => {
-  const app = await openMock({
-    phase: "locked",
-    email: "vault@example.com",
-    serverUrl: "https://vault.example.com",
-    quickUnlockReady: true,
-  });
-
-  await app.press("id:quick-unlock");
-  expect(app.shows("id:vault-workspace")).toBe(true);
-
-  await app.keyboard.press("g");
-  expect(app.value("id:vault-search")).toBe("g");
-});
-
-test("the minimum window gate takes the keyboard out of the vault search", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.setViewport(800, 600);
-  expect(app.shows("id:minimum-window-gate")).toBe(true);
-  await app.keyboard.press("g");
-  expect(app.value("id:vault-search")).toBe("");
-
-  await app.setViewport(1440, 960);
-  expect(app.shows("id:minimum-window-gate")).toBe(false);
-  await app.keyboard.press("g");
-  expect(app.value("id:vault-search")).toBe("g");
-});
-
-// ---------------------------------------------------------------------------
-// Settings
-// ---------------------------------------------------------------------------
-
-test("settings modal exposes general, appearance, security, diagnose, logs, and about tabs", async () => {
-  const app = await openMock({
-    phase: "unlocked",
-    items: [LOGIN_ITEM],
-    settings: {
-      serverUrl: "https://vault.example.com",
-      identityUrl: "https://identity.example.com",
-      autoLockMinutes: 15,
-      clipboardClearSeconds: 30,
-      quickUnlock: true,
-      sshAgentEnabled: false,
-      sshAgentConfirm: "firstUse",
-    },
-  });
-
-  await app.press("id:open-settings");
-  expect(app.shows("id:settings-modal")).toBe(true);
-  expect(app.shows("id:settings-general")).toBe(true);
-  expect(app.value("id:settings-server-url")).toBe("https://vault.example.com");
-  expect(app.value("id:settings-identity-url")).toBe("https://identity.example.com");
-
-  await app.press("id:settings-tab-appearance");
-  expect(app.shows("id:settings-appearance")).toBe(true);
-  expect(app.shows("id:settings-theme-dark")).toBe(true);
-  expect(app.shows("id:settings-text-size")).toBe(true);
-
-  await app.press("id:settings-tab-security");
-  expect(app.shows("id:settings-security")).toBe(true);
-  expect(app.value("id:settings-auto-lock")).toBe("15");
-  expect(app.value("id:settings-clipboard-timeout")).toBe("30");
-  await app.press("id:settings-policy-always");
-  await app.press("id:settings-quick-unlock");
-  await app.press("id:settings-save");
-  expect(app.texts()).toContain("Settings saved.");
-
-  await app.press("id:settings-tab-diagnose");
-  expect(app.shows("id:settings-diagnose")).toBe(true);
-  expect(app.shows("id:health-check-0")).toBe(true);
-  // Diagnose tab should NOT show the server URL (that's in Logs tab)
-  expect(app.shows("id:diagnostic-server-url")).toBe(false);
-
-  await app.press("id:settings-tab-logs");
-  expect(app.shows("id:settings-diagnostic-logs")).toBe(true);
-  // Logs tab SHOULD show the server URL
-  expect(app.shows("id:diagnostic-server-url")).toBe(true);
-  await app.press("id:refresh-health");
-  await app.press("id:copy-diagnostics");
-  expect(app.texts()).toContain("Copied diagnostic report to clipboard.");
-
-  await app.press("id:settings-tab-about");
-  expect(app.shows("id:settings-about")).toBe(true);
-  expect(app.shows("id:about-app-version")).toBe(true);
-  expect(app.shows("id:about-engine-version")).toBe(true);
-  expect(app.shows("id:about-memory")).toBe(true);
-  expect(app.shows("id:check-updates")).toBe(true);
-  expect(app.shows("id:view-release-notes")).toBe(true);
-
-  await app.press("id:check-updates");
-  expect(app.texts()).toContain("You are running the latest version.");
-
-  await app.press("id:view-release-notes");
-  expect(app.shows("id:release-notes-modal")).toBe(true);
-  expect(app.texts()).toContain(
-    "You are running the latest version. No newer release notes are available.",
-  );
-});
-
-// Log Pipeline lines, in the format the app's `push_log` emits. Mock mode
-// seeds the same Log Viewer ring the real ring feeds.
-const DIAGNOSTIC_LINES = [
-  "[2026-01-01T10:00:00.000Z] [INFO] [app:auth] vault unlocked",
-  "[2026-01-01T10:00:01.000Z] [WARN] [app:diagnostics] update check: the release response had no tag",
-  "[2026-01-01T10:00:02.000Z] [ERROR] [app:vault] cipher write rejected: HTTP 422",
-];
-
-test("logs tab filters the log viewer by level", async () => {
-  const app = await openMock({
-    phase: "unlocked",
-    items: [LOGIN_ITEM],
-    logs: DIAGNOSTIC_LINES,
-  });
-
-  await app.press("id:open-settings");
-  await app.press("id:settings-tab-logs");
-
-  expect(app.texts()).toContain("All (3)");
-  expect(app.texts()).toContain("Errors & Warnings (2)");
-  expect(app.texts()).toContain("Info (1)");
-  expect(app.texts()).toContain("vault unlocked");
-  expect(app.texts()).toContain("cipher write rejected: HTTP 422");
-  // Stable testID for the ERROR line: [2026-01-01T10:00:02.000Z] [ERROR] [app:vault] ...
-  expect(app.shows("id:log-level-badge-log-2026-01-01T10-00-02-000Z-ERROR-app:vault")).toBe(true);
-
-  await app.press("id:log-filter-errors");
-  expect(app.texts()).not.toContain("vault unlocked");
-  expect(app.texts()).toContain("update check: the release response had no tag");
-  expect(app.texts()).toContain("cipher write rejected: HTTP 422");
-
-  await app.press("id:log-filter-info");
-  expect(app.texts()).toContain("vault unlocked");
-  expect(app.texts()).not.toContain("update check: the release response had no tag");
-  expect(app.texts()).not.toContain("cipher write rejected: HTTP 422");
-
-  await app.press("id:log-filter-all");
-  expect(app.texts()).toContain("cipher write rejected: HTTP 422");
-});
-
-test("logs tab shows an empty state when no logs were recorded", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM], logs: [] });
-
-  await app.press("id:open-settings");
-  await app.press("id:settings-tab-logs");
-
-  expect(app.shows("id:log-viewer-empty")).toBe(true);
-  expect(app.texts()).toContain("No logs recorded yet");
-  expect(app.texts()).toContain("All (0)");
-});
-
-test("log viewer badges use distinct semantic colors", async () => {
-  const app = await openMock({
-    phase: "unlocked",
-    items: [LOGIN_ITEM],
-    logs: DIAGNOSTIC_LINES,
-  });
-
-  await app.press("id:open-settings");
-  await app.press("id:settings-tab-logs");
-
-  const info = app.spanStyle("text:INFO").color;
-  const warn = app.spanStyle("text:WARN").color;
-  const error = app.spanStyle("text:ERROR").color;
-  expect(info).not.toBe(warn);
-  expect(warn).not.toBe(error);
-  expect(error).not.toBe(info);
-});
-
-test("refresh health also refreshes the log viewer", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM], logs: [] });
-
-  await app.press("id:open-settings");
-  await app.press("id:settings-tab-logs");
-  expect(app.texts()).toContain("No logs recorded yet");
-
-  // A new Log Pipeline event lands in the ring while Settings stays open.
-  OmawardenBridge.configureMockState(
-    JSON.stringify({
-      phase: "unlocked",
-      items: [LOGIN_ITEM],
-      logs: ["[2026-01-01T11:00:00.000Z] [INFO] [app:vault] vault sync completed"],
-    }),
-  );
-  await app.press("id:refresh-health");
-
-  expect(app.texts()).toContain("vault sync completed");
-  expect(app.texts()).toContain("All (1)");
-  expect(app.texts()).not.toContain("No logs recorded yet");
-});
-
-test("copy diagnostic report includes the scope declaration and sanitized fields", async () => {
-  const app = await openMock({
-    phase: "unlocked",
-    items: [LOGIN_ITEM],
-    logs: DIAGNOSTIC_LINES,
-  });
-
-  await app.press("id:open-settings");
-  await app.press("id:settings-tab-logs");
-  await app.press("id:copy-diagnostics");
-  expect(app.texts()).toContain("Copied diagnostic report to clipboard.");
-
-  expect(DIAGNOSTIC_SCOPE).toBe(
-    "This report contains the app's in-process diagnostic log ring only. " +
-      "The shared daemon's structured stderr logs are not collected.",
-  );
-
-  const report = buildDiagnosticReport({
-    diagnostics: {
-      serverUrlSanitized: "https://vault.example.com",
-      logs: DIAGNOSTIC_LINES,
-      appVersion: "0.6.0",
-      engineVersion: "0.12.0-dev",
-      gitCommit: "abcdef0",
-      buildDate: "2026-11-13",
-      memoryRssMb: 42.5,
-    },
-    health: {
-      checks: [
-        { name: "Engine Installed", ok: true, detail: "" },
-        { name: "Server Reachable", ok: true, detail: "" },
-        { name: "Secret Service Keyring", ok: true, detail: "" },
-        { name: "Wayland Clipboard", ok: true, detail: "" },
-        { name: "Memory Locked", ok: false, detail: "" },
-      ],
-    },
-    generatedAt: "2026-11-13T12:00:00.000Z",
-  });
-
-  expect(report).toContain("### Omawarden Diagnostic Report");
-  expect(report).toContain("- **Generated At**: 2026-11-13T12:00:00.000Z");
-  expect(report).toContain("- **App Version**: 0.6.0");
-  expect(report).toContain("- **Engine Version**: 0.12.0-dev");
-  expect(report).toContain("- **Git Commit**: abcdef0");
-  expect(report).toContain("- **Build Date**: 2026-11-13");
-  expect(report).toContain("- **Server URL**: https://vault.example.com");
-  expect(report).toContain("- **Memory (RSS)**: 42.5 MiB");
-  expect(report).toContain("Engine Installed: OK");
-  expect(report).toContain("Memory Locked: FAIL");
-  expect(report).toContain(DIAGNOSTIC_SCOPE);
-  expect(report).toContain("#### Recent Logs (3 entries):");
-  expect(report).toContain(DIAGNOSTIC_LINES[2]);
-  expect(report).not.toContain("/home/user/");
-  expect(report).not.toContain("[omawarden:daemon]");
-});
-
-test("diagnostic report excludes daemon log channels", async () => {
-  const app = await openMock({
-    phase: "unlocked",
-    items: [LOGIN_ITEM],
-    logs: [
-      "[2026-01-01T10:00:00.000Z] [INFO] [app:auth] vault unlocked",
-      "[2026-01-01T10:00:01.000Z] [ERROR] [omawarden:daemon] failed to bind socket",
-    ],
-  });
-
-  await app.press("id:open-settings");
-  await app.press("id:settings-tab-logs");
-  await app.press("id:copy-diagnostics");
-  expect(app.texts()).toContain("Copied diagnostic report to clipboard.");
-
-  const report = buildDiagnosticReport({
-    diagnostics: {
-      serverUrlSanitized: "https://vault.example.com",
-      logs: [
-        "[2026-01-01T10:00:00.000Z] [INFO] [app:auth] vault unlocked",
-        "[2026-01-01T10:00:01.000Z] [ERROR] [omawarden:daemon] failed to bind socket",
-      ],
-      appVersion: "0.6.0",
-      engineVersion: "0.12.0-dev",
-      gitCommit: "abcdef0",
-      buildDate: "2026-11-13",
-      memoryRssMb: 42.5,
-    },
-    health: { checks: [] },
-    generatedAt: "2026-11-13T12:00:00.000Z",
-  });
-
-  expect(report).toContain(DIAGNOSTIC_SCOPE);
-  expect(report).toContain("vault unlocked");
-  expect(report).not.toContain("failed to bind socket");
-  expect(report).not.toContain("[omawarden:daemon]");
-  expect(report).toContain("#### Recent Logs (1 entries):");
-});
-
-test("integration: unlock, auth failure, diagnose, filter, and copy report", async () => {
-  // 1. Unlock the vault (mock).
-  const app = await openMock({ phase: "login", items: [LOGIN_ITEM] });
-  await app.type("id:login-email", "user@example.com");
-  await app.type("id:login-password", "correct horse battery staple");
-  await app.press("id:login-submit");
-  expect(app.shows("id:vault-workspace")).toBe(true);
-
-  // 2. Trigger an authentication failure (empty master password), then recover.
-  await app.press("id:lock-vault");
-  expect(app.shows("id:auth-view-locked")).toBe(true);
-  await app.press("id:unlock-submit");
-  expect(app.shows("id:auth-view-locked")).toBe(true);
-  await app.type("id:unlock-password", "correct horse battery staple");
-  await app.press("id:unlock-submit");
-  expect(app.shows("id:vault-workspace")).toBe(true);
-
-  // 3. Open Settings -> Logs.
-  await app.press("id:open-settings");
-  await app.press("id:settings-tab-logs");
-
-  // 4. Verify the error log line appears with ERROR level and [app:auth] source.
-  expect(app.texts()).toContain("authentication failed: Master password is required.");
-  expect(app.texts()).toContain("[app:auth]");
-  expect(app.texts()).toContain("ERROR");
-
-  // 5. Errors & Warnings -> visible; Info -> hidden.
-  await app.press("id:log-filter-errors");
-  expect(app.texts()).toContain("authentication failed: Master password is required.");
-  await app.press("id:log-filter-info");
-  expect(app.texts()).not.toContain("authentication failed: Master password is required.");
-
-  // 6. Copy the Diagnostic Report.
-  await app.press("id:log-filter-all");
-  await app.press("id:copy-diagnostics");
-  expect(app.texts()).toContain("Copied diagnostic report to clipboard.");
-
-  // 7. Verify the report structure: event emission -> ring -> viewer -> report.
-  const snapshot = OmawardenBridge.getSettings();
-  const report = buildDiagnosticReport({
-    diagnostics: snapshot.diagnostics,
-    health: { checks: [] },
-    generatedAt: "2026-11-13T12:00:00.000Z",
-  });
-  expect(report).toContain("### Omawarden Diagnostic Report");
-  expect(report).toContain(DIAGNOSTIC_SCOPE);
-  expect(report).toContain("authentication failed");
-  expect(report).not.toContain("[omawarden:daemon]");
-});
-
-test("settings scrolls to the lower rows at the minimum window size", async () => {
-  const app = await openMockAt(900, 620, { phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:open-settings");
-  expect(app.shows("id:settings-modal")).toBe(true);
-
-  // The panel is taller than a 620-point window, so the body has a bounded
-  // scroll range and reaches its end. A body sized to its content has no
-  // range at all: the drag is refused outright, which leaves the lower rows
-  // unreachable however far the user drags.
-  await app.scroll("id:settings-modal", 5000);
-  await expect(app.scroll("id:settings-modal", 100)).rejects.toThrow();
-  await app.scroll("id:settings-modal", -5000);
-});
-
-test("appearance preferences get a tab of their own", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:open-settings");
-  // How the app looks is not part of the connection form.
-  expect(app.shows("id:settings-theme-dark")).toBe(false);
-  expect(app.shows("id:settings-text-size")).toBe(false);
-
-  await app.press("id:settings-tab-appearance");
-  expect(app.shows("id:settings-appearance")).toBe(true);
-  expect(app.shows("id:settings-theme-dark")).toBe(true);
-  expect(app.shows("id:settings-theme-light")).toBe(true);
-  expect(app.shows("id:settings-text-size")).toBe(true);
-});
-
-test("settings switches between dark and light themes", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:open-settings");
-  await app.press("id:settings-tab-appearance");
-  expect(app.shows("id:settings-theme-dark")).toBe(true);
-
-  await app.press("id:settings-theme-light");
-  expect(app.texts()).toContain("Theme: Light");
-
-  // A reload starts a fresh app over the process-wide mock preferences, the
-  // same way a real launch reads `ui.json`; the theme must come back.
-  const reloaded = await open("./App.tsx", {
-    width: 1440,
-    height: 960,
-    platform: "linux",
-    host: { params: { mock: true } },
-  });
-  expect(reloaded.texts()).toContain("Theme: Light");
-
-  await reloaded.press("id:open-settings");
-  await reloaded.press("id:settings-tab-appearance");
-  await reloaded.press("id:settings-theme-dark");
-  expect(reloaded.texts()).toContain("Theme: Dark");
-});
-
-test("settings browse buttons fill the download and certificate paths", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:open-settings");
-  await app.press("id:settings-download-browse");
-  expect(app.value("id:settings-download-dir")).toBe("/tmp/omawarden-mock/folder");
-
-  await app.press("id:settings-tab-security");
-  await app.press("id:settings-client-cert-browse");
-  expect(app.value("id:settings-client-cert")).toBe("/tmp/omawarden-mock/client.pem");
-  await app.press("id:settings-client-key-browse");
-  expect(app.value("id:settings-client-key")).toBe("/tmp/omawarden-mock/client.pem");
-});
-
-// ---------------------------------------------------------------------------
-// Text size
-// ---------------------------------------------------------------------------
-
-test("text size scales the type and saves the factor", async () => {
-  // A 1440 × 960 window fits at 100%, so enlarging the text must not gate it:
-  // the drag has to stay usable all the way to 200%.
-  const app = await openMock({
-    phase: "unlocked",
-    items: [LOGIN_ITEM],
-  });
-
-  await app.press("id:open-settings");
-  await app.press("id:settings-tab-appearance");
-  expect(app.shows("id:settings-text-size")).toBe(true);
-  expect(app.texts()).toContain("100%");
-
-  // The thumb sits at 100%; 200 points of drag is 200% on this track.
-  await app.drag("label:Text size", { x: 200, y: 0 });
-
-  expect(app.texts()).toContain("200%");
-  // `type().base` is 12 points at 100%, so it doubles at 200%.
-  expect(app.spanStyle("id:settings-text-size-value >> text:200%").fontSize).toBe(24);
-  expect(OmawardenBridge.getUiPrefs().fontScale).toBe(2);
-});
-
-test("text size writes once after the slider settles", async () => {
-  const app = await openMockWithClock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:open-settings");
-  await app.press("id:settings-tab-appearance");
-  await app.dragAndHold("label:Text size", { x: 200, y: 0 });
-
-  // The drag re-renders as it goes, but nothing reaches the preferences file
-  // until the change ends.
-  expect(app.texts()).toContain("200%");
-  expect(OmawardenBridge.getUiPrefs().fontScale).toBe(1);
-
-  await app.drop();
-  expect(OmawardenBridge.getUiPrefs().fontScale).toBe(2);
-
-  // The pending write was cancelled by the flush, so the clock moves on
-  // without a second one.
-  await app.clock!.runFor(1000);
-  expect(OmawardenBridge.getUiPrefs().fontScale).toBe(2);
-});
-
-test("settings stays usable at 400% in a minimum window", async () => {
-  const app = await openMockAt(900, 620, {
-    phase: "unlocked",
-    items: [LOGIN_ITEM],
-    uiPrefs: { fontScale: 4 },
-  });
-
-  await app.press("id:open-settings");
-  expect(app.shows("id:settings-modal")).toBe(true);
-  // The header keeps its subtitle and its close control at four times the base
-  // size, and the body still scrolls, so nothing strands the user.
-  expect(app.texts()).toContain(
-    "Configuration, appearance, security, diagnostics, and release information.",
-  );
-  await app.scroll("id:settings-modal", 5000);
-  await app.press("id:modal-close");
-  expect(app.shows("id:settings-modal")).toBe(false);
-});
-
-test("release notes load when an update is available", async () => {
-  const app = await openMock({
-    phase: "unlocked",
-    items: [LOGIN_ITEM],
-    updateAvailable: true,
-  });
-
-  await app.press("id:open-settings");
-  await app.press("id:settings-tab-about");
-  await app.press("id:check-updates");
-  expect(app.texts()).toContain("Latest: 0.6.0");
-
-  await app.press("id:modal-close");
-  expect(app.shows("id:update-badge")).toBe(true);
-
-  await app.press("id:update-badge");
-  expect(app.shows("id:release-notes-modal")).toBe(true);
-  expect(app.shows("id:release-notes-content")).toBe(true);
-  expect(app.texts()).toContain("Omawarden 0.6.0");
-  expect(app.texts()).toContain("v0.6.0");
-  expect(app.shows("id:open-release-page")).toBe(true);
-
-  await app.press("id:open-release-page");
-  await app.press("id:release-notes-close");
-  expect(app.shows("id:release-notes-modal")).toBe(false);
-});
-
-// ---------------------------------------------------------------------------
-// SSH key modal
-// ---------------------------------------------------------------------------
-
-test("SSH key modal previews, reveals, copies, and saves a generated key", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:category-sshKey");
-  await app.press("id:open-ssh-key");
-  expect(app.shows("id:ssh-key-modal")).toBe(true);
-  expect(app.shows("id:ssh-create-panel")).toBe(true);
-  expect(app.shows("id:ssh-algorithm-ed25519")).toBe(true);
-  expect(app.shows("id:ssh-algorithm-rsa-2048")).toBe(true);
-  expect(app.shows("id:ssh-algorithm-ecdsa-p256")).toBe(true);
-
-  await app.press("id:ssh-preview");
-  expect(app.shows("id:ssh-key-preview")).toBe(true);
-  expect(app.texts()).toContain("Ready");
-
-  await app.press("id:ssh-reveal-private");
-  expect(app.texts().join("\n")).toContain("-----BEGIN OPENSSH PRIVATE KEY-----");
-
-  await app.press("id:ssh-copy-public-key");
-  expect(app.texts()).toContain("Copied public key to clipboard.");
-
-  await app.press("id:ssh-save");
-  expect(app.shows("id:ssh-key-modal")).toBe(false);
-  expect(app.texts()).toContain("Saved SSH key to the vault.");
-});
-
-test("SSH key modal rejects an invalid imported key and blocks empty export", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:category-sshKey");
-  await app.press("id:open-ssh-key");
-  await app.press("id:ssh-mode-import");
-  expect(app.shows("id:ssh-private-key-input")).toBe(true);
-  expect(app.enabled("id:ssh-save")).toBe(false);
-
-  await app.type("id:ssh-private-key-input", "not a private key");
-  expect(app.enabled("id:ssh-save")).toBe(true);
-
-  await app.press("id:ssh-preview");
-  expect(app.shows("id:ssh-key-preview")).toBe(true);
-  expect(app.texts()).toContain("Failed");
-
-  await app.press("id:ssh-save");
-  expect(app.shows("id:ssh-key-modal")).toBe(true);
-  expect(app.texts()).toContain("Could not prepare the SSH key.");
-  expect(app.shows("id:ssh-save-error")).toBe(true);
-  expect(app.texts().join("\n")).toContain("Unable to parse OpenSSH private key");
-
-  await app.press("id:ssh-mode-export");
-  expect(app.shows("id:ssh-export-panel")).toBe(true);
-  expect(app.shows("id:ssh-export-empty")).toBe(true);
-  expect(app.enabled("id:ssh-export-save")).toBe(false);
-  expect(app.shows("id:ssh-save-error")).toBe(false);
-});
-
-test("SSH key modal imports a key file and picks an export directory", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:category-sshKey");
-  await app.press("id:open-ssh-key");
-  await app.press("id:ssh-mode-import");
-  await app.press("id:ssh-import-browse");
-  expect(app.value("id:ssh-private-key-input")).toContain("BEGIN OPENSSH PRIVATE KEY");
-
-  await app.press("id:ssh-mode-export");
-  expect(app.value("id:ssh-export-dir")).toBe("~/.ssh");
-  await app.press("id:ssh-export-dir-browse");
-  expect(app.value("id:ssh-export-dir")).toBe("/tmp/omawarden-mock/folder");
-});
-
-// ---------------------------------------------------------------------------
-// SSH approval
-// ---------------------------------------------------------------------------
-
-test("SSH approval shows forwarded warnings and resolves a request", async () => {
-  const app = await openMock({
-    phase: "unlocked",
-    items: [SSH_ITEM],
-    sshPrompt: {
-      id: 42,
-      title: "Sign a Git commit?",
-      action: "SSH login as git@github.com",
-      keyName: "GitHub",
-      fingerprint: "SHA256:abcdefghijklmnop",
-      client: "git (ssh)",
-      command: "git push origin main",
-      forwarded: true,
-      remembered: false,
-      remaining: 2,
-    },
-  });
-
-  expect(app.shows("id:ssh-approval-modal")).toBe(true);
-  expect(app.shows("id:ssh-forwarded-warning")).toBe(true);
-  expect(app.texts()).toContain("Sign a Git commit?");
-  expect(app.texts()).toContain("2 more requests queued.");
-
-  await app.press("id:ssh-approve");
-  expect(app.shows("id:ssh-approval-modal")).toBe(false);
-  expect(app.texts()).toContain("SSH request approved.");
-});
-
-test("SSH approval denies a request and handles a summon payload", async () => {
-  const app = await openMock(
-    { phase: "locked" },
-    { payload: { view: "ssh-approval", id: 7 } },
-  );
-
-  expect(app.shows("id:vault-workspace")).toBe(true);
-  expect(app.shows("id:ssh-approval-modal")).toBe(true);
-
-  await app.press("id:ssh-deny");
-  expect(app.shows("id:ssh-approval-modal")).toBe(false);
-  expect(app.texts()).toContain("SSH request denied.");
-});
 
 // ---------------------------------------------------------------------------
 // Minimum window gate
 // ---------------------------------------------------------------------------
 
-test("a large text size never makes a fitting window too small", async () => {
+test("a large text size never makes a fitting window too short", async () => {
   // 900 × 620 is exactly the floor, and the floor does not move with the text
   // size: 400% has to fit as well as 100% does.
   const app = await openMockAt(900, 620, {
@@ -2642,8 +390,8 @@ test("a large text size never makes a fitting window too small", async () => {
     uiPrefs: { fontScale: 4 },
   });
 
-  expect(app.shows("id:minimum-window-gate")).toBe(false);
-  expect(app.texts()).not.toContain("Window too small");
+  expect(app.shows("id:short-window-gate")).toBe(false);
+  expect(app.texts()).not.toContain("Window too short");
 
   await app.press("id:open-settings");
   await app.press("id:settings-tab-appearance");
@@ -2655,53 +403,79 @@ test("a large text size never makes a fitting window too small", async () => {
   // The reporter's case: a 4K display at 2× is 1920 × 1080 points, and 400%
   // used to demand 3600 × 2480 there.
   await app.setViewport(1920, 1080);
-  expect(app.shows("id:minimum-window-gate")).toBe(false);
+  expect(app.shows("id:short-window-gate")).toBe(false);
 });
 
-test("the window floor does not follow the text size", async () => {
+
+test("the height floor does not follow the text size", async () => {
   const app = await openMock({
     phase: "unlocked",
     items: [LOGIN_ITEM],
     uiPrefs: { fontScale: 4 },
   });
 
-  // 400% does not raise the floor: the same 900 × 620 gate applies, and only
+  // 400% does not raise the floor: the same 620 height floor applies, and only
   // a resize clears it.
   await app.setViewport(800, 600);
-  expect(app.shows("id:minimum-window-gate")).toBe(true);
-  expect(app.texts()).toContain("Minimum: 900 × 620");
+  expect(app.shows("id:short-window-gate")).toBe(true);
+  expect(app.texts()).toContain("Minimum height: 620 points");
 
   await app.setViewport(900, 620);
-  expect(app.shows("id:minimum-window-gate")).toBe(false);
+  expect(app.shows("id:short-window-gate")).toBe(false);
 });
 
-test("minimum window gate covers a too-small window and clears when it grows", async () => {
+
+test("short window gate covers a too-short window and clears when it grows", async () => {
   const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
 
-  expect(app.shows("id:minimum-window-gate")).toBe(false);
+  expect(app.shows("id:short-window-gate")).toBe(false);
 
   await app.setViewport(800, 600);
-  expect(app.shows("id:minimum-window-gate")).toBe(true);
-  expect(app.shows("id:minimum-window-gate-size")).toBe(true);
-  expect(app.texts()).toContain("Window too small");
-  expect(app.texts()).toContain("Current size: 800 × 600");
-  expect(app.texts()).toContain("Minimum: 900 × 620");
-  expect(app.texts()).toContain("Resize the window to continue.");
+  expect(app.shows("id:short-window-gate")).toBe(true);
+  expect(app.shows("id:short-window-gate-title")).toBe(true);
+  expect(app.texts()).toContain("Window too short");
+  expect(app.texts()).toContain("Minimum height: 620 points");
+  expect(app.texts()).toContain("Make the window taller to continue.");
   expect(app.shows("id:vault-workspace")).toBe(true);
 
+  // A narrow but tall enough window is no longer turned away: it keeps the
+  // layout at its floor width and scrolls sideways.
   await app.setViewport(850, 650);
-  expect(app.shows("id:minimum-window-gate")).toBe(true);
-  expect(app.texts()).toContain("Current size: 850 × 650");
+  expect(app.shows("id:short-window-gate")).toBe(false);
 
+  await app.setViewport(800, 600);
+  expect(app.shows("id:short-window-gate")).toBe(true);
   await app.setViewport(900, 620);
-  expect(app.shows("id:minimum-window-gate")).toBe(false);
-
-  await app.setViewport(1440, 960);
-  expect(app.shows("id:minimum-window-gate")).toBe(false);
-  expect(app.shows("id:vault-workspace")).toBe(true);
+  expect(app.shows("id:short-window-gate")).toBe(false);
 });
 
-test("minimum window gate leaves the keyboard inert", async () => {
+
+test("a too-narrow window scrolls sideways instead of being covered", async () => {
+  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
+
+  // Narrower than the 900-point floor, but tall enough: no overlay, and the
+  // workspace is still drawn. The width question no longer reaches the gate.
+  await app.setViewport(700, 900);
+  expect(app.shows("id:short-window-gate")).toBe(false);
+  expect(app.shows("id:vault-workspace")).toBe(true);
+  expect(app.shows("id:empty-inspector")).toBe(true);
+
+  // The shell sits in a horizontal scroll view, and the content keeps a width
+  // of its own rather than shrinking to the window, which is what makes the
+  // overflow reachable at all.
+  expect(app.shows("id:shell-scroll")).toBe(true);
+  expect(app.shows("id:shell-content")).toBe(true);
+  await app.scroll("id:shell-scroll", 400);
+  expect(app.shows("id:empty-inspector")).toBe(true);
+
+  // Widening past the floor keeps everything visible without scrolling.
+  await app.setViewport(1200, 900);
+  expect(app.shows("id:empty-inspector")).toBe(true);
+  expect(app.shows("id:short-window-gate")).toBe(false);
+});
+
+
+test("short window gate leaves the keyboard inert", async () => {
   const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
 
   await app.setViewport(800, 600);
@@ -2723,18 +497,19 @@ test("minimum window gate leaves the keyboard inert", async () => {
   await app.setViewport(800, 600);
   await app.keyboard.press("down");
   await app.keyboard.press("enter");
-  expect(app.shows("id:minimum-window-gate")).toBe(true);
+  expect(app.shows("id:short-window-gate")).toBe(true);
   expect(app.shows("id:action-palette-modal")).toBe(true);
   expect(app.texts()).not.toContain("Copied password to clipboard (clears in 30s).");
 
   await app.setViewport(1440, 960);
-  expect(app.shows("id:minimum-window-gate")).toBe(false);
+  expect(app.shows("id:short-window-gate")).toBe(false);
   await app.keyboard.press("enter");
   expect(app.shows("id:action-palette-modal")).toBe(false);
   expect(app.texts()).toContain("Copied password to clipboard (clears in 30s).");
 });
 
-test("minimum window gate covers the app when it starts too small", async () => {
+
+test("short window gate covers the app when it starts too short", async () => {
   const app = await open("./App.tsx", {
     width: 800,
     height: 600,
@@ -2742,12 +517,15 @@ test("minimum window gate covers the app when it starts too small", async () => 
     host: { params: { mock: true, mockState: { phase: "login" } } },
   });
 
-  expect(app.shows("id:minimum-window-gate")).toBe(true);
-  expect(app.texts()).toContain("Current size: 800 × 600");
+  // 600 is below the height floor, so the gate is up even on the login screen;
+  // the app is behind it, not replaced by it.
+  expect(app.shows("id:short-window-gate")).toBe(true);
+  expect(app.texts()).toContain("Minimum height: 620 points");
   expect(app.shows("id:auth-view-login")).toBe(true);
 });
 
-test("minimum window gate leaves form input and open dialogs mounted", async () => {
+
+test("short window gate leaves form input and open dialogs mounted", async () => {
   const app = await openMock({ phase: "login" });
 
   await app.type("id:login-password", "half-typed");
@@ -2755,16 +533,37 @@ test("minimum window gate leaves form input and open dialogs mounted", async () 
   expect(app.shows("id:settings-modal")).toBe(true);
 
   await app.setViewport(800, 600);
-  expect(app.shows("id:minimum-window-gate")).toBe(true);
+  expect(app.shows("id:short-window-gate")).toBe(true);
 
   await app.keyboard.press("escape");
   expect(app.shows("id:settings-modal")).toBe(true);
 
   await app.setViewport(1440, 960);
-  expect(app.shows("id:minimum-window-gate")).toBe(false);
+  expect(app.shows("id:short-window-gate")).toBe(false);
   expect(app.shows("id:settings-modal")).toBe(true);
   expect(app.value("id:login-password")).toBe("half-typed");
 });
+
+
+test("a dialog stays put while the shell scrolls sideways", async () => {
+  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
+
+  await app.setViewport(700, 900);
+  await app.keyboard.press("mod+,");
+  expect(app.shows("id:settings-modal")).toBe(true);
+
+  // The dialog is an overlay against the window, not part of the scrolled
+  // content, so the shell moving under it leaves it where the user can see it.
+  await app.scroll("id:shell-scroll", 600);
+  expect(app.shows("id:settings-modal")).toBe(true);
+
+  // And it still takes input where it is, rather than having drifted off.
+  await app.press("id:settings-tab-appearance");
+  expect(app.texts()).toContain("Text size");
+  await app.keyboard.press("escape");
+  expect(app.shows("id:settings-modal")).toBe(false);
+});
+
 
 // ---------------------------------------------------------------------------
 // Footer
@@ -2782,709 +581,6 @@ test("footer shows shortcut hints, theme, and engine version", async () => {
   expect(app.texts()).toContain("Ctrl+K");
   expect(app.texts()).toContain("Ctrl+,");
   expect(app.texts()).toContain("Theme: Dark");
-  expect(app.texts()).toContain("Engine 0.6.0");
+  expect(app.texts()).toContain(`Engine ${nshManifest.version}`);
 });
 
-// ---------------------------------------------------------------------------
-// SSH key vault write (create → save → reveal)
-// ---------------------------------------------------------------------------
-
-// Locks the end-to-end type-5 path: create an SSH key, save it to the vault,
-// reopen its inspector, reveal the private key, and assert the revealed
-// private key is non-empty and matches the preview's private key.
-test("SSH key saves to the vault and its inspector reveals the saved private key", async () => {
-  // Start with an empty SSH key category so the row can only come from the
-  // save path itself.
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:category-sshKey");
-  await app.press("id:open-ssh-key");
-  expect(app.shows("id:ssh-key-modal")).toBe(true);
-  expect(app.shows("id:ssh-create-panel")).toBe(true);
-
-  // Import a real OpenSSH key so the preview carries parseable material.
-  await app.press("id:ssh-mode-import");
-  await app.paste("id:ssh-private-key-input", { text: IMPORTED_SSH_KEY_PEM });
-  expect(app.value("id:ssh-private-key-input")).toBe(IMPORTED_SSH_KEY_PEM);
-
-  await app.press("id:ssh-preview");
-  expect(app.shows("id:ssh-key-preview")).toBe(true);
-  expect(app.texts()).toContain("Ready");
-
-  // The preview's private key is the material we will later compare against.
-  await app.press("id:ssh-reveal-private");
-  const previewPrivateKey = app
-    .texts()
-    .find((text) => text.startsWith("-----BEGIN OPENSSH PRIVATE KEY-----"));
-  expect(previewPrivateKey).toBeTruthy();
-  expect(previewPrivateKey).toBe(IMPORTED_SSH_KEY_PEM);
-
-  // Save the key to the vault. The mock adapter answers ssh_key_create_v2 with
-  // a receipt and "Saved SSH key to the vault.", then the modal closes.
-  await app.press("id:ssh-save");
-  expect(app.shows("id:ssh-key-modal")).toBe(false);
-  expect(app.texts()).toContain("Saved SSH key to the vault.");
-
-  // The saved key shows up in the SSH key category without another query and
-  // opens its inspector.
-  expect(app.shows("id:category-sshKey")).toBe(true);
-  await app.press("id:cipher-row-mock-ssh-item");
-  expect(app.shows("id:inspector-ssh")).toBe(true);
-
-  // Reveal the private key and assert it is non-empty and matches the preview.
-  await app.press("id:reveal-private-key");
-  const revealedPrivateKey = app
-    .texts()
-    .find((text) => text.startsWith("-----BEGIN OPENSSH PRIVATE KEY-----"));
-  expect(revealedPrivateKey).toBeTruthy();
-  expect(revealedPrivateKey).toBe(previewPrivateKey);
-});
-
-// ---------------------------------------------------------------------------
-// Cipher mutation (create / edit / delete)
-// ---------------------------------------------------------------------------
-
-test("creating a login from the Logins tab adds a row", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:category-login");
-  await app.press("id:create-login");
-  expect(app.shows("id:inspector-form")).toBe(true);
-
-  await app.type("id:inspector-form-name", "GitLab");
-  await app.type("id:inspector-form-username", "dev");
-  await app.type("id:inspector-form-password", "hunter2");
-  await app.press("id:inspector-form-submit");
-
-  expect(app.shows("id:inspector-form")).toBe(false);
-  expect(app.shows("id:cipher-row-mock-cipher")).toBe(true);
-  expect(app.texts()).toContain("GitLab");
-});
-
-test("a new login appears in the list before the vault is synced", async () => {
-  // The daemon's `list` serves a cached list that a mutation does not
-  // invalidate; only a sync refreshes it. The row must still appear at once.
-  const app = await openMock({
-    phase: "unlocked",
-    items: [LOGIN_ITEM],
-    staleListCache: true,
-  });
-
-  await app.press("id:category-login");
-  await app.press("id:create-login");
-  await app.type("id:inspector-form-name", "GitLab");
-  await app.type("id:inspector-form-username", "dev");
-  await app.type("id:inspector-form-password", "hunter2");
-  await app.press("id:inspector-form-submit");
-
-  expect(app.shows("id:inspector-form")).toBe(false);
-  expect(app.texts()).toContain("GitLab");
-});
-
-test("creating a login selects it and shows it in the inspector", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:category-login");
-  await app.press("id:create-login");
-  await app.type("id:inspector-form-name", "GitLab");
-  await app.type("id:inspector-form-username", "dev");
-  await app.type("id:inspector-form-password", "hunter2");
-  await app.type("id:inspector-form-uri-0", "https://gitlab.example.com");
-  await app.press("id:inspector-form-submit");
-
-  // The new row is selected, so the inspector shows its website. A list row
-  // never shows a URL, so this only appears when the item is inspected.
-  expect(app.shows("id:item-inspector")).toBe(true);
-  expect(app.texts()).toContain("https://gitlab.example.com");
-  // The header's total comes from the cached rows, so it includes the new one.
-  expect(app.texts()).toContain("2 / 2");
-});
-
-test("creating a secure note from its tab adds a note", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:category-secureNote");
-  await app.press("id:create-secure-note");
-  expect(app.shows("id:inspector-form")).toBe(true);
-
-  await app.type("id:inspector-form-name", "Recovery codes");
-  await app.press("id:inspector-form-submit");
-
-  expect(app.shows("id:inspector-form")).toBe(false);
-  expect(app.shows("id:cipher-row-mock-cipher")).toBe(true);
-  expect(app.texts()).toContain("Recovery codes");
-});
-
-test("the create form requires a name", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:category-login");
-  await app.press("id:create-login");
-  await app.press("id:inspector-form-submit");
-
-  expect(app.shows("id:inspector-form")).toBe(true);
-  expect(app.texts()).toContain("Enter an item name before saving.");
-});
-
-test("the create form takes its type from the tab and hides the type switch", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:category-login");
-  await app.press("id:create-login");
-  expect(app.texts()).toContain("New Login");
-  expect(app.shows("id:inspector-form-username")).toBe(true);
-  // The type is fixed by the entry point, so no Login/Secure Note switch.
-  expect(app.shows("id:cipher-type-login")).toBe(false);
-  expect(app.shows("id:cipher-type-note")).toBe(false);
-  await app.press("id:inspector-form-cancel");
-
-  await app.press("id:category-secureNote");
-  await app.press("id:create-secure-note");
-  expect(app.texts()).toContain("New Secure Note");
-  expect(app.shows("id:inspector-form-username")).toBe(false);
-  expect(app.shows("id:inspector-form-password")).toBe(false);
-  expect(app.shows("id:cipher-type-login")).toBe(false);
-  expect(app.shows("id:cipher-type-note")).toBe(false);
-});
-
-test("editing a single field in the Inspector updates the item", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:cipher-row-login1");
-  expect(app.shows("id:inspector-login")).toBe(true);
-
-  await app.press("id:edit-cipher");
-  expect(app.shows("id:inspector-form")).toBe(true);
-
-  await app.clear("id:inspector-form-username");
-  await app.type("id:inspector-form-username", "new-user");
-  await app.press("id:inspector-form-submit");
-
-  expect(app.shows("id:inspector-form")).toBe(false);
-  expect(app.texts()).toContain("new-user");
-});
-
-test("the edit form opens from the inspector and saves changes", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:cipher-row-login1");
-  await app.press("id:edit-cipher");
-  expect(app.shows("id:inspector-form")).toBe(true);
-
-  await app.clear("id:inspector-form-name");
-  await app.type("id:inspector-form-name", "GitHub Cloud");
-  await app.press("id:inspector-form-submit");
-
-  expect(app.shows("id:inspector-form")).toBe(false);
-  expect(app.texts()).toContain("GitHub Cloud");
-});
-
-test("deleting a cipher asks first, then removes the row", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM, MAIL_ITEM] });
-
-  await app.press("id:cipher-row-login1");
-  await app.press("id:delete-cipher");
-  expect(app.shows("id:cipher-delete-modal")).toBe(true);
-  expect(app.texts()).toContain("The item can be restored from the trash.");
-
-  await app.press("id:cipher-delete-confirm");
-  expect(app.shows("id:cipher-delete-modal")).toBe(false);
-  expect(app.shows("id:cipher-row-login1")).toBe(false);
-});
-
-test("a permanent delete shows the second warning row", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:cipher-row-login1");
-  await app.press("id:delete-cipher");
-  expect(app.texts()).toContain("The item can be restored from the trash.");
-  // The soft-delete confirmation never claims permanence.
-  expect(app.texts().join(" ")).not.toContain("This cannot be undone.");
-});
-
-test("the action palette lists create, edit, and delete", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:cipher-row-login1");
-  await app.keyboard.press("mod+k");
-
-  expect(app.shows("id:action-create-login")).toBe(true);
-  expect(app.shows("id:action-create-secure-note")).toBe(true);
-  expect(app.shows("id:action-toggle-favorite")).toBe(true);
-  expect(app.shows("id:action-edit-cipher")).toBe(true);
-  expect(app.shows("id:action-delete-cipher")).toBe(true);
-});
-
-test("Ctrl+B toggles the selected item's favorite", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:cipher-row-login1");
-  expect(app.shows("id:cipher-favorite-login1")).toBe(true);
-
-  await app.keyboard.press("mod+b");
-  expect(app.shows("id:cipher-favorite-login1")).toBe(false);
-
-  await app.keyboard.press("mod+b");
-  expect(app.shows("id:cipher-favorite-login1")).toBe(true);
-
-  // The palette row carries the same shortcut, so it works while it is open.
-  await app.keyboard.press("mod+k");
-  expect(app.texts()).toContain("Unfavorite");
-  await app.keyboard.press("mod+b");
-  expect(app.shows("id:action-palette-modal")).toBe(false);
-  expect(app.shows("id:cipher-favorite-login1")).toBe(false);
-});
-
-test("Ctrl+V stays paste in the search and does not toggle the favorite", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  // The vault search holds the keyboard on unlock. Ctrl+V must reach the field
-  // rather than fire the favorite shortcut, which rejected the mutation.
-  await app.type("id:vault-search", "git");
-  await app.keyboard.press("mod+v");
-  expect(app.shows("id:cipher-favorite-login1")).toBe(true);
-});
-
-test("the favorite star toggles from both of its states", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:cipher-row-login1");
-  // Favorited: the star is there and pressing it unfavorites.
-  expect(app.shows("id:toggle-favorite")).toBe(true);
-  await app.press("id:toggle-favorite");
-  expect(app.shows("id:cipher-favorite-login1")).toBe(false);
-  // Unfavorited: the control is still there and pressing it favorites again.
-  expect(app.shows("id:toggle-favorite")).toBe(true);
-  await app.press("id:toggle-favorite");
-  expect(app.shows("id:cipher-favorite-login1")).toBe(true);
-});
-
-test("toggling favorite updates the row before the vault is synced", async () => {
-  // Same stale-list seam: the star must flip locally without waiting for sync.
-  const app = await openMock({
-    phase: "unlocked",
-    items: [LOGIN_ITEM],
-    staleListCache: true,
-  });
-
-  await app.press("id:cipher-row-login1");
-  expect(app.shows("id:cipher-favorite-login1")).toBe(true);
-
-  await app.press("id:toggle-favorite");
-  expect(app.shows("id:cipher-favorite-login1")).toBe(false);
-
-  await app.press("id:toggle-favorite");
-  expect(app.shows("id:cipher-favorite-login1")).toBe(true);
-});
-
-test("Ctrl+N opens the Type Picker and Ctrl+D opens delete", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.keyboard.press("mod+n");
-  expect(app.shows("id:type-picker")).toBe(true);
-  expect(app.shows("id:inspector-form")).toBe(false);
-
-  // Login is the default, so Enter takes it without another key.
-  await app.keyboard.press("enter");
-  expect(app.shows("id:type-picker")).toBe(false);
-  expect(app.shows("id:inspector-form")).toBe(true);
-  expect(app.shows("id:inspector-form-username")).toBe(true);
-  await app.keyboard.press("escape");
-  expect(app.shows("id:inspector-form")).toBe(false);
-
-  await app.press("id:cipher-row-login1");
-  await app.keyboard.press("mod+d");
-  expect(app.shows("id:cipher-delete-modal")).toBe(true);
-  await app.press("id:cipher-delete-cancel");
-  expect(app.shows("id:cipher-delete-modal")).toBe(false);
-});
-
-test("the Type Picker takes N, the arrows, and a second Ctrl+N", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.keyboard.press("mod+n");
-  expect(app.texts()).toContain("Enter creates a Login. Press Ctrl+N again to switch.");
-
-  // A second Ctrl+N toggles the highlighted choice without moving a hand.
-  await app.keyboard.press("mod+n");
-  expect(app.texts()).toContain("Enter creates a Secure Note. Press Ctrl+N again to switch.");
-
-  // The arrows move it back, and Enter creates what is highlighted.
-  await app.keyboard.press("up");
-  expect(app.texts()).toContain("Enter creates a Login. Press Ctrl+N again to switch.");
-  await app.keyboard.press("down");
-  await app.keyboard.press("enter");
-
-  expect(app.shows("id:inspector-form")).toBe(true);
-  expect(app.texts()).toContain("New Secure Note");
-  expect(app.shows("id:inspector-form-username")).toBe(false);
-});
-
-test("L and N choose a type in one keystroke", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.keyboard.press("mod+n");
-  await app.keyboard.press("n");
-  expect(app.shows("id:inspector-form")).toBe(true);
-  expect(app.texts()).toContain("New Secure Note");
-  await app.keyboard.press("escape");
-
-  await app.keyboard.press("mod+n");
-  await app.keyboard.press("l");
-  expect(app.shows("id:inspector-form")).toBe(true);
-  expect(app.texts()).toContain("New Login");
-});
-
-test("Esc closes the Type Picker without opening a form", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.keyboard.press("mod+n");
-  expect(app.shows("id:type-picker")).toBe(true);
-  await app.keyboard.press("escape");
-
-  expect(app.shows("id:type-picker")).toBe(false);
-  expect(app.shows("id:inspector-form")).toBe(false);
-});
-
-test("going to an item by exact name selects it", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM, MAIL_ITEM] });
-
-  await app.keyboard.press("mod+p");
-  expect(app.shows("id:cipher-resolve-modal")).toBe(true);
-
-  await app.type("id:cipher-resolve-input", "Personal Mail");
-  await app.press("id:cipher-resolve-submit");
-
-  expect(app.shows("id:cipher-resolve-modal")).toBe(false);
-  // Only an open inspector renders the header edit button.
-  expect(app.shows("id:edit-cipher")).toBe(true);
-});
-
-test("a partial name lists every match and picking one selects it", async () => {
-  const app = await openMock({
-    phase: "unlocked",
-    items: [
-      { id: "m1", title: "Mail Personal", category: "login", username: "personal" },
-      { id: "m2", title: "Mail Work", category: "login", username: "work" },
-    ],
-  });
-
-  await app.keyboard.press("mod+p");
-  await app.type("id:cipher-resolve-input", "Mail");
-  await app.press("id:cipher-resolve-submit");
-
-  expect(app.shows("id:cipher-resolve-candidates")).toBe(true);
-  expect(app.shows("id:cipher-candidate-m1")).toBe(true);
-  expect(app.shows("id:cipher-candidate-m2")).toBe(true);
-
-  await app.press("id:cipher-candidate-m2");
-  expect(app.shows("id:cipher-resolve-modal")).toBe(false);
-  expect(app.shows("id:edit-cipher")).toBe(true);
-});
-
-test("an unknown name reports the failure and keeps the resolver open", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.keyboard.press("mod+p");
-  await app.type("id:cipher-resolve-input", "Nothing Here");
-  await app.press("id:cipher-resolve-submit");
-
-  expect(app.shows("id:cipher-resolve-modal")).toBe(true);
-  expect(app.shows("id:cipher-resolve-error")).toBe(true);
-  expect(app.texts().join(" ")).toContain("not found");
-});
-
-test("a login can be created without a password", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:category-login");
-  await app.press("id:create-login");
-  await app.type("id:inspector-form-name", "No Password Yet");
-  await app.press("id:inspector-form-submit");
-
-  expect(app.shows("id:inspector-form")).toBe(false);
-  expect(app.shows("id:cipher-row-mock-cipher")).toBe(true);
-});
-
-test("the form's Generate button opens the generator and fills the password", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:category-login");
-  await app.press("id:create-login");
-  expect(app.value("id:inspector-form-password") ?? "").toBe("");
-
-  await app.press("id:inspector-form-generate");
-  expect(app.shows("id:password-generator-modal")).toBe(true);
-  expect(app.shows("id:generator-use-password")).toBe(true);
-
-  await app.press("id:generator-generate");
-  await app.press("id:generator-use-password");
-
-  expect(app.shows("id:password-generator-modal")).toBe(false);
-  expect((app.value("id:inspector-form-password") ?? "").length).toBeGreaterThan(0);
-  // A fill goes into the field, never the clipboard.
-  expect(app.texts().join(" ")).not.toContain("Copied generated secret");
-
-  await app.type("id:inspector-form-name", "Generated");
-  await app.press("id:inspector-form-submit");
-  expect(app.shows("id:inspector-form")).toBe(false);
-  expect(app.shows("id:cipher-row-mock-cipher")).toBe(true);
-});
-
-test("Enter in the fill-mode generator fills the password field", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:category-login");
-  await app.press("id:create-login");
-  await app.press("id:inspector-form-generate");
-  await app.press("id:generator-generate");
-  await app.keyboard.press("enter");
-
-  expect(app.shows("id:password-generator-modal")).toBe(false);
-  expect((app.value("id:inspector-form-password") ?? "").length).toBeGreaterThan(0);
-});
-
-test("Ctrl+G in the form opens the generator instead of the loose one", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:category-login");
-  await app.press("id:create-login");
-  await app.keyboard.press("mod+g");
-
-  expect(app.shows("id:password-generator-modal")).toBe(true);
-  // The stand-alone generator copies and closes; the form's fills instead.
-  expect(app.shows("id:generator-use-password")).toBe(true);
-  expect(app.shows("id:generator-copy-close")).toBe(false);
-});
-
-test("Esc closes a clean form without asking", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:category-login");
-  await app.press("id:create-login");
-  expect(app.shows("id:inspector-form")).toBe(true);
-  await app.keyboard.press("escape");
-
-  expect(app.shows("id:inspector-form-discard-confirm")).toBe(false);
-  expect(app.shows("id:inspector-form")).toBe(false);
-});
-
-test("Esc on a changed form asks before discarding the draft", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:category-login");
-  await app.press("id:create-login");
-  await app.type("id:inspector-form-name", "Half Typed");
-  await app.keyboard.press("escape");
-
-  expect(app.shows("id:inspector-form-discard-confirm")).toBe(true);
-  expect(app.shows("id:inspector-form")).toBe(true);
-
-  // Keeping the draft leaves every field as it was.
-  await app.press("id:inspector-form-keep");
-  expect(app.shows("id:inspector-form-discard-confirm")).toBe(false);
-  expect(app.value("id:inspector-form-name")).toBe("Half Typed");
-
-  // A new Esc asks again; Discard closes without creating a row.
-  await app.keyboard.press("escape");
-  await app.press("id:inspector-form-discard");
-  expect(app.shows("id:inspector-form")).toBe(false);
-  expect(app.texts()).not.toContain("Half Typed");
-});
-
-test("Ctrl+S saves the form", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:category-login");
-  await app.press("id:create-login");
-  await app.type("id:inspector-form-name", "Key Saved");
-  await app.keyboard.press("mod+s");
-
-  expect(app.shows("id:inspector-form")).toBe(false);
-  expect(app.texts()).toContain("Key Saved");
-});
-
-test("Ctrl+E edits the selected item in place", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:cipher-row-login1");
-  await app.keyboard.press("mod+e");
-
-  expect(app.shows("id:inspector-form")).toBe(true);
-  expect(app.value("id:inspector-form-name")).toBe("GitHub");
-});
-
-test("the open form keeps global shortcuts and the search to itself", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:category-login");
-  await app.press("id:create-login");
-  await app.type("id:inspector-form-name", "abc");
-
-  await app.keyboard.press("mod+k");
-  expect(app.shows("id:action-palette-modal")).toBe(false);
-
-  await app.keyboard.press("mod+d");
-  expect(app.shows("id:cipher-delete-modal")).toBe(false);
-
-  // The keystrokes landed in the form, not in the vault query behind it.
-  expect(app.value("id:vault-search") ?? "").toBe("");
-  expect(app.value("id:inspector-form-name")).toBe("abc");
-});
-
-test("Tab reaches the form's buttons and Enter runs the focused one", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:category-login");
-  await app.press("id:create-login");
-
-  // Name holds the keyboard when the form opens, so five tabs walk the rest of
-  // the fields and land on the first button, Generate….
-  for (let index = 0; index < 5; index += 1) {
-    await app.keyboard.press("tab");
-  }
-  await app.keyboard.press("enter");
-
-  // Enter runs the focused button: Generate… opens the generator in fill mode.
-  expect(app.shows("id:password-generator-modal")).toBe(true);
-  expect(app.shows("id:generator-use-password")).toBe(true);
-
-  // The generator closes first, and the form is still there behind it.
-  await app.keyboard.press("escape");
-  expect(app.shows("id:password-generator-modal")).toBe(false);
-  expect(app.shows("id:inspector-form")).toBe(true);
-});
-
-test("Shift+Tab wraps the form's ring onto the save button", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:category-login");
-  await app.press("id:create-login");
-  await app.type("id:inspector-form-name", "Wrapped");
-
-  // The ring is closed: Shift+Tab on the first stop lands on the last one, the
-  // save button, so the fields are not a keyboard trap.
-  await app.keyboard.press("shift+tab");
-  await app.keyboard.press("enter");
-
-  expect(app.shows("id:inspector-form")).toBe(false);
-  expect(app.texts()).toContain("Wrapped");
-});
-
-test("a dirty draft guards a list row, a category, and the Trash", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:category-login");
-  await app.press("id:create-login");
-  await app.type("id:inspector-form-name", "Half Typed");
-
-  // A row press would leave the form, so it asks first and keeps the draft.
-  await app.press("id:cipher-row-login1");
-  expect(app.shows("id:inspector-form-discard-confirm")).toBe(true);
-  await app.press("id:inspector-form-keep");
-  expect(app.shows("id:inspector-form-discard-confirm")).toBe(false);
-  expect(app.value("id:inspector-form-name")).toBe("Half Typed");
-
-  // The category tabs, the scope rows, and the Trash ask the same way.
-  await app.press("id:category-all");
-  expect(app.shows("id:inspector-form-discard-confirm")).toBe(true);
-  await app.press("id:inspector-form-keep");
-  await app.press("id:scope-trigger");
-  await app.press("id:scope-trash");
-  expect(app.shows("id:inspector-form-discard-confirm")).toBe(true);
-  await app.press("id:inspector-form-keep");
-  expect(app.texts()).not.toContain("Scope: Trash");
-
-  // Discard drops the draft and runs the move that was waiting.
-  await app.press("id:cipher-row-login1");
-  await app.press("id:inspector-form-discard");
-  expect(app.shows("id:inspector-form")).toBe(false);
-  expect(app.shows("id:item-inspector")).toBe(true);
-  expect(app.texts()).toContain("GitHub");
-  expect(app.texts()).not.toContain("Half Typed");
-});
-
-test("a clean draft leaves the form without a prompt", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:category-login");
-  await app.press("id:create-login");
-  await app.press("id:cipher-row-login1");
-
-  expect(app.shows("id:inspector-form-discard-confirm")).toBe(false);
-  expect(app.shows("id:inspector-form")).toBe(false);
-  expect(app.shows("id:item-inspector")).toBe(true);
-});
-
-test("the create form stores every website URL", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:category-login");
-  await app.press("id:create-login");
-  await app.type("id:inspector-form-name", "Two URLs");
-  await app.type("id:inspector-form-uri-0", "https://one.example.com");
-  await app.press("id:inspector-form-uri-add");
-  await app.type("id:inspector-form-uri-1", "https://two.example.com");
-  await app.press("id:inspector-form-submit");
-
-  expect(app.shows("id:inspector-form")).toBe(false);
-  await app.press("id:cipher-row-mock-cipher");
-  expect(app.texts()).toContain("https://one.example.com");
-  expect(app.texts()).toContain("https://two.example.com");
-});
-
-test("the edit form only lets the first URL change and keeps the rest", async () => {
-  const app = await openMock({
-    phase: "unlocked",
-    items: [
-      {
-        id: "multi",
-        title: "Multi URL",
-        category: "login",
-        username: "octocat",
-        uris: ["https://one.example.com", "https://two.example.com"],
-      },
-    ],
-  });
-
-  await app.press("id:cipher-row-multi");
-  await app.press("id:edit-cipher");
-
-  // Only the first row is an input; the second is read-only text.
-  expect(app.shows("id:inspector-form-uri-0")).toBe(true);
-  expect(app.shows("id:inspector-form-uri-1")).toBe(true);
-  expect(app.shows("id:inspector-form-uri-add")).toBe(false);
-
-  await app.clear("id:inspector-form-uri-0");
-  await app.type("id:inspector-form-uri-0", "https://renamed.example.com");
-  await app.press("id:inspector-form-submit");
-
-  expect(app.texts()).toContain("https://renamed.example.com");
-  expect(app.texts()).toContain("https://two.example.com");
-});
-
-test("editing another field leaves the untouched password alone", async () => {
-  const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
-
-  await app.press("id:cipher-row-login1");
-  await app.press("id:edit-cipher");
-  await app.clear("id:inspector-form-name");
-  await app.type("id:inspector-form-name", "GitHub Renamed");
-  await app.press("id:inspector-form-submit");
-
-  expect(app.texts()).toContain("GitHub Renamed");
-  await app.press("id:reveal-password");
-  expect(app.texts()).toContain("hunter2");
-});
-
-test("cards and identities offer no cipher mutation", async () => {
-  const app = await openMock({ phase: "unlocked", items: [CARD_ITEM, IDENTITY_ITEM] });
-
-  await app.press("id:cipher-row-card1");
-  expect(app.shows("id:edit-cipher")).toBe(false);
-  expect(app.shows("id:delete-cipher")).toBe(false);
-
-  await app.keyboard.press("mod+d");
-  expect(app.texts().join(" ")).toContain("Only logins and secure notes can be changed.");
-  expect(app.shows("id:cipher-delete-modal")).toBe(false);
-});

@@ -2,16 +2,16 @@
 
 ## 1. Overview & Repository Role
 
-`omawarden-app` (`~/Development/linux/omawarden-app`, GitHub: `https://github.com/omawarden/omawarden-app`) is the standalone cross-platform Native Shell (`nsh` `0.6.1`) frontend for the `@omawarden` ecosystem:
+`omawarden-app` (GitHub: `https://github.com/omawarden/omawarden-app`) is the standalone cross-platform Native Shell (`nsh` `0.10.1`) frontend for the `@omawarden` ecosystem:
 
-1. **`omawarden-cli`** (currently located at `~/Development/linux/omarchy-bitwarden/omawarden`): The Rust cryptographic engine, keyring bridge, SSH agent, and Unix socket daemon.
-2. **`omawarden-app`** (`~/Development/linux/omawarden-app`): This repository — a 100% **TSX + Tailwind + `nsh/base`** UI backed by a thin Rust native module (`#[native_module("omawarden-app/native")]`) that links directly against the `omawarden` crate (`path = "../omarchy-bitwarden/omawarden"`).
-3. **`omarchy-bitwarden-plugin`**: Thin Quickshell/Omarchy Shell wrapper (to be slimmed down in a later phase; **DO NOT modify `~/Development/linux/omarchy-bitwarden` in this phase**).
+1. **`omawarden-engine`** (sibling checkout `../omawarden`): The Rust cryptographic engine, keyring bridge, SSH agent, and Unix socket daemon. The resident `omawarden` binary is the `omawarden-cli` member.
+2. **`omawarden-app`** (this repository): a 100% **TSX + Tailwind + `nsh/base`** UI backed by a thin Rust native module (`#[native_module("omawarden-app/native")]`) that links directly against the `omawarden-engine` crate, renamed to `omawarden` in `Cargo.toml` (`path = "../omawarden/omawarden-engine"`).
+3. **`omarchy-bitwarden-plugin`** is the Quickshell-based Omarchy Overlay. Omarchy can also launch the standalone app directly.
 
 ### Toolchain Paths
-- `nsh` binary: `~/.local/share/mise/installs/github-longbridge-nsh/latest/bin/nsh` (version `0.6.1`, installed via `mise`).
+- `nsh` binary: `~/.local/share/mise/installs/github-longbridge-nsh/latest/bin/nsh` (version `0.10.1`, installed via `mise`).
 - Primary desktop target: Linux GTK 4 (`--target linux`). GPUI is a development and embedding backend (`nsh run --target gpui`), not a package target; the web build uses `--target web`.
-- Reference implementation for 1:1 behavioral parity: `~/Development/linux/omarchy-bitwarden/OmarchyBitwarden.qml` and `~/Development/linux/omarchy-bitwarden/components/*.qml`.
+- Reference implementation for 1:1 behavioral parity: `../omarchy-bitwarden/OmarchyBitwarden.qml` and `../omarchy-bitwarden/components/*.qml`.
 
 ---
 
@@ -42,10 +42,10 @@ Following deep-module design principles ("Design It Twice" Hybrid Design 3 + Des
    - In `real_snapshot()`, when the daemon is not yet unlocked or running, also query `auth_manager().get_status(false)` in-process so `locked` vs `login` state, `email`, `server_url`, and `quick_unlock` readiness are always accurate even before the daemon starts.
 3. **In-Process Clipboard Guard (`clipboard_copy`)**:
    - `omawarden::clipboard::ClipboardManager::copy_with_expiry` spawns `std::env::current_exe().arg("clipboard-holder")` when `clear_seconds > 0`.
-   - To avoid spawning the NSH GUI binary as `clipboard-holder`, `clipboard_copy(text, sensitive)` in `src/lib.rs` **MUST**:
-     1. Call `ClipboardManager::default().copy(text, sensitive, 0)` (which sets the Wayland clipboard via `wl-copy` without spawning `current_exe()`).
-     2. If `sensitive && config.clipboard_clear_seconds > 0`, increment a global `AtomicU64` generation counter and spawn an in-process Rust timer thread (`std::thread::spawn`) that sleeps for `clipboard_clear_seconds` and clears the clipboard (`Command::new("wl-copy").arg("--clear")`) if the generation counter has not changed.
-4. **Stateful Vault & SSH Agent Operations**: Talk to the Unix socket daemon (`omawarden::daemon::send_request`) using the existing IPC actions (`ping`, `status`, `unlock`, `quick_unlock`, `wipe_quick_unlock`, `set_quick_unlock`, `lock`, `sync`, `list`, `search`, `ssh_key_create`, `get_item`, `get_ssh_key`, `get_attachment_key`, `totp`, `ssh_agent_apply`, `ssh_agent_status`, `ssh_agent_pending`, `ssh_agent_reply`).
+   - To avoid spawning the NSH GUI binary as `clipboard-holder`, `clipboard_copy(text, sensitive)` **MUST**:
+     1. Call `ClipboardManager::default().copy(text, sensitive, 0)`, which copies through the engine's resolved Clipboard Provider (Wayland's `wl-copy` on Linux, the pasteboard on macOS) without spawning `current_exe()`.
+     2. If `sensitive && config.clipboard_clear_seconds > 0`, take the next value of a global `AtomicU64` generation counter and spawn an in-process Rust timer thread that sleeps for `clipboard_clear_seconds` and then clears the clipboard through `ClipboardManager::default().clear()` if the generation counter has not changed. The clear MUST go through the engine rather than an external command, so the resolved provider decides how to clear instead of the app hardcoding a Linux command. Where a provider offers takeover protection it now applies: the macOS pasteboard provider compares the `changeCount` it recorded at copy time and declines to wipe a selection another application took over. (At this engine revision the Linux providers still clear unconditionally, so their behaviour is unchanged there.) Whether a scheduled clear is still the newest is a pure function of the counter, so tests exercise both answers without sleeping.
+4. **Stateful Vault & SSH Agent Operations**: Talk to the Unix socket daemon (`omawarden::daemon::send_request`) using the existing IPC actions (`ping`, `status`, `unlock`, `quick_unlock`, `wipe_quick_unlock`, `set_quick_unlock`, `lock`, `sync`, `list`, `search`, `ssh_key_create`, `get_item`, `get_ssh_key`, `attachment_download`, `attachment_upload`, `attachment_delete`, `totp`, `ssh_agent_apply`, `ssh_agent_status`, `ssh_agent_pending`, `ssh_agent_reply`).
    - Background status/ping polls **MUST** pass `"touch": false` so daemon idle auto-lock is never reset by background UI timers.
 5. **Stateless Operations**: Call `omawarden` Rust library functions directly in-process:
    - `omawarden::generator::{generate_password, generate_passphrase, PasswordOptions, PassphraseOptions}`
@@ -80,14 +80,21 @@ pub mod native {
         /// Initialize the app or handle an external summon payload (e.g. `{"view":"ssh-approval","id":1}`).
         pub fn boot(payload_json: Option<String>) -> VaultSnapshotView;
 
-        /// Re-check system dependencies (omawarden, libsecret/secret-tool, wl-clipboard/wl-copy, libfido2).
+        /// Re-check this host's system dependencies (the daemon, plus libsecret/secret-tool, wl-clipboard/wl-copy and optional libfido2 on Linux).
         pub fn check_dependencies() -> DependencyStatusView;
 
-        /// Launch floating terminal to install missing system packages.
+        /// Check for a usable pacman installer without running the other diagnostics.
+        pub fn package_installer_available() -> bool;
+
+        /// Return true when the terminal launch request has been dispatched.
         pub fn install_missing_dependencies(packages: Vec<String>) -> bool;
 
-        /// Authenticate or unlock the vault (password login, API key login, 2FA, Device OTP, master password unlock, Polkit quick unlock).
-        pub fn authenticate(input: AuthActionInput) -> VaultSnapshotView;
+        /// Authenticate or unlock the vault with a password, API key, 2FA or device OTP.
+        /// None means the probe is still stopping and no login was attempted.
+        pub fn authenticate(input: AuthActionInput) -> Option<VaultSnapshotView>;
+
+        /// Run the system authentication prompt off the UI thread.
+        pub async fn quick_unlock(input: AuthActionInput) -> VaultSnapshotView;
 
         /// Send two-factor verification email.
         pub fn send_two_factor_email(email: String, password: String) -> ActionOutcomeView;
@@ -116,7 +123,7 @@ pub mod native {
         /// Compute live TOTP code and remaining TTL for a cipher item.
         pub fn refresh_totp(cipher_id: String) -> TotpLiveView;
 
-        /// Copy a specific field of a cipher item to the Wayland clipboard with Clipboard Guard TTL.
+        /// Copy a specific field of a cipher item to the platform clipboard with Clipboard Guard TTL.
         pub fn copy_cipher_field(cipher_id: String, field: String, custom_index: Option<u32>) -> CopyOutcomeView;
 
         /// Copy arbitrary text to the clipboard with optional sensitivity flag.
@@ -164,7 +171,7 @@ pub mod native {
         /// Check for engine/plugin updates.
         pub fn check_updates(force: bool) -> UpdateStatusView;
 
-        /// Safely open an `http://` or `https://` URL via `xdg-open` (rejecting all other schemes).
+        /// Safely open an `http://` or `https://` URL through the host launcher (`xdg-open` on Linux, `open` on macOS; rejecting all other schemes).
         pub fn launch_url(raw_url: String) -> bool;
     }
 }
@@ -212,7 +219,7 @@ pub mod native {
   `query_trash` keeps the reply's `VaultItem`s in a Trash-owned map beside the
   rows, so the inspector renders a deleted cipher's fields without a second
   request. The map never enters `CachedVault` and is cleared with the loaded
-  Trash rows. `get_item`, `get_ssh_key`, `totp` and `get_attachment_key` stay
+  Trash rows. `get_item`, `get_ssh_key`, `totp` and `attachment_download` stay
   active-only: widening one of them would move a state flag into the read every
   other feature depends on, and would turn row selection into a daemon request.
   The live TOTP code is computed locally from the in-memory seed, because the
@@ -235,7 +242,7 @@ pub mod native {
    - Password generator length MUST be strictly validated in `5..=128`. Values outside this range (or non-numeric) must return an explicit, actionable error (`"Password length must be between 5 and 128 characters. Use 14 or more characters for a strong password."`) and NEVER be silently clamped.
    - Passphrase generator word count MUST be strictly validated in `3..=20`. Values outside this range must return `"Passphrase word count must be between 3 and 20 words."` and NEVER be silently clamped.
 2. **No Plaintext Secret Leakage**:
-   - Clipboard copies of passwords, TOTPs, CVVs, private keys, and hidden custom fields MUST pass `sensitive = true` (`wl-copy --sensitive` + Clipboard Guard auto-clear after `clipboard_clear_seconds`).
+   - Clipboard copies of passwords, TOTPs, CVVs, private keys, and hidden custom fields MUST pass `sensitive = true` (the provider marks the copy sensitive where it can, and the Clipboard Guard auto-clears after `clipboard_clear_seconds`).
    - Diagnostic logs and server URLs in the Logs tab must redact tokens, passwords, private IPs, **absolute paths, and local filenames** (`sanitize_log` / `sanitize_server_url`).
 3. **Strict URL Scheme Validation**:
    - `launch_url` must parse with `url::Url::parse` and only allow `http` or `https` schemes.
@@ -340,8 +347,8 @@ engine's `Config`. The daemon and the CLI must never gain a presentation field.
 ### 5.1 Core View States (`effectiveView`)
 1. **`components/DependencyCheckView.tsx`** — the plugin's prerequisite gate, on the app's primitives:
    - Header: accent `terminal` glyph (the icon set has no wrench), `System Dependencies Required`, a `Prerequisite Setup` badge, and the Arch/AUR explanation.
-   - One card per package (`omawarden`, `libsecret`, `wl-clipboard`, `libfido2`): background and border tinted by state (green installed, red missing required, warning missing optional), a state dot, the name, a `Required`/`Optional` tag, the version when known, the description, and a `✓ Ready` / `✗ Missing` pill.
-   - `↻ Recheck` beside one full-width install button whose label carries the state and the missing names (`⚡ Install Missing Packages (libsecret)`, or `✓ All Dependencies Installed` and disabled). It calls `OmawardenBridge.installMissingDependencies`; the floating-terminal note sits underneath.
+   - One card per dependency row this host reports (`omawarden`, `libsecret`, `wl-clipboard`, `libfido2` on Linux; the daemon and the optional `libfido2` on macOS): background and border tinted by state (green installed, red missing required, warning missing optional), a state dot, the name, a `Required`/`Optional` tag, the version when known, the description, and a `✓ Ready` / `✗ Missing` pill.
+   - `↻ Recheck` beside one full-width install button whose label carries the state and the missing names (`⚡ Install Missing Packages (libsecret)`, or `✓ All Dependencies Installed` and disabled). `OmawardenBridge.installMissingDependencies` requests a terminal for pacman. The receipt confirms dispatch. On a host whose packages the app cannot install, `canInstall()` hides the button and the note, and `↻ Recheck` stands alone.
    - There is no `Continue`: a missing required package is not something the screen lets you click past. The engine minimum-version check is not ported — the app ships its own engine.
 2. **`components/AuthView.tsx`** — login, two-factor and lock share one flat, centred column (`maxWidth: 360`) and one header shape: the app's logo (login) or a `lock` glyph (locked), the action's title (`Log In to Bitwarden`, `Vault is Locked`), and a subtitle. The engine error banner sits between the header and the form.
    - **Login Step** — logging in takes two steps. This is a deliberate divergence from the plugin, which keeps the first factor's fields visible under the two-factor block:
@@ -352,19 +359,32 @@ engine's `Config`. The daemon and the CLI must never gain a presentation field.
    - **Second Factor Mode**:
      - Driven by the engine's `twoFactor` phase; the step decides whether the credentials or the challenge is on screen, under the shared header and column.
      - Supports Authenticator App (`0`), Email (`1`, with `"Resend Email"` button), YubiKey OTP (`3`), and FIDO2 WebAuthn Security Key (`7`, showing `fido2Status` and retry button), plus New Device Verification OTP (same step, no provider tabs).
+     - The security key card and primary action share one decision. Only `available` permits verification. A failed device check offers `Check Again`. When the selected Linux method needs `fido2-token`, both install buttons use the same lightweight launcher check as the dependency screen. The card owns installation advice, including manual steps for hosts without an eligible terminal.
+     - Passive discovery uses the initial engine result, then checks again two seconds after the last completed read. Hiding the window, leaving the challenge or switching providers retires the current read. Reopening checks once. Only one probe may run at a time. Only password sign-in and a security key submission wait for a running probe. A password retry after Back can start WebAuthn automatically. Authenticator, Email, YubiKey OTP and New Device Verification proceed without waiting.
+     - Passive `fido2-token -L` discovery has a two-second deadline and a 64 KiB output limit. On timeout, read failure or excess output the app terminates the child and waits up to 250 ms for exit. If exit is still unconfirmed, the app keeps the child handle and checks it before another probe or a sign-in that can start WebAuthn. If the sign-in cannot start, the bridge returns no snapshot. The form shows a retry message and keeps the current step, provider and challenge. Polling resumes only if the visible challenge still needs a security key. The engine controls the user-presence timeout.
      - The banner reads the store's `authError`, so a failed code's message is cleared with the step rather than following the user back to the credentials.
    - **Locked / Unlock Mode**:
      - Subtitle `Logged in as <email>`; the server URL is not repeated here.
-     - Master Password input, then **Polkit Quick Unlock (`ADR-0025`)** above `Unlock Vault` when `quickUnlockReady` is true (`OmawardenBridge.authenticate({ kind: "quickUnlock", ... })`), so the cheaper path is reached first.
+     - When `quickUnlockReady` is true, **Quick Unlock** appears above `Unlock Vault`. `OmawardenBridge.quickUnlock` runs asynchronously with Linux Polkit (ADR 0025) or macOS LocalAuthentication (ADR 0043). If system authentication is unavailable, focus returns to the password field.
      - A right-aligned `Log out from account` text button that expands in place into `Confirm Log Out` / `Cancel`.
-3. **`VaultWorkspace` (when `unlocked`)**:
+3. **`VaultWorkspace` (when `unlocked`)** — a row of two columns: the Navigation Sidebar, and a content column stacking the search row, the category tabs, the two content panes and the footer. Expanded, the sidebar is a full-height fixed column of `NAV_SIDEBAR_WIDTH` (240) and the content column takes the rest; collapsed, the sidebar is not rendered and the content column is the whole window, exactly the layout the app had before it (ADR 0005).
+   - **`components/NavSidebar.tsx`** — the standing navigation furniture:
+     - Head: the app's icon (`assets/icon.png`, `nav-app-icon`) beside `Omawarden` (`nav-app-name`). Neither is a control.
+     - Middle: one `Scroll` holding `VAULTS`, `FOLDERS`, and a conditional `COLLECTIONS` group below `FOLDERS`. `VAULTS` and `FOLDERS` always render so a sync cannot move the sidebar's shape under the pointer; `VAULTS` is every `scopeOptions()` entry (`shield` for `all`, `user` for personal, `building` per organization), `FOLDERS` is an `All Folders` reset row (`nav-folder-all`) then every `folderOptions()` entry, and `COLLECTIONS` renders only when `collectionOptions()` is non-empty (hidden when empty or in `Personal`), listing each collection keyed by engine id (`nav-collection-<id>`) with a `playing-cards-fan` glyph and no `All Collections` reset row. Rows carry their live count; an empty `VAULTS` group keeps its heading and a muted one-line hint.
+     - Foot: the Trash row (`nav-trash`, `trash` glyph, count from `trashCount()`) ends the scrolling list just below it with no rule of its own — it is the last place, so a long folder list scrolls past it and it stays put — and the account row (`nav-user`) sits under a rule below it: a circular initial avatar, `snapshot.email` and the server host from `extractHost`, both clamped to one line with the full value as the tooltip. The account itself is not a control; the gear beside it (`nav-settings`) opens the same settings dialog the footer's `Settings` button does.
+     - Rows are ordinary action controls (`actionID` + `useAction`), so they join the Tab ring in render order and `Space`/`Enter` press them. Every row goes through the store's existing entry points (`setScope`, `setFolder`, `setCollection`, `openTrash`), so the Inspector Form's leave guard keeps working on a sidebar press.
+     - Vault and folder/collection are independent dimensions (folders and collections are mutually exclusive) and a vault may highlight alongside either a folder or a collection; the list shows their intersection. The Trash is a view rather than a scope, so while it is open no group highlights and all three are drawn at reduced opacity, but the rows still work — a folder or collection row leaves the Trash.
+   - **The two content panes** — expanded, `VaultItemList` and `ItemInspector` are two `ResizablePanel`s in one `ResizablePanelGroup` with a single draggable boundary: the list asks for `itemListPanelSize()` (`itemListWidth(window)`, the window-following curve, until the user drags), within `ITEM_LIST_MIN_WIDTH`/`ITEM_LIST_MAX_WIDTH`, and `onResize` stores the dragged width in `markItemListWidthTouched`. The pane is handed the width, so the list renders with `fit` and stops asking for one of its own. Collapsed, the group is not rendered at all and the panes are the plain row the app has always drawn. Only one geometry model is ever live.
    - **`components/SearchHeader.tsx`**:
-     - Search input with instant fuzzy filtering, a match counter pill (`visible / total`), a clear button, and the `"Scope"` selector trigger. Global actions live in the footer.
-     - `Ctrl+F` puts the keyboard in the search box and selects the query already there, so the first keystroke replaces it while the filtered list stays put. It answers only while the vault is usable — unlocked, no dialog, window at or above its minimum — and the command palette carries the same row as `Search Vault`.
-     - The field is the vault's home position for the keyboard: unlocking or showing the vault focuses it, and the minimum-window gate or an open dialog blurs it, so a dialog's own fields and Escape get the keyboard. Closing a dialog does not give the focus back; only the palette's `Search Vault` asks for it. The Inspector Form is the exception: closing it, saved or discarded, hands the keyboard back to the search with the query left as it was.
+     - Search input with instant fuzzy filtering, a clear button, and — collapsed only — the `"Scope"` selector trigger that opens `ScopeDropdown`. Global actions live in the footer.
+     - The sidebar toggle (`nav-sidebar-toggle`, `panel-left` glyph) sits at the far left, before the search field, so it is the first stop of the Tab ring and the only control that brings the sidebar back. It is disabled — not hidden — when the window is too narrow for the sidebar, and its tooltip says to widen the window. The toggle, the search field and the scope trigger share one `lengths().searchControlHeight`: they are one row, so a square toggle, the field's own minimum and the trigger's text plus padding would otherwise leave three edges at three heights.
+     - The scope trigger is a component of its own (`ScopeTrigger`) so its action registers where it renders rather than in `SearchHeader`'s body; otherwise it would land at the head of the Tab ring, ahead of the toggle drawn to its left.
+     - `Ctrl+F` puts the keyboard in the search box and selects the query already there, so the first keystroke replaces it while the filtered list stays put. It answers only while the vault is usable — unlocked, no dialog, window at or above its minimum height — and the command palette carries the same row as `Search Vault`.
+     - The field is the vault's home position for the keyboard: unlocking or showing the vault focuses it, and the short-window gate or an open dialog blurs it, so a dialog's own fields and Escape get the keyboard. Closing a dialog does not give the focus back; only the palette's `Search Vault` asks for it. The Inspector Form is the exception: closing it, saved or discarded, hands the keyboard back to the search with the query left as it was.
      - While the field holds the keyboard, NSH would hand every non-character key to it, so the vault's arrows and `Ctrl+Enter` are re-bound with `when: "always"` while the vault is usable. `Enter` submits through the field's own `onSubmit` (the primary copy, caret kept), and Tab blurs the field before moving the action ring so `Space` can activate the focused action. Escape stays the input's.
-   - **`components/ScopeDropdown.tsx`**:
-     - Filter by Vault Scope (`All Vaults`, `My Vault (Personal)`, or specific `Organizations` & `Collections`) and `Folders`, with live item counts per scope/folder.
+     - `Ctrl+\` toggles the sidebar in either state: it does not change the open draft, so it answers while the Inspector Form is open, unlike the vault shortcuts, and a user who collapsed the sidebar needs it to come back.
+   - **`components/ScopeDropdown.tsx`** — the collapsed layout's way to the same filters:
+     - Filter by Vault Scope (`All Vaults`, `Personal`, or specific `Organizations`), `Folders`, and a conditional `Collections` column (shown in active view when `collectionOptions()` is non-empty, mutually exclusive with `Folders`), with live item counts per scope, folder, and collection.
    - **`components/CategoryTabBar.tsx`**:
      - Tabs for `All`, `Logins`, `Cards`, `Identities`, `Secure Notes`, `SSH Keys` with live category counts. On the SSH Keys tab, compact ghost actions create (`+`) or import an SSH key.
    - **`components/VaultItemList.tsx`**:
@@ -395,13 +415,18 @@ engine's `Config`. The daemon and the CLI must never gain a presentation field.
    - **`components/ToastAlert.tsx`**:
      - Status and error toast notifications with semantic contrast styling.
 
-### 5.2 Shell Overlay
+### 5.2 Shell Overlay and Sideways Scrolling
 
-- **`components/MinimumWindowGate.tsx`**:
-  - A full-bleed, opaque overlay mounted last in the root view, above the workspace, every modal and the toast. It reads the reactive window size through `store/windowGate.ts` and `theme/layout.ts`, shows the current size and the fixed minimum (`minimumWindowSize()`, `MIN_WINDOW_WIDTH` × `MIN_WINDOW_HEIGHT`), and clears when the window is resized back above it.
-  - The floor does not follow the text size: enlarging the text changes how much room the content wants, never how large a window the shell requires, so a window that fits at 100% also fits at 400%.
+- **`components/ShortWindowGate.tsx`**:
+  - A full-bleed, opaque overlay mounted last in the root view, above the workspace, every modal and the toast. It reads the reactive window size through `store/shellScroll.ts` and `theme/layout.ts`, and clears when the window is resized tall enough.
+  - It asks a height question only: `windowTooShort(size)` compares the height against `MIN_WINDOW_HEIGHT` (620). Width is not part of it, because a narrow window scrolls instead of gating.
+  - The floor does not follow the text size: enlarging the text changes how much room the content wants, never how tall a window the shell requires, so a window that fits at 100% also fits at 400%.
   - It has no controls. Only a resize clears it, and every keyboard path stands down while it is up.
   - It is an overlay rather than a replacement: the views beneath stay mounted, so a shrink-and-restore cycle preserves form input, modal state and scroll position. The vault shortcuts, the settings shortcut and the tab/space bindings stand down while it is up, and the vault search gives up the keyboard so typing goes nowhere until the window grows back.
+- **`App.tsx`'s root** is a column whose first child is a horizontal `Scroll` holding one `View` of `shellContentWidth(windowSize().width)` — the window's width, or the `MIN_LAYOUT_WIDTH` 900 floor, whichever is larger. Below the floor the content keeps that width and the shell scrolls sideways, so the panes are never squeezed and the interface never turns the user away for being narrow.
+  - The content view carries the fixed width because a horizontal scroll view lays its child out as wide as the child asks; a `minWidth` on the content is not a documented way to widen it.
+  - Every modal, the toast and the short-window gate are laid out against `app-root`, outside the scroll view. They stay centred in what the user can see and do not drift when the content moves.
+  - A plain wheel does not scroll a horizontal view sideways. The right-hand pane is reachable with Shift + wheel, the scrollbar, a trackpad's sideways gesture, or the keyboard: focusing a view reveals it, `ViewRef.reveal()` placing it `"nearest"` along horizontal scroll views (ADR 0006).
 
 ### 5.3 All 8 Modals
 
@@ -431,8 +456,8 @@ The card keeps the width it asks for, and the header wraps to fit it: the title 
    - 6 Tabs:
      - **General**: Server URL, Identity URL, Remember Email toggle, Show Website Icons toggle, Remember Last Search toggle, Check for Updates toggle, Download Directory, Max Attachment Size (MB).
      - **Appearance**: Theme Appearance (Dark Tokyo Night / Light Catppuccin Latte, persisted through the UI preferences bridge rather than the engine config) and Text size (a slider from 100% to 400% in 10% steps with a live percentage readout, persisted through the same preferences bridge). The display preferences live on their own tab so the connection form stays a form.
-     - **Security**: Auto-Lock Timeout (minutes), Clipboard Clear Timeout (seconds), Polkit Quick Unlock toggle (`quick_unlock`), SSH Agent toggle (`ssh_agent_enabled`), SSH Agent Confirmation Policy (`first-use`, `always`, `never`), Client mTLS Certificate & Key paths, Lock Now & Log Out actions.
-     - **Diagnose**: Engine Health check cards (Engine Installed, Server Reachable, Secret Service Keyring, Wayland Clipboard, Memory Locked `mlock`) with a `Refresh` button.
+     - **Security**: Auto-Lock Timeout (minutes), Clipboard Clear Timeout (seconds), Quick Unlock toggle (`quick_unlock`) with the host provider’s label, SSH Agent toggle (`ssh_agent_enabled`), SSH Agent Confirmation Policy (`first-use`, `always`, `never`), Client mTLS Certificate & Key paths, Lock Now & Log Out actions.
+     - **Diagnose**: Engine Health check cards (Engine Installed, Server Reachable, the host's keyring and clipboard rows, Memory Locked `mlock`) with a `Refresh` button. The keyring and clipboard rows are named for what the host really uses — "Secret Service Keyring" / `secret-tool` and "Wayland Clipboard" / `wl-copy` on Linux, "macOS Keychain" / Security.framework and "Clipboard" / the pasteboard on macOS — while each row's `ok` flag is the engine's value verbatim. Process memory is read from `/proc/self/statm` on Linux and from `ps -o rss=` on macOS; an unparseable reading yields zero rather than panicking.
      - **Logs**: Sanitized Server URL, Sanitized Log Viewer with All / Errors & Warnings / Info level filters and `"Copy Diagnostic Report"` and `"Refresh Health"` buttons.
      - **About**: App & Engine version, Git commit hash, Build date, Update check button (`checkUpdates(true)`), View Release Notes button, GitHub repository links.
 7. **`components/ReleaseNotesModal.tsx`**:
@@ -442,16 +467,19 @@ The card keeps the width it asks for, and the header wraps to fit it: the title 
 
 ### 5.4 Shell Layout Sizes (`theme/layout.ts`)
 
-- **`theme/layout.ts`** is the single source of every layout size the shell derives from the window: `SIDEBAR_MIN_WIDTH` (320), `SIDEBAR_MAX_WIDTH` (560), `SIDEBAR_WIDTH_RATIO` (0.3), `MIN_WINDOW_WIDTH` (900), `MIN_WINDOW_HEIGHT` (620) and `EMPTY_STATE_MAX_WIDTH` (420), plus the pure functions `sidebarWidth(windowWidth)`, `minimumWindowSize()` and `windowTooSmall(size)`.
-- The minimum is a fixed floor. `minimumWindowSize()` returns the two base minimums and `windowTooSmall()` compares against them, so the predicate and the gate's displayed minimum can never disagree. Neither takes a scale: the text size must not raise the window size the shell needs.
-- It also owns the lengths that exist to make room for text: `LABEL_GUTTER_WIDTH` (132), `GENERATOR_LABEL_WIDTH` (130), `WIDE_INPUT_WIDTH` (160), `OTP_CELL_WIDTH` (40), `OTP_CELL_HEIGHT` (44), `INPUT_MIN_HEIGHT` (36), and the pure `scaleLength(points, scale)` helper. `SYNC_INDICATOR_SIZE` (14) and `VAULT_ICON_SIZE` (16) keep the two visual icon sizes in the same module.
+- **`theme/layout.ts`** is the single source of every layout size the shell derives from the window: `ITEM_LIST_MIN_WIDTH` (320), `ITEM_LIST_MAX_WIDTH` (560), `ITEM_LIST_WIDTH_RATIO` (0.3), `NAV_SIDEBAR_WIDTH` (240), `NAV_SIDEBAR_MIN_WINDOW_WIDTH` (1140), `MIN_LAYOUT_WIDTH` (900), `MIN_WINDOW_HEIGHT` (620) and `EMPTY_STATE_MAX_WIDTH` (420), plus the pure functions `itemListWidth(windowWidth)`, `shellContentWidth(windowWidth)`, `minimumWindowHeight()`, `windowTooShort(size)` and `sidebarForcedCollapsed(windowWidth)`.
+- The two minimums are different kinds of thing. `MIN_WINDOW_HEIGHT` is a window floor (`windowTooShort()` compares against it), while `MIN_LAYOUT_WIDTH` is only a content width (`shellContentWidth()` keeps the content at it and the shell scrolls). The gate's displayed minimum comes from `minimumWindowHeight()`, so the predicate and the text can never disagree. Neither takes a scale: the text size must not raise the size the shell needs.
+- `NAV_SIDEBAR_WIDTH` is fixed at every text size on purpose: it is a width that divides the window, not a length that makes room for text, and long names truncate to one line with a tooltip instead. That is what makes `NAV_SIDEBAR_MIN_WINDOW_WIDTH` (1140) valid at every text size. The arithmetic: collapsed, `MIN_LAYOUT_WIDTH` gives the inspector 550 points (`900 − 20 padding − 320 list − 10 gap`); expanded pays for the sidebar, a plain fixed column rather than a member of the resizable group, so only the one handle between the list and the inspector is owed — `240 + 20 + 320 + 9 + 550 = 1139`, rounded up. `sidebarForcedCollapsed(windowWidth)` is the one predicate the workspace's layout and the toggle's disabled state both read.
+- It also owns the lengths that exist to make room for text: `LABEL_GUTTER_WIDTH` (132), `GENERATOR_LABEL_WIDTH` (130), `WIDE_INPUT_WIDTH` (160), `OTP_CELL_WIDTH` (40), `OTP_CELL_HEIGHT` (44), `INPUT_MIN_HEIGHT` (36), `SEARCH_CONTROL_HEIGHT` (32), and the pure `scaleLength(points, scale)` helper. `SYNC_INDICATOR_SIZE` (14) and `VAULT_ICON_SIZE` (16) keep the two visual icon sizes in the same module.
 - **`theme/typeScale.ts`** is the single source of every text size: `TypeStep` (thirteen names), `TypeScale`, the base `TYPE_SCALE` ladder from `2xs` (9) to `7xl` (28), and the pure `scaleType(factor)`.
-- `store/appStore.ts` exposes the reactive accessors beside `palette()`: `appFontScale` (the factor loaded from `ui.json` and set by the Text size slider), `totalScale()` (`fontScale() × appFontScale()`), `type()` (the ladder at the app factor, since `Text` applies the system factor itself) and `lengths()` (the six text-room lengths at `totalScale()`).
+- `store/appStore.ts` exposes the reactive accessors beside `palette()`: `appFontScale` (the factor loaded from `ui.json` and set by the Text size slider), `totalScale()` (`fontScale() × appFontScale()`), `type()` (the ladder at the app factor, since `Text` applies the system factor itself) and `lengths()` (the seven text-room lengths at `totalScale()`).
 - `components/Icon.tsx` keeps its `size` prop as the 100% value and multiplies it by `totalScale()` internally, so icon call sites stay unchanged. `GhostIconButton`'s 22-point hit area is a touch target and does not scale.
-- `components/VaultItemList.tsx` reads `sidebarWidth(windowSize().width)` at the point of use; the list follows the window alone, so the text size cannot widen it past the 3:7 split and push the detail pane out; no geometry signal is stored.
+- `components/VaultItemList.tsx` reads `itemListWidth(windowSize().width)` at the point of use while collapsed; the list follows the window alone, so the text size cannot widen it past the 3:7 split and push the detail pane out; no geometry signal is stored. Expanded, the pane is handed its width and the list renders with `fit`, so the two geometry models never fight.
+- `store/appStore.ts` keeps the expanded layout's own geometry: `sidebarCollapsed` (the persisted preference), `sidebarAllowed` (`!sidebarForcedCollapsed(windowSize().width)`), `sidebarExpanded` (both, the one predicate the layout reads), `sidebarToggleBlocked` (the user wants it, the window cannot), and `itemListPanelWidth` / `itemListPanelSize` / `markItemListWidthTouched`. The width is `null` until the first drag, meaning "follow the curve": `itemListPanelSize()` is `itemListWidth(window)` then, and the user's number afterwards. A window resize never rewrites either the preference or the dragged width.
+- `src/ui_prefs.rs` carries the preference in `ui.json` beside the theme and the text size, as `sidebarCollapsed` (default `false`, so a fresh install and an upgrade both open expanded and the feature is not invisible on the first launch after it ships). A `ui.json` written before the sidebar shipped simply has no key and opens expanded; a patch that says nothing about the sidebar leaves it alone.
 - `components/ItemInspector.tsx` lets its scroll body fill the pane: the sections are the cards, so a capped content column would leave a wide pane half empty. Section cards are 6-point rounded frames with 10 points of padding and an 8-point gap, and each field is a muted caption label above a medium-weight value with a 1pt rule between visible rows, matching the plugin's `ItemInspector.qml`. The item's icon, name, badges and category live at the top of the scroll body rather than in a header bar. Every spec list is built inside an `Each` binding, never in the component body, so a reveal toggle or a TOTP tick rebuilds the rows.
 - `components/EmptyInspector.tsx` caps its two-line empty-state column at `EMPTY_STATE_MAX_WIDTH` and centres it.
-- `store/windowGate.ts` exposes `windowBelowMinimum()`, the one predicate the gate and every keyboard path read. It passes the window size alone; the text size is not part of the question.
+- `store/shellScroll.ts` exposes `windowTooShortForShell()`, the one predicate the short-window gate and every keyboard path read. It passes the window size alone; the text size is not part of the question.
 - `store/searchFocus.ts` owns the vault search field's native ref and the only three ways anything moves the keyboard into or out of it: `setSearchField` (the `<Input ref>` callback), `focusSearch(selectAll)` (drops any action focus, focuses the field, and selects the whole query when asked) and `blurSearch()`. The `Ctrl+F` binding, the palette's `Search Vault` row and `SearchHeader`'s auto-focus all call it, so they cannot drift apart. The ref is a module value rather than a signal: it is a native handle, and the next mount overwrites it.
 - `store/cipherFormFocus.ts` owns the Inspector Form's field refs: each field registers under its key (`name`, `username`, `password`, `uri-N`, `notes`), `cipherFieldKeys()` sorts them into the order the form reads, and `focusedCipherField` says whether the keyboard is in a field or on a button. The password field's own handle lives here too, because the generator fills it from outside the form. Like the search's ref, the handles are module values rather than state.
 - `cycleVaultFocus` in `store/appStore.ts` is the one Tab entry point: it walks the form's ring while a draft is open (`currentLayer()` reports `"form"`) and the vault's action ring otherwise, so the two Tab bindings cannot disagree. `registerActionElement` and `setCipherFormActionRing` are what let that ring move real focus onto the form's buttons, and `guardCipherFormLeave` is the one way a navigation leaves the form behind.
@@ -512,7 +540,7 @@ Profiling `nsh run --window-size 1440x960` on Linux with GTK4 + dual AMD Vulkan 
 
 ## 7. Verification & Acceptance Criteria
 
-1. Initialize git repository in `~/Development/linux/omawarden-app` (`git init`, `git remote add origin https://github.com/omawarden/omawarden-app.git`). Do **NOT** push to remote.
+1. Initialize a git repository in this checkout (`git init`, `git remote add origin https://github.com/omawarden/omawarden-app.git`). Do **NOT** push to remote.
 2. Zero `Command::new("omawarden")` calls in `src/lib.rs` — daemon startup is delegated to `omawarden::daemon::ensure_daemon_running()` (the engine resolves and launches the executable), and all authentication (`login_password`, `login_apikey`, `unlock`, `quick_unlock`, `get_status`) executes in-process via the `omawarden` Rust crate.
 3. Run `~/.local/share/mise/installs/github-longbridge-nsh/latest/bin/nsh check` — must complete with **0 errors and 0 warnings**.
 4. Run `cargo test` — unit tests in `src/lib.rs` must pass 100%.

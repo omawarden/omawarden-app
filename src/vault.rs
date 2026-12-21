@@ -239,7 +239,6 @@ fn real_trash(filter: VaultFilterInput) -> VaultSnapshotView {
             String::new(),
             None,
             false,
-            false,
             None,
             error.or_else(|| Some("The vault is locked.".to_string())),
             rows,
@@ -338,7 +337,6 @@ pub(crate) struct CachedVault {
     server_url: String,
     identity_url: Option<String>,
     quick_unlock_ready: bool,
-    quick_unlock_usable: bool,
     last_sync: Option<String>,
     engine_version: Option<String>,
     items: Vec<VaultItem>,
@@ -374,7 +372,6 @@ impl CachedVault {
             self.server_url.clone(),
             self.identity_url.clone(),
             self.quick_unlock_ready,
-            self.quick_unlock_usable,
             None,
             error,
             rows,
@@ -395,7 +392,7 @@ pub(crate) fn cached_vault() -> &'static Mutex<Option<CachedVault>> {
 /// The decrypted ciphers the last Trash read carried, keyed by id.
 ///
 /// The daemon's `list` reply is the only channel that reaches a trashed cipher:
-/// every per-item read (`get_item`, `get_ssh_key`, `totp`, `get_attachment_key`)
+/// every per-item read (`get_item`, `get_ssh_key`, `totp`, `attachment_download`)
 /// resolves through the active-only `find_item`. So the Trash read keeps what it
 /// parsed instead of projecting it away and dropping it.
 ///
@@ -612,7 +609,6 @@ pub(crate) fn real_snapshot(filter: VaultFilterInput) -> VaultSnapshotView {
                 server_url: sanitized_server_url.clone(),
                 identity_url: sanitized_identity_url.clone(),
                 quick_unlock_ready,
-                quick_unlock_usable: config.quick_unlock,
                 last_sync: last_sync.clone(),
                 engine_version: engine_version.clone(),
                 items,
@@ -629,7 +625,6 @@ pub(crate) fn real_snapshot(filter: VaultFilterInput) -> VaultSnapshotView {
         sanitized_server_url,
         sanitized_identity_url,
         quick_unlock_ready,
-        config.quick_unlock,
         None,
         None,
         rows,
@@ -772,6 +767,7 @@ mod tests {
             sub_title: String::new(),
             notes: Some("a note".to_string()),
             favorite: false,
+            reprompt: None,
             created_at: None,
             updated_at: None,
             deleted_at: None,
@@ -780,6 +776,14 @@ mod tests {
             organization_id: None,
             organization_name: None,
             collection_ids: None,
+            // Permission flags the engine added with organization write
+            // support. Nothing in this app reads them yet (app #73 decided a
+            // capability is read and not required), so they are a personal
+            // cipher's permissive values rather than a fixture for a rule.
+            edit: true,
+            view_password: true,
+            can_delete: true,
+            can_restore: false,
             login: Some(json!({
                 "username": "alice",
                 "password": "hunter2",

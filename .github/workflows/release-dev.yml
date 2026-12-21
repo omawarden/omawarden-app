@@ -3,7 +3,7 @@ name: Release Omawarden App (Dev)
 on:
   push:
     branches:
-      - main
+      - develop
     paths:
       - 'App.tsx'
       - 'assets/**'
@@ -80,19 +80,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang llvm libclang-dev pkg-config \
-            libgtk-4-dev libwebkitgtk-6.0-dev libgstreamer1.0-dev \
-            libgstreamer-plugins-base1.0-dev libssl-dev libxcb1-dev \
+            libgtk-4-dev libssl-dev libxcb1-dev \
             libsecret-1-dev libzstd-dev file wget
 
-      # The Linux archive carries this platform's release runner next to
-      # `bin/nsh`; the installer lays it out under ~/.nsh on both runners, so
-      # x86_64 and aarch64 use the same step.
-      - name: Install nsh CLI
-        run: |
-          curl -fsSL https://github.com/longbridge/nsh/releases/download/v0.6.1/install.sh | NSH_VERSION=v0.6.1 sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          export PATH="$HOME/.local/bin:$PATH"
-          nsh --version
+      - name: Setup NSH (v0.10.1)
+        uses: native-shell/setup-nsh@v1
+        with:
+          version: v0.10.1
 
       # The bundled daemon is built from the same revision the app links, so
       # the engine checkout has to exist before Rust's cache step can key the
@@ -105,7 +99,7 @@ jobs:
             echo "::error::Cargo.toml does not pin the engine by a 40-hex rev"
             exit 1
           fi
-          git clone --filter=blob:none https://github.com/icyleaf/omarchy-bitwarden.git engine
+          git clone --filter=blob:none https://github.com/omawarden/omawarden.git engine
           git -C engine checkout "$REV"
           echo "ENGINE_REV=$REV" >> "$GITHUB_ENV"
 
@@ -115,7 +109,7 @@ jobs:
           key: release-dev-${{ matrix.target }}
           workspaces: |
             . -> target
-            engine/omawarden -> target
+            engine -> target
 
       - name: Validate version consistency
         run: |
@@ -137,12 +131,12 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --release --bin omawarden \
-            --manifest-path engine/omawarden/Cargo.toml
+            --manifest-path engine/Cargo.toml
           PKG_DIR="dist-pkg/Omawarden"
           if [ ! -d "$PKG_DIR" ]; then
             PKG_DIR=$(find dist-pkg -mindepth 1 -maxdepth 1 -type d | head -n 1)
           fi
-          install -m 755 engine/omawarden/target/release/omawarden "$PKG_DIR/omawarden"
+          install -m 755 engine/target/release/omawarden "$PKG_DIR/omawarden"
           SHORT=${ENGINE_REV:0:7}
           VERSION_LINE=$("$PKG_DIR/omawarden" -V)
           if ! printf '%s\n' "$VERSION_LINE" | grep -q "$SHORT"; then
@@ -161,7 +155,9 @@ jobs:
           # published filename stays put across dev builds and the AUR source
           # URL and the release's asset list stay valid between publishes.
           CARGO_VER=$(grep '^version = ' Cargo.toml | head -1 | cut -d'"' -f2)
-          PKG_NAME="omawarden-app-${CARGO_VER}-dev-${TARGET}"
+          BASE_VER="${CARGO_VER%%-dev*}"
+          BASE_VER="${BASE_VER%%.dev*}"
+          PKG_NAME="omawarden-app-${BASE_VER}-dev-${TARGET}"
           PKG_DIR="dist-pkg/Omawarden"
           if [ ! -d "$PKG_DIR" ]; then
             PKG_DIR=$(find dist-pkg -mindepth 1 -maxdepth 1 -type d | head -n 1)
@@ -242,6 +238,8 @@ jobs:
         run: |
           set -euo pipefail
           version=$(grep '^version = ' Cargo.toml | head -1 | cut -d'"' -f2)
+          version="${version%%-dev*}"
+          version="${version%%.dev*}"
           short_sha=$(git rev-parse --short HEAD)
           subject=$(git log -1 --pretty=%s)
           date=$(date -u +'%Y-%m-%d %H:%M UTC')

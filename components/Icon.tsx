@@ -39,7 +39,9 @@ export type IconName =
   | "pencil"
   | "trash"
   | "chevron-down"
-  | "chevron-right";
+  | "chevron-right"
+  | "panel-left"
+  | "playing-cards-fan";
 
 type Draw = (cx: CanvasRenderingContext2D) => void;
 
@@ -270,6 +272,49 @@ const glyphs: Record<IconName, Draw> = {
     line(c, [8, 6, 8, 4, 12, 4, 12, 6]);
     line(c, [8.5, 9, 8.5, 14]);
     line(c, [11.5, 9, 11.5, 14]);
+  },
+  // A frame whose left column is filled: the sidebar is drawn, so the control
+  // collapses it.
+  "panel-left": (c) => {
+    rect(c, 3, 4, 14, 12, 1.5);
+    line(c, [7, 4, 7, 16]);
+    c.beginPath();
+    c.moveTo(3.5, 5.5);
+    c.lineTo(6.5, 5.5);
+    c.lineTo(6.5, 14.5);
+    c.lineTo(3.5, 14.5);
+    c.closePath();
+    c.fill();
+  },
+  // Lucide `playing-cards-fan` adapted to the 20x20 grid: three fanned cards.
+  "playing-cards-fan": (c) => {
+    // Middle upright card behind.
+    c.beginPath();
+    c.moveTo(15, 6.5);
+    c.lineTo(15, 3.3);
+    c.quadraticCurveTo(15, 1.7, 13.4, 1.7);
+    c.lineTo(8.3, 1.7);
+    c.quadraticCurveTo(6.7, 1.7, 6.7, 3.3);
+    c.lineTo(6.7, 11.7);
+    c.quadraticCurveTo(6.7, 12.7, 7.6, 13.2);
+    c.stroke();
+
+    // Left tilted card behind.
+    c.beginPath();
+    c.moveTo(6.7, 3.7);
+    c.lineTo(3, 4.3);
+    c.quadraticCurveTo(1.5, 4.6, 1.7, 6.2);
+    c.lineTo(3.2, 14.5);
+    c.quadraticCurveTo(3.5, 16, 5.1, 15.8);
+    c.lineTo(7.3, 15.4);
+    c.stroke();
+
+    // Front right tilted card.
+    c.save();
+    c.translate(12.7, 11.8);
+    c.rotate(0.407);
+    rect(c, -4.15, -5.85, 8.3, 11.7, 1.6);
+    c.restore();
   },
 };
 

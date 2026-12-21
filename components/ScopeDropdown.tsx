@@ -6,7 +6,6 @@ import { actionID, focusOutline, useAction } from "./ui";
 
 export function ScopeDropdown() {
   const palette = store.palette;
-  const snap = store.snapshot;
 
   const ScopeRow = (props: {
     id: string;
@@ -89,7 +88,7 @@ export function ScopeDropdown() {
         <Text style={{ color: palette().muted, fontSize: store.type().sm, fontWeight: "bold" }}>
           Vault Scope
         </Text>
-        <Each of={snap().scopes} key="index">
+        <Each of={store.scopeOptions()} key="index">
           {(scope) => (
             <ScopeRow
               id={scope().id}
@@ -130,11 +129,11 @@ export function ScopeDropdown() {
           <ScopeRow
             id="folder-all"
             name="All Folders"
-            count={snap().totalCount}
-            active={store.folderId() === null}
+            count={store.scopeRowCount()}
+            active={store.folderId() === null && store.collectionId() === null}
             onPress={() => store.setFolder(null)}
           />
-          <Each of={snap().folders} key="index">
+          <Each of={store.folderOptions()} key="index">
             {(folder) => (
               <ScopeRow
                 id={folder().id}
@@ -142,6 +141,25 @@ export function ScopeDropdown() {
                 count={folder().count}
                 active={store.folderId() === folder().id}
                 onPress={() => store.setFolder(folder().id)}
+              />
+            )}
+          </Each>
+        </View>
+      </If>
+
+      <If when={store.vaultView() === "active" && store.collectionOptions().length > 0}>
+        <View style={{ minWidth: 220, flex: 1, gap: 4 }}>
+          <Text style={{ color: palette().muted, fontSize: store.type().sm, fontWeight: "bold" }}>
+            Collections
+          </Text>
+          <Each of={store.collectionOptions()} key="index">
+            {(col) => (
+              <ScopeRow
+                id={`collection-${col().id}`}
+                name={col().name}
+                count={col().count}
+                active={store.collectionId() === col().id}
+                onPress={() => store.setCollection(col().id)}
               />
             )}
           </Each>

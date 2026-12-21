@@ -81,8 +81,8 @@ export function contextActions(): PaletteAction[] {
         label: "View Password History",
         hint: "Browse previous passwords",
         icon: "history",
-        shortcut: "Ctrl+H",
-        keystroke: "mod+h",
+        shortcut: keymap.label("mod+shift+h"),
+        keystroke: "mod+shift+h",
         run: store.openPasswordHistory,
       });
     }
@@ -142,18 +142,7 @@ export function contextActions(): PaletteAction[] {
       run: () => store.openUrl(first.uri),
     });
   }
-  if (current.category === "login" || current.category === "secureNote") {
-    actions.push({
-      id: "toggle-favorite",
-      label: current.favorite ? "Unfavorite" : "Favorite",
-      hint: current.favorite
-        ? "Remove from the favorites"
-        : "Add to the favorites",
-      icon: "star",
-      shortcut: "Ctrl+B",
-      keystroke: "mod+b",
-      run: store.toggleFavorite,
-    });
+  if (store.canAuthorCategory(current.category)) {
     actions.push({
       id: "edit-cipher",
       label: "Edit Item",
@@ -163,16 +152,27 @@ export function contextActions(): PaletteAction[] {
       keystroke: "mod+e",
       run: store.openCipherEdit,
     });
-    actions.push({
-      id: "delete-cipher",
-      label: "Delete Item",
-      hint: "Move the selected item to the trash",
-      icon: "trash",
-      shortcut: "Ctrl+D",
-      keystroke: "mod+d",
-      run: () => store.openCipherDelete(false),
-    });
   }
+  // Favourite and delete apply to every type, so they are pushed outside the
+  // authoring check: only Edit depends on the item's category.
+  actions.push({
+    id: "toggle-favorite",
+    label: current.favorite ? "Unfavorite" : "Favorite",
+    hint: current.favorite ? "Remove from the favorites" : "Add to the favorites",
+    icon: "star",
+    shortcut: "Ctrl+B",
+    keystroke: "mod+b",
+    run: store.toggleFavorite,
+  });
+  actions.push({
+    id: "delete-cipher",
+    label: "Delete Item",
+    hint: "Move the selected item to the trash",
+    icon: "trash",
+    shortcut: "Ctrl+D",
+    keystroke: "mod+d",
+    run: () => store.openCipherDelete(),
+  });
   return actions;
 }
 
@@ -217,12 +217,19 @@ export function globalActions(): PaletteAction[] {
       run: store.openGenerator,
     },
     {
+      id: "create-item",
+      label: "Create Item",
+      hint: "Choose a vault item type to add",
+      icon: "plus",
+      shortcut: keymap.label("mod+n"),
+      keystroke: "mod+n",
+      run: store.openTypePicker,
+    },
+    {
       id: "create-login",
       label: "Create Login",
       hint: "Add a new login to the vault",
       icon: "key",
-      shortcut: "Ctrl+N",
-      keystroke: "mod+n",
       run: () => store.openCipherForm("login"),
     },
     {
@@ -232,6 +239,28 @@ export function globalActions(): PaletteAction[] {
       icon: "file-text",
       run: () => store.openCipherForm("note"),
     },
+    ...(store.canAuthorCategory("card")
+      ? [
+          {
+            id: "create-card",
+            label: "Create Card",
+            hint: "Add a new payment card to the vault",
+            icon: "credit-card" as IconName,
+            run: () => store.openCipherForm("card"),
+          },
+        ]
+      : []),
+    ...(store.canAuthorCategory("identity")
+      ? [
+          {
+            id: "create-identity",
+            label: "Create Identity",
+            hint: "Add a new identity to the vault",
+            icon: "user" as IconName,
+            run: () => store.openCipherForm("identity"),
+          },
+        ]
+      : []),
     {
       id: "create-ssh-key",
       label: "Create SSH Key",

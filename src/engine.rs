@@ -19,7 +19,9 @@ use crate::diagnostics::{
 };
 use crate::generator::{GeneratorEngine, InProcess as InProcessGenerator, Mock as MockGenerator};
 use crate::inspector::{InProcess as InProcessInspector, InspectorEngine, Mock as MockInspector};
+use crate::keychain::{InProcess as InProcessKeychain, KeychainEngine, Mock as MockKeychain};
 use crate::platform::{InProcess as InProcessPlatform, Mock as MockPlatform, PlatformEngine};
+use crate::polkit::{InProcess as InProcessPolkit, Mock as MockPolkit, PolkitEngine};
 use crate::settings::{InProcess as InProcessSettings, Mock as MockSettings, SettingsEngine};
 use crate::ssh::{InProcess as InProcessSsh, Mock as MockSsh, SshEngine};
 use crate::ui_prefs::{InProcess as InProcessUiPrefs, Mock as MockUiPrefs, UiPrefsEngine};
@@ -102,6 +104,17 @@ pub(crate) fn ssh() -> &'static dyn SshEngine {
     }
 }
 
+/// The macOS Keychain adapter for the current run mode.
+pub(crate) fn keychain() -> &'static dyn KeychainEngine {
+    if crate::with_mock(|state| state.enabled) {
+        static MOCK: MockKeychain = MockKeychain;
+        &MOCK
+    } else {
+        static IN_PROCESS: InProcessKeychain = InProcessKeychain;
+        &IN_PROCESS
+    }
+}
+
 /// The platform adapter for the current run mode.
 pub(crate) fn platform() -> &'static dyn PlatformEngine {
     if crate::with_mock(|state| state.enabled) {
@@ -109,6 +122,17 @@ pub(crate) fn platform() -> &'static dyn PlatformEngine {
         &MOCK
     } else {
         static IN_PROCESS: InProcessPlatform = InProcessPlatform;
+        &IN_PROCESS
+    }
+}
+
+/// The Polkit adapter for the current run mode.
+pub(crate) fn polkit() -> &'static dyn PolkitEngine {
+    if crate::with_mock(|state| state.enabled) {
+        static MOCK: MockPolkit = MockPolkit;
+        &MOCK
+    } else {
+        static IN_PROCESS: InProcessPolkit = InProcessPolkit;
         &IN_PROCESS
     }
 }

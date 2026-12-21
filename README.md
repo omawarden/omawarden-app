@@ -7,27 +7,27 @@
 
 `omawarden-app` is the cross-platform [Native Shell (`nsh`)](https://github.com/longbridge/nsh) frontend for the Omawarden ecosystem. It is a Bitwarden/Vaultwarden desktop client written as a TSX UI backed by a thin Rust native module that links directly against the `omawarden` engine crate.
 
-The primary desktop target is Linux with GTK 4. The same TSX app is structured for the other `nsh` hosts (macOS, Windows, iOS, Android, web, GPUI).
+Linux (GTK 4) and macOS (AppKit) are supported hosts. The same TSX app is structured for the other `nsh` hosts (Windows, iOS, Android, web, GPUI).
 
 ## Role in the Omawarden ecosystem
 
 | Component | Role |
 | --- | --- |
-| **`omawarden-cli`** | The Rust cryptographic engine, keyring bridge, SSH agent, and Unix-socket daemon. The engine crate lives in the sibling `omarchy-bitwarden` repository. |
+| **`omawarden-cli`** | The Rust cryptographic engine, keyring bridge, SSH agent, and Unix-socket daemon. The engine crate lives in the sibling `omawarden` repository. |
 | **`omawarden-app`** | This repository: the cross-platform `nsh` frontend. `OmawardenBridge` in `src/lib.rs` exposes the engine to the TSX UI through the `omawarden-app/native` native module. |
-| **`omarchy-bitwarden-plugin`** | The thin Quickshell/Omarchy Shell wrapper that launches and integrates the app with the Omarchy desktop. |
+| **`omarchy-bitwarden-plugin`** | The Omarchy Overlay, a Quickshell client maintained separately from the app. |
 
 `omawarden-app` does **not** shell out to the `omawarden` CLI for authentication or vault operations. The Rust crate is linked and executed in-process, while the daemon runs as a separate `omawarden` process that the app and the Omarchy Overlay share.
 
 ## Features
 
-- **Vault browsing** for Bitwarden and Vaultwarden: fuzzy search, scopes, folders, and category tabs.
+- **Vault browsing** for Bitwarden and Vaultwarden: a collapsible navigation sidebar beside the category tabs, fuzzy search, vaults, folders, and per-category tabs.
 - **Live TOTP codes** with remaining-validity feedback.
 - **Password generator** with strict length validation and entropy display.
 - **EFF Diceware passphrase generator** with strict word-count validation.
 - **SSH keys**: generate, import, preview, save to the vault or export to `~/.ssh`, plus SSH agent signing-approval prompts.
-- **Polkit Quick Unlock** for re-unlocking a retained session with system authentication.
-- **Wayland clipboard guard** with sensitive-copy handling and automatic clearing after a configurable TTL.
+- **Quick Unlock** reopens a retained session using system authentication on Linux and macOS.
+- **Clipboard guard** with sensitive-copy handling and automatic clearing after a configurable TTL, through the platform's clipboard provider.
 - **WCAG 2.1 contrast-aware themes**: Tokyo Night Dark and Catppuccin Latte Light.
 
 ## Architecture
@@ -49,19 +49,100 @@ omawarden Rust crate ── Unix socket ── omawarden daemon (separate proces
 
 ## Prerequisites
 
-- **Linux** (primary target) with GTK 4 and WebKitGTK 6.0.
 - **Rust** `1.99.1` — pinned by [`rust-toolchain.toml`](rust-toolchain.toml).
-- **`nsh`** `0.6.1` — the Native Shell CLI.
+- **`nsh`** `0.10.1` — the Native Shell CLI.
 - **`mise`** — recommended for running the project tasks.
-- A sibling checkout of the engine at `../omarchy-bitwarden/omawarden` is used when present: `Cargo.toml` pins the engine by revision and `.cargo/config.toml` patches it to that checkout. Without the checkout, Cargo fetches the pinned revision.
-- Runtime tools used by engine features: `secret-tool` (libsecret) for the keyring, `wl-copy` (wl-clipboard) for the Wayland clipboard, and optionally `fido2-token` (libfido2) for security keys.
+- A sibling checkout of the engine workspace at `../omawarden` is used when present: `Cargo.toml` pins the engine by revision and `.cargo/config.toml` patches its `omawarden-engine` member to that checkout. Without the checkout, remove that `[patch]` table (CI does) and Cargo fetches the pinned revision.
+
+On **Linux**, the native UI needs GTK 4, and the engine's
+features use `secret-tool` (libsecret) for the keyring and `wl-copy`
+(wl-clipboard) for the Wayland clipboard, with `fido2-token` (libfido2)
+optional for security keys and `pkcheck` (`polkit`) optional for Quick Unlock
+with system authentication.
+
+On **macOS**, the same frameworks ship with the system: the build needs only
+the Xcode command line tools (`xcode-select --install`), and the Keychain and
+the pasteboard need no extra package. The bundle runs on **macOS 14** or later,
+the floor `nsh.json` declares.
 
 On Arch Linux:
 
 ```sh
-sudo pacman -S --needed gtk4 webkitgtk-6.0 libsecret wl-clipboard
+sudo pacman -S --needed gtk4 libsecret wl-clipboard
 sudo pacman -S --needed libfido2   # optional, for FIDO2 security keys
+sudo pacman -S --needed polkit     # optional, for Quick Unlock with system authentication
 ```
+
+### Omarchy shortcut
+
+With a packaged build that supports single-instance activation on your
+`PATH`, add this binding to
+`~/.config/hypr/bindings.lua` on an Omarchy release that uses Lua bindings.
+Choose an unused key, or use `o.rebind` to replace the old overlay binding.
+Register the same function with the Keybindings menu so clicking its row
+works like pressing the shortcut.
+
+```lua
+function o.summon_omawarden()
+  local win = hl.get_window([[class:^com\.icyleaf\.omawarden$]])
+  if win then
+    hl.dispatch(hl.dsp.focus({ window = "address:" .. win.address }))
+  else
+    hl.exec_cmd(o.launch("Omawarden"))
+  end
+end
+
+if o.bind_expressions then
+  o.bind_expressions[o.summon_omawarden] = "o.summon_omawarden"
+end
+o.bind("SUPER + B", "Omawarden", o.summon_omawarden)
+```
+
+The shortcut focuses the Omawarden window by its Hyprland class, including
+when it is on another workspace. If the window is closed, launching the
+packaged app reopens the tray instance or starts a new one.
+
+For a floating window, add this optional rule to `~/.config/hypr/looknfeel.lua`.
+
+```lua
+o.window([[^com\.icyleaf\.omawarden$]], {
+  float = true,
+  center = true,
+  size = { 1100, 740 },
+})
+```
+
+### Quick Unlock (optional)
+
+Enable Quick Unlock in **Settings → Security** to reopen a soft-locked session
+with system authentication. On macOS, the setting is **Touch ID & macOS Password**.
+A compatible daemon and system authentication are required.
+
+On Linux, Quick Unlock uses Polkit (`pkcheck`). The following installation
+instructions apply to Linux only.
+
+- **AUR (`omawarden-app-git-bin`)**: `polkit` is listed in `optdepends`. The
+  `omawarden-bin` dependency already installs the Polkit policy under
+  `/usr/share/polkit-1/actions/`, so installing `polkit` is all that is needed.
+- **Standalone release tarball**: the archive ships
+  `org.omarchy.plugin.icyleaf.omarchy-bitwarden.policy` beside the `Omawarden`
+  binary.
+  - **In-app registration**: enable **Polkit Quick Unlock** in
+    **Settings → Security** (or click **Register Polkit Policy** in Settings or
+    Dependency Check). The app invokes `pkexec` to install the bundled policy
+    into `/usr/local/share/polkit-1/actions/`.
+  - **Manual registration fallback**: from the extracted tarball directory,
+    install the policy into `/usr/local/share/polkit-1/actions/` (preferred so
+    it does not conflict with `omawarden-bin` under `/usr/share/polkit-1/actions/`):
+
+    ```sh
+    sudo install -Dm644 org.omarchy.plugin.icyleaf.omarchy-bitwarden.policy \
+      /usr/local/share/polkit-1/actions/org.omarchy.plugin.icyleaf.omarchy-bitwarden.policy
+    ```
+
+    If your distribution's `polkitd` does not scan `/usr/local/share/polkit-1/actions/`,
+    install the file to `/usr/share/polkit-1/actions/org.omarchy.plugin.icyleaf.omarchy-bitwarden.policy`
+    instead.
 
 ### Daemon Source
 
@@ -76,7 +157,7 @@ Engine chooses which executable it starts when no daemon is answering:
 - **Custom**: an absolute path chosen in the file dialog.
 
 `OMA_DAEMON_BIN` overrides the setting for one launch. A development build with
-no bundled binary falls back to `../omarchy-bitwarden/omawarden/target/debug`,
+no bundled binary falls back to `../omawarden/target/debug`,
 then `target/release`, then `PATH`. A daemon that already answers is kept,
 whichever source it came from; the setting only decides what to start when the
 socket is silent, and it takes effect on the next launch.
@@ -98,7 +179,7 @@ mise run run        # run in the native development host
 mise run dev        # run with hot reload
 mise run gpui       # preview in the GPUI development host (not packaged)
 mise run build      # build the release bundle (no package)
-mise run package    # package a release (Linux by default)
+mise run package    # package a release (TARGET defaults to linux)
 mise run release    # check, test, then package
 ```
 
@@ -128,9 +209,36 @@ It uses the `[patch]` in `.cargo/config.toml`, so it builds against the sibling
 `omawarden` checkout rather than the git dependency CI resolves. A green run
 means the push should pass CI.
 
+The engine pin runs on every push, not just before a release. Enable the hook
+once per clone:
+
+```sh
+mise run hooks        # or ./scripts/install_hooks.sh
+```
+
+It points `core.hooksPath` at [`.githooks/`](.githooks), whose `pre-push` runs
+`scripts/check_engine_pin.sh` in strict mode. That check exists because local
+builds patch the engine to the sibling checkout while CI fetches the pinned
+revision, so a push is the moment the two can silently disagree. Locally the
+check is looser on purpose: the sibling only has to *contain* the pin, because
+working on an engine branch ahead of it is normal and the release still ships
+the pin. A push and CI require exact equality.
+
+### Raising the engine pin
+
+```sh
+mise run bump-engine <ref>        # revision, branch or tag in the sibling checkout
+mise run bump-engine <ref> --no-sibling
+```
+
+The task resolves the ref to a full revision before writing, updates `Cargo.toml`,
+and moves the sibling checkout unless it has uncommitted work. It deliberately
+does not write the comment above the pin — it cannot know why a revision is
+worth pinning — so it prints the block to edit and the rest is a human step.
+
 ### GPUI preview
 
-NSH 0.6.1 packages Linux with GTK 4 only. GPUI is a development and embedding
+NSH 0.10.1 packages Linux with GTK 4 only. GPUI is a development and embedding
 backend (`nsh run --target gpui`), not a package target: `nsh package` has no
 GPUI runner, so `mise run gpui` opens the app as GPUI apps that embed it draw
 it but does not produce a release artifact. NSH ships only the host platform's
@@ -138,17 +246,70 @@ runtime, so it fetches the GPUI component on first use — add it ahead of time
 with `nsh component add gpui`. A GPUI preview needs Vulkan, GTK 3,
 WebKitGTK 4.1 and GStreamer, besides the GTK 4 packages above.
 
+### macOS code signing and Keychain persistence
+
+Starting in NSH 0.10, `nsh package --target macos` no longer ad-hoc signs by
+default — pass `--sign -` explicitly for an ad-hoc signature, or pass a
+developer identity with `--sign "<identity>"`. An ad-hoc signature's designated
+requirement is its code hash, so every Rust rebuild produces a new binary
+identity. Because the macOS login Keychain's per-item access control list (ACL)
+trusts the code signature of the binary that created an item, rebuilding an
+ad-hoc binary causes macOS to re-prompt for Keychain access (or fail Keychain
+item updates on ACL mismatch).
+
+Passing a stable code signing identity with `--sign` on both `nsh run` and
+`nsh package` keeps the binary's designated requirement — and its Keychain
+authorization — intact across rebuilds.
+
+1. List the code signing identities available in your Keychain (an Apple
+   Development certificate, a Developer ID Application certificate, or a
+   self-signed Code Signing certificate created in Keychain Access):
+
+   ```sh
+   security find-identity -v -p codesigning
+   ```
+
+2. Run the macOS development host (with hot reload) using that identity:
+
+   ```sh
+   nsh run --sign "Apple Development: Example Developer (TEAMID0000)"
+   # or through mise:
+   mise run run -- --sign "Apple Development: Example Developer (TEAMID0000)"
+   ```
+
+   (`nsh run` defaults to `--target macos` on macOS; `nsh dev` does not take
+   `--sign`.)
+
+3. Use `--sign -` for an ad-hoc packaged `.app` bundle, or pass the same
+   `--sign` identity for a stable signature:
+
+   ```sh
+   nsh package --target macos --sign -                                 # ad-hoc signed
+   nsh package --target macos --sign "Apple Development: Example Developer (TEAMID0000)"
+   # or through mise:
+   TARGET=macos mise run package -- --sign -
+   TARGET=macos mise run package -- --sign "Apple Development: Example Developer (TEAMID0000)"
+   ```
+
+See [`docs/upstream/02-keychain-access-group.md`](docs/upstream/02-keychain-access-group.md)
+for background on Keychain ACLs and the upstream data-protection keychain
+follow-up.
+
 ### Direct `nsh` and Cargo commands
 
 ```sh
 nsh check
 nsh test
 nsh run
+nsh run --sign "Apple Development: Example Developer (TEAMID0000)"  # on a Mac
 nsh dev
 nsh run --target gpui
 nsh build --release
 nsh package --target linux
 nsh package --target linux --run
+nsh package --target macos --sign -                                 # ad-hoc signed on a Mac
+nsh package --target macos --sign "Apple Development: Example Developer (TEAMID0000)"
+nsh package --target macos --sign - --run
 
 cargo check
 cargo test
@@ -157,7 +318,8 @@ cargo build --release
 
 ## Packaging output
 
-`mise run package` writes to `.nsh/out` by default:
+`mise run package` writes to `.nsh/out` by default. The packaged targets are
+Linux (GTK 4) and macOS (AppKit); `TARGET=macos` selects the second.
 
 ```text
 .nsh/out/Omawarden/
@@ -167,10 +329,17 @@ cargo build --release
 .nsh/out/Omawarden.tar.gz
 ```
 
+On a Mac the same command with `TARGET=macos` writes `.nsh/out/Omawarden.app`
+(starting in NSH 0.10, pass `--sign -` for ad-hoc signing or
+`--sign "<identity>"` for a stable signature; see
+[macOS code signing and Keychain persistence](#macos-code-signing-and-keychain-persistence)),
+with the executable in `Contents/MacOS/` and the bundled daemon beside it.
+
 Run the packaged binary directly with:
 
 ```sh
 ./.nsh/out/Omawarden/Omawarden
+open .nsh/out/Omawarden.app        # macOS
 ```
 
 ## Repository layout

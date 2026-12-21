@@ -1,4 +1,4 @@
-import { Image, Text, View } from "nsh";
+import { computed, effect, Image, Text, View } from "nsh";
 import type { InputRef } from "nsh";
 import { Button, Checkbox, Input } from "nsh/base";
 import * as store from "../store/appStore";
@@ -21,6 +21,7 @@ import {
   twoFactorCode,
   unlockPassword,
 } from "../store/authForm";
+import { FIDO2_PROVIDER_ID } from "../store/fido2";
 import { isOfficialServer } from "../store/IconPolicy";
 import { tint, textOnTint } from "../theme/palette";
 import { actionID, ActionButton, focusOutline, SmallButton, useAction } from "./ui";
@@ -44,7 +45,7 @@ function setPasswordField(ref: InputRef | null): void {
 /**
  * The three ways into the vault share one column and one header shape, as the
  * plugin's do: the app's logo for a login, a lock glyph for the locked vault,
- * the action's name, and the account or server the action applies to.
+ * the action's name, the server address, and (when locked) the signed-in account.
  *
  * Logging in is two steps here, which the plugin does not do: the credentials
  * step takes the server, the method and the first factor, and the second step
@@ -96,17 +97,17 @@ export function AuthView(props: { mode: AuthMode }) {
           >
             {title()}
           </Text>
-          {loginLike() ? (
-            <LoginServerRow editable={!secondFactor()} />
-          ) : (
+          <LoginServerRow editable={loginLike() && !secondFactor()} />
+          {!loginLike() ? (
             <Text style={{ color: palette().muted, fontSize: store.type().sm, textAlign: "center" }}>
               Logged in as {snap().email || "your account"}
             </Text>
-          )}
+          ) : null}
         </View>
 
         {store.authError() ? (
           <View
+            testID="auth-error-banner"
             style={{
               backgroundColor: tint(palette().danger, palette().menu.background, 0.18),
               borderColor: palette().danger,
@@ -140,7 +141,7 @@ export function AuthView(props: { mode: AuthMode }) {
   );
 }
 
-/** The server the login will talk to, with the chip that opens its panel. */
+/** The server the auth screen applies to, with the chip that opens its panel on login. */
 function LoginServerRow(props: { editable: boolean }) {
   const palette = store.palette;
   const snap = store.snapshot;
@@ -158,9 +159,11 @@ function LoginServerRow(props: { editable: boolean }) {
       }}
     >
       <Text
+        testID="auth-server-url"
         style={{
           color: palette().muted,
           fontSize: store.type().sm,
+          textAlign: "center",
           userSelect: "text",
         }}
       >
@@ -513,6 +516,74 @@ function CredentialsForm() {
   );
 }
 
+/** Both the status card and the primary action must agree on readiness. */
+const securityKey = computed<{
+  title: string;
+  description: string;
+  primary: string;
+  tone: "normal" | "warning";
+  action?: "verify" | "install";
+  retry?: boolean;
+}>(() => {
+  const unsupported = store.snapshot().twoFactor?.fido2Unsupported;
+  if (unsupported) {
+    return {
+      title: "Security Keys Unavailable",
+      tone: "normal",
+      description: unsupported,
+      primary: "Security Keys Unavailable",
+    };
+  }
+  switch (store.fido2Status()) {
+    case "tool_not_found": {
+      const install = store.fido2InstallAvailable();
+      return {
+        title: "libfido2 not installed",
+        tone: "warning",
+        description: install
+          ? "Install libfido2 to use a security key."
+          : "Install the package that provides fido2-token, then choose Check Again.",
+        primary: install ? "Install libfido2" : "Security Key Tool Required",
+        action: install ? "install" : undefined,
+        retry: true,
+      };
+    }
+    case "no_device":
+      return {
+        title: "No Security Key Detected",
+        tone: "normal",
+        description: "Insert your USB security key. It will be detected automatically.",
+        primary: "Insert Security Key to Verify",
+        retry: true,
+      };
+    case "available":
+      return {
+        title: "Security Key Detected",
+        tone: "normal",
+        description: store.isSubmitting()
+          ? "Waiting for security key touch…"
+          : "Click 'Verify with Security Key' and touch your key.",
+        primary: store.isSubmitting() ? "Waiting for key touch…" : "Verify with Security Key",
+        action: "verify",
+      };
+    case null:
+      return {
+        title: "Checking for Security Keys…",
+        tone: "normal",
+        description: "Looking for a connected security key.",
+        primary: "Checking…",
+      };
+    default:
+      return {
+        title: "Could Not Check Security Key",
+        tone: "warning",
+        description: "Check the device connection and permissions, then try again.",
+        primary: "Security Key Unavailable",
+        retry: true,
+      };
+  }
+});
+
 /**
  * The second login step: only the second factor, with the primary action on the
  * left and Back on its right. The credentials that started the challenge stay
@@ -520,25 +591,15 @@ function CredentialsForm() {
  */
 function SecondFactorForm() {
   const submitting = store.isSubmitting;
-  const challenge = () => store.snapshot().twoFactor;
-  const fido2 = () => store.selectedProvider() === 7;
-  const fidoStatus = () => store.fido2Status() ?? challenge()?.fido2Status ?? null;
-
-  const primaryLabel = () => {
-    if (!fido2()) {
-      return submitting() ? "Verifying…" : "Verify";
-    }
-    if (fidoStatus() === "tool_not_found") {
-      return "Install libfido2";
-    }
-    if (fidoStatus() === "no_device") {
-      return "Insert Security Key to Verify";
-    }
-    return submitting() ? "Waiting for key touch…" : "Verify with Security Key";
-  };
-  const primaryDisabled = () => submitting() || (fido2() && fidoStatus() === "no_device");
+  const fido2 = () => store.selectedProvider() === FIDO2_PROVIDER_ID;
+  const primaryLabel = () =>
+    fido2() ? securityKey().primary : submitting() ? "Verifying…" : "Verify";
+  const primaryDisabled = () => submitting() || (fido2() && !securityKey().action);
   const primaryPress = () => {
-    if (fido2() && fidoStatus() === "tool_not_found") {
+    if (primaryDisabled()) {
+      return;
+    }
+    if (fido2() && securityKey().action === "install") {
       store.installFido2();
       return;
     }
@@ -620,7 +681,7 @@ function submitTwoFactor(): void {
     return;
   }
   const provider = store.selectedProvider();
-  const fido2 = provider === 7;
+  const fido2 = provider === FIDO2_PROVIDER_ID;
   store.authenticate({
     kind: challenge.newDevice ? "newDevice" : "twoFactor",
     email: store.snapshot().email || email(),
@@ -638,7 +699,7 @@ function submitTwoFactor(): void {
 
 function providerTabLabel(id: number): string {
   switch (id) {
-    case 7:
+    case FIDO2_PROVIDER_ID:
       return "Security Key";
     case 1:
       return "Email";
@@ -675,7 +736,7 @@ function TwoFactorSection() {
   const provider = () => store.selectedProvider();
   const active = () => providers().find((entry) => entry.id === provider()) ?? providers()[0];
   const isEmail = () => active()?.id === 1;
-  const isFido2 = () => active()?.id === 7;
+  const isFido2 = () => active()?.id === FIDO2_PROVIDER_ID;
   const newDevice = () => challenge()?.newDevice === true;
   const code = () => (newDevice() ? newDeviceOtp() : twoFactorCode());
   const setCode = (value: string) => {
@@ -750,26 +811,8 @@ function TwoFactorSection() {
 /** The plugin's security-key status card, with its install command when missing. */
 function Fido2Card() {
   const palette = store.palette;
-  const status = () => store.fido2Status() ?? store.snapshot().twoFactor?.fido2Status ?? null;
-  const missingTool = () => status() === "tool_not_found";
-  const title = () => {
-    if (missingTool()) {
-      return "libfido2 not installed";
-    }
-    return status() === "no_device" ? "No Security Key Detected" : "Security Key Detected";
-  };
-  const description = () => {
-    if (missingTool()) {
-      return "Install 'libfido2' to use security keys, or select another method:";
-    }
-    if (store.isSubmitting()) {
-      return "Waiting for security key touch…";
-    }
-    return status() === "no_device"
-      ? "Insert your USB security key. It will be detected automatically."
-      : "Click 'Verify with Security Key' and touch your key.";
-  };
-  const accent = () => (missingTool() ? palette().warning : palette().menu.selectedText);
+  const warning = () => securityKey().tone === "warning";
+  const accent = () => warning() ? palette().warning : palette().menu.selectedText;
 
   return (
     <View
@@ -783,7 +826,11 @@ function Fido2Card() {
       }}
     >
       <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 10 }}>
-        <Icon name={missingTool() ? "zap" : "key"} size={18} color={accent()} />
+        {warning() ? (
+          <Icon testID="twofactor-fido2-warning" name="zap" size={18} color={accent()} />
+        ) : (
+          <Icon testID="twofactor-fido2-key" name="key" size={18} color={accent()} />
+        )}
         <View style={{ flex: 1, gap: 4 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
             <Text
@@ -794,9 +841,9 @@ function Fido2Card() {
                 fontWeight: "bold",
               }}
             >
-              {title()}
+              {securityKey().title}
             </Text>
-            {missingTool() || status() === "no_device" ? (
+            {securityKey().retry ? (
               <SmallButton
                 testID="twofactor-check-fido2"
                 label="Check Again"
@@ -806,9 +853,9 @@ function Fido2Card() {
             ) : null}
           </View>
           <Text style={{ color: palette().muted, fontSize: store.type().xs }}>
-            {description()}
+            {securityKey().description}
           </Text>
-          {missingTool() ? (
+          {securityKey().action === "install" ? (
             <View
               style={{
                 flexDirection: "row",
@@ -874,13 +921,28 @@ function UnlockForm() {
     });
   };
 
+  let unlockPasswordRef: InputRef | null = null;
+  const quickUnlockLabel = () => store.quickUnlockButtonLabel();
+
+  effect(() => {
+    const err = snap().error;
+    if (err && err.toLowerCase().includes("unavailable")) {
+      unlockPasswordRef?.focus();
+    }
+  });
+
   return (
     <View style={{ gap: 10 }}>
       <Text style={{ color: palette().popups.text, fontSize: store.type().sm }}>
         Master Password:
       </Text>
       <Input
+        ref={(node) => {
+          unlockPasswordRef = node;
+        }}
         testID="unlock-password"
+        role="textbox"
+        accessibilityLabel="Master password"
         value={unlockPassword()}
         placeholder="Master password"
         masked
@@ -894,8 +956,10 @@ function UnlockForm() {
 
       {snap().quickUnlockReady ? (
         <ActionButton
-          label="Unlock with System Authentication"
+          label={submitting() ? "Authenticating…" : quickUnlockLabel()}
           testID="quick-unlock"
+          tone="primary"
+          disabled={submitting()}
           onPress={() =>
             store.authenticate({
               kind: "quickUnlock",
@@ -915,7 +979,7 @@ function UnlockForm() {
       <ActionButton
         label={submitting() ? "Unlocking…" : "Unlock Vault"}
         testID="unlock-submit"
-        tone="primary"
+        tone={snap().quickUnlockReady ? "secondary" : "primary"}
         disabled={submitting()}
         onPress={unlock}
       />

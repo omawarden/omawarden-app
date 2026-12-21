@@ -17,13 +17,26 @@ file and queries the system keyring. It must never run on a click or keystroke.
 
 The cheap, derived subset of a `VaultSnapshot` produced entirely in memory. In
 the TSX store, `filteredItems()` recomputes from `rawItems` (the cached
-`allItems`) plus the category, scope, folder, and search signals, using the same
-subsequence fuzzy scorer as the Rust engine. `visibleItems()` then applies the
-render window (`visibleLimit`).
+`allItems`) plus the category, scope, folder, collection, and search signals,
+using the same subsequence fuzzy scorer as the Rust engine. `visibleItems()`
+then applies the render window (`visibleLimit`). The folder options
+(`folderOptions`), the collection options (`collectionOptions`), and the active
+vault's total (`scopeRowCount`) are derived the same way, so a scope switch
+re-lists the folders and collections of the vault it picked instead of the vault
+it left. Folder and collection filters are mutually exclusive: picking one
+clears the other. Filtering a `FilterProjection` performs **zero IPC**, **zero
+keyring lookups**, and **zero `snapshot.set()`** calls, so switching tabs or
+typing in the search box only re-renders the list rows.
 
-Filtering a `FilterProjection` performs **zero IPC**, **zero keyring lookups**,
-and **zero `snapshot.set()`** calls, so switching tabs or typing in the search
-box only re-renders the list rows.
+## Collection
+
+An organization-owned grouping of shared vault items, identified by its stable
+engine id rather than its display name. Collections are scoped to the active
+vault — personal vaults hold none, an organization shows its own, and All Vaults
+lists collections across every organization — and filtering by a collection is
+mutually exclusive with filtering by a folder.
+
+_Avoid_: Vault Scope (for a collection), Shared Folder
 
 ## Trash
 
@@ -47,6 +60,14 @@ The reversible delete. Deleting an item from the active vault stamps
 restorable and the write syncs like any other mutation. Soft delete is the
 only delete the active vault offers.
 
+It applies to every cipher type. The daemon's `cipher_delete` takes no type at
+all, so a Card, an Identity or an SSH key is Trash-able exactly like a Login.
+This stays distinct from authoring — which covers `Login`, `Secure Note`,
+`Card`, and `Identity` in the Inspector Form (with `Card` and `Identity` gated
+by `cipher_mutation_v3`) plus `SSH Key` via its dedicated modal — because the
+two used to share one predicate, and that kept non-authorable types undeletable
+in the GUI while the daemon would have accepted them.
+
 ## Permanent Delete
 
 The irreversible delete: the cipher leaves the Trash and the server. It is not
@@ -62,10 +83,29 @@ inspector, with no confirmation, and it leaves the user in the Trash. A failed
 restore reports the daemon's error and changes nothing. Restore is the inverse
 of a Soft Delete, not a third kind of delete; the active vault never offers it.
 
+## Favorite
+
+The per-item star, toggled with `Ctrl+B`. Like Soft Delete it applies to every
+cipher type, because the daemon sets `favorite` before any type guard on an
+update. It is therefore governed by the mutable rule, not the authoring rule:
+an SSH key can be favorited even though it cannot be authored in the form.
+
+## Mutable vs Authorable
+
+Two different questions the GUI must not answer with one predicate. *Authorable*
+means the Inspector Form can write the item's fields — `Login` and `Secure Note`
+unconditionally, plus `Card` and `Identity` when the daemon advertises
+`cipher_mutation_v3` (while `SSH Key` is authored via its dedicated modal).
+*Mutable* means the daemon will accept a favorite or a soft delete, which is
+every type. `editableCipher()` answers the first and `mutableCipher()` the
+second. Collapsing them is what once kept Cards, Identities and SSH keys out of
+the Trash and off the favorites list.
+
 ## Inspector Form
 
-The create/edit view that takes the Inspector pane's place while a Login or a
-Secure Note is being written. It is the third state of that pane, beside the
+The create/edit view that takes the Inspector pane's place while a `Login`,
+`Secure Note`, `Card`, or `Identity` is being written (`SSH Key` uses its
+dedicated modal). It is the third state of that pane, beside the
 item view and the empty state, so the list and the search stay where they are
 instead of being covered by a dialog. A draft is a snapshot of the fields as
 the form opened plus the live edits; "unsaved changes" means the two differ.
@@ -77,10 +117,12 @@ when the draft has changed.
 
 ## Type Picker
 
-The `Ctrl+N` step that asks which kind of item to create, because that shortcut
-is the only create entry point that does not already know. It offers Login and
-Secure Note and hands the answer to the Inspector Form. The `+` buttons and the
-palette's create rows name their type themselves, so they skip it.
+The `Ctrl+N` (and `All`-tab `+`) step that asks which kind of item to create,
+because those entry points do not already pick a type. It offers `Login`,
+`Secure Note`, `Card` and `Identity` (when `cipher_mutation_v3` is advertised),
+and `SSH Key`, handing the first four to the Inspector Form and `SSH Key` to its
+dedicated modal. The type-specific `+` buttons and the palette's per-type create
+rows name their type themselves, so they skip it.
 
 ## In-Process Engine
 
@@ -105,18 +147,82 @@ object.
 
 ## Clipboard Guard
 
-The sensitive-copy policy implemented by `clipboard_copy()` and the engine's
-clipboard manager. Sensitive values (passwords, TOTP codes, card numbers, CVVs,
-private keys) are written to the Wayland clipboard and cleared after the
-configured TTL, unless a newer copy supersedes them. Non-sensitive values are
-left in place.
+The sensitive-copy policy implemented by the app's clipboard seam and the
+engine's clipboard manager. Sensitive values (passwords, TOTP codes, card
+numbers, CVVs, private keys) are written through the engine's resolved
+Clipboard Provider and cleared after the configured TTL, unless a newer copy
+supersedes them. Non-sensitive values are left in place.
+
+The clear is the provider's own, not a hardcoded command, so it follows the
+platform: Wayland's `wl-copy` on Linux, the system pasteboard on macOS. Where a
+provider offers takeover protection it uses it: the macOS pasteboard provider
+compares the `changeCount` it recorded at copy time and declines to wipe a
+selection another application took over, so the guard does not eat what the
+user copied afterwards. At this engine revision the Linux providers clear
+unconditionally, so moving the clear onto the engine is protection-neutral
+there; what changes is that the platform, not the app, picks the command.
+
+## Host
+
+The system a build runs on: `Linux` or `MacOs`. It is a **value**, not
+conditional compilation — `Host::current()` reads the compiled target in one
+place, and every platform difference (the opener command, which dependency
+rows exist, what a health row is called, whether an install action is offered,
+how process memory is read) is a parameter on a pure function. That keeps both
+branches typechecked on every build and lets the tests ask what macOS would
+report without being on macOS.
+
+## Reserved Keystroke
+
+A keystroke the platform's window manager or session keeps for itself, so an
+application cannot receive it: macOS keeps `Cmd+Q`, `Cmd+H`, `Cmd+Opt+H`,
+`Cmd+M` and `Ctrl+Cmd+F`; Linux keeps `Ctrl+Q`, `Alt+F4` and bare `F11`. The set
+is a property of the host, like `Host` and for the same reason.
+
+Binding one is worse than it sounds. `keymap.bind` validates **every** keystroke
+in the object it is given before making any of them, and returns an error on the
+first reserved one, so the whole object is discarded — the failure is not "this
+one shortcut does nothing" but "every shortcut bound beside it went dark". A
+single `mod+h` in the app's binding table cost the command palette, search, lock
+and the arrow keys on macOS.
+
+Two consequences worth keeping. Keystrokes are chosen by whether they are
+reserved on *either* host, not on the one being developed on, which is why
+password history is `mod+shift+h`: Shift is outside every reserved arm, so one
+keystroke serves both. And the check is per host, so a test that opens the app
+as Linux proves nothing about macOS — `Keymap.test.tsx` opens both.
+
+Displaying a reserved keystroke is fine; binding it is not. Labels go through
+`keymap.label()`, which follows the running platform.
+
+## Clipboard Provider
+
+The engine's platform adapter for the clipboard: Wayland (`wl-copy`), X11
+(`xclip`), or macOS (the system pasteboard). The engine resolves one at
+startup, and the app reports whichever resolved rather than guessing from a
+tool it expects to find. Contributes the pasteboard half of the platform's
+credential surface; see `Keyring Provider` for the other half.
+
+## Keyring Provider
+
+The engine's platform adapter for credential storage: the Secret Service
+through `secret-tool` on Linux, Security.framework's Keychain on macOS, plus a
+mock and a fail-closed unavailable provider. The provider is chosen from the
+target OS, and the app must never set an explicit override, so the Linux path
+stays untouched. This is what makes a macOS sign-in persist: without it the
+engine knows only `secret-tool`, which macOS does not have, and a session
+vanishes with the process.
 
 ## Quick Unlock
 
-Re-unlocking a retained session with system authentication (Polkit) instead of
-re-entering the master password. The engine reports `quick_unlock_ready`
-(system auth is available) and `quick_unlock_usable` (the user configured it);
-the app shows the quick-unlock action only when both hold.
+Re-unlocking a retained session with system authentication (Polkit on Linux)
+instead of re-entering the master password. The engine reports
+`quick_unlock_ready` (from daemon `ping.quick_unlock`) as the single source of
+truth for whether Quick Unlock can be invoked; the unlock screen shows the
+quick-unlock action solely when `quick_unlock_ready` is true. A host with no
+system-authentication helper — macOS today — reports `quick_unlock_ready` as
+false, and the interface hides the action rather than offering a button that
+cannot work.
 
 ## Login Step
 
@@ -193,27 +299,80 @@ The font scale changes how much room the content wants inside a window, never
 how large a window the shell requires: a window that fits at 100% fits at 400%
 too.
 
-## Minimum Window Gate
+## Short Window Gate
 
-The opaque, full-window overlay shown when either dimension of the window is
-below its floor. The floor is a fixed `MIN_WINDOW_WIDTH` 900 by
-`MIN_WINDOW_HEIGHT` 620: it does not follow the text size, so enlarging the
-text never makes a fitting window "too small". It states the live current size,
-the required minimum, and a one-line instruction to resize.
+The opaque, full-window overlay shown when the window is too short. Only height
+takes part: the floor is a fixed `MIN_WINDOW_HEIGHT` 620, and it does not follow
+the text size, so enlarging the text never makes a fitting window "too short".
+It states the required minimum height and a one-line instruction to resize.
 
-It has no controls and no dismiss action, because only resizing clears it.
+Width does not reach the gate. A window narrower than the layout keeps the shell
+at its floor width (900 points) and scrolls sideways, so the user is never
+turned away for being narrow. The interface is reachable with Shift + wheel, the
+scrollbar, a trackpad's sideways gesture, or the keyboard, which reveals what it
+focuses (ADR 0006).
+
+It has no controls and no dismiss action, because only resizing clears it. It
+does **not** resize the window or ask the window manager for a minimum size:
+NSH offers `window.minSize` in `nsh.json`, and the app deliberately does not use
+it, because a tiling compositor sizes the window rather than the user.
 
 The gate is an overlay, not a replacement. The workspace, every dialog and the
 toast stay mounted underneath, so shrinking and restoring preserves form input,
-open dialogs and scroll position.
+open dialogs and scroll position. Dialogs and the toast sit outside the shell's
+scroll view, so they stay centred in what the user can see and do not drift when
+the content scrolls.
 
-It does **not** resize the window or ask the window manager for a minimum size.
-NSH 0.6.1 offers `window.minSize` in `nsh.json`, and the app deliberately does
-not use it: a tiling compositor sizes the window rather than the user, so a size
-hint can be ignored, and the gate is what explains the requirement when it is.
-The floor is the app's own. It does not collapse the sidebar, reflow the
-workspace, or report an error; the layout below the threshold is simply not
-shown (ADR 0002).
+## Shell Content Width
+
+The width the shell lays its content out at: the window's width, or the
+`MIN_LAYOUT_WIDTH` 900 floor, whichever is larger. A window narrower than the
+floor scrolls the overflow rather than squeezing the panes below what they need.
+
+_Avoid_: Minimum Window Width, Layout Floor (for the window)
+
+## Navigation Sidebar
+
+The standing navigation furniture on the left of the unlocked workspace: the
+app's icon and name, the vaults (organizations included), the folders, the
+conditional `COLLECTIONS` group (shown below folders only when the active vault
+has at least one collection, with folder and collection selection mutually
+exclusive), the Trash, and the signed-in account with a settings gear. It is a
+full-height column of its own, so the search row and the category tabs stop at
+its right edge.
+
+Expanded, it costs `NAV_SIDEBAR_WIDTH` 240 points, which is what raises the
+window the workspace lays out at with the sidebar from 900 to
+`NAV_SIDEBAR_MIN_WINDOW_WIDTH` 1140. Below that the workspace renders collapsed
+whatever the preference says; the preference is never rewritten, so growing the
+window again restores what the user chose.
+
+Collapsed, it is not rendered at all — there is no rail and no icon strip — and
+the window is exactly the layout the app had before the sidebar. The toggle in
+the search row's far left is the one control that brings it back, and `Ctrl+\`
+does the same.
+
+It replaces the scope dropdown and the Trash row for as long as it is expanded:
+picking a vault, folder, or collection is a navigation, not a transient panel
+over the workspace. The collapsed layout keeps the dropdown (including the same
+conditional collections list), so there is always one way to every filter and
+only one at a time.
+
+_Avoid_: Sidebar (bare), Rail, Navigation Drawer
+
+## Item List
+
+The middle pane of the workspace: the rows of the vault the search, the vault and
+the folder leave. Collapsed, it is the left pane of a plain row and asks for
+`itemListWidth(window)` — the window's 30%, clamped to 320..560 — so it follows
+the window alone and enlarging the text never widens it.
+
+Expanded, it and the inspector are two resizable panels with one draggable
+boundary, and the pane is handed the width instead. Until the user drags, that
+width is the same curve; after a drag it is the user's number, which a window
+resize leaves alone.
+
+_Avoid_: List Panel, Left Pane
 
 ## Tray Icon
 
@@ -252,21 +411,28 @@ so an app release that changes nothing in the framework moves only the
 The version of Native Shell the app is built on and run by: the `nsh` CLI
 pinned in `mise.toml` and installed by CI, moved together with the `nsh-core`
 and `nsh-base` crates in `Cargo.toml`. It is deliberately independent of the
-`App Version`: NSH `0.5.1` carried `omawarden-app` `0.5.0`, and NSH `0.6.1`
-carries `0.6.0`.
+`App Version`: NSH `0.5.1` carried `omawarden-app` `0.5.0`, NSH `0.6.1`
+carried `0.6.0`, NSH `0.8.1` carried `0.6.0`, and NSH `0.10.1` still carries
+`0.6.0`.
 
 ## Dev Release
 
-A rolling pre-release published on every push to `main` under the tag `dev`.
+A rolling pre-release published on every push to `develop` under the tag `dev`.
 Carries a SemVer string formatted as `<App Version>-dev.<short-sha>` and
 produces multi-architecture tarballs (`.tar.gz`) and standalone AppImages.
 
 ## Release Bundle
 
-The complete distribution package produced by `nsh package --target linux` and
-augmented with the Polkit authorization policy (`.policy`), install scriptlet,
-desktop entry, and application icon. Distributable via GitHub Releases and
-packaged for Arch Linux as `omawarden-app-git-bin`.
+The complete distribution package `nsh package` produces for a target, plus
+the extra files only the Linux channel needs. On Linux
+(`nsh package --target linux`) it gains the Polkit authorization policy
+(`.policy`), install scriptlet, desktop entry, and application icon, and is
+distributable via GitHub Releases and packaged for Arch Linux as
+`omawarden-app-git-bin`. On macOS (`nsh package --target macos`) it is a `.app` bundle (starting in NSH
+`0.10`, pass `--sign -` for ad-hoc signing or `--sign "<identity>"` for a
+stable signing identity, as `nsh package` no longer ad-hoc signs by default);
+the Polkit policy, the scriptlet and the AUR package stay behind, because only
+the Linux release channel needs them.
 
 ## Log Pipeline
 
@@ -311,7 +477,11 @@ and the app never sends `stop` to take the socket.
 
 The daemon executable shipped inside an `omawarden-app` release, placed beside
 the app binary in the app's private directory. It is the default `Daemon
-Source` and is built from the same engine commit the app links.
+Source` and is built from the same engine commit the app links. It is built
+for the bundle's own target — an ELF on Linux, a Mach-O executable in a macOS
+bundle's `Contents/MacOS/` — which is the directory the lookup already probes
+first on either host. (This supersedes the "Linux-only, an ELF" sentence of
+ADR 0003 without changing that ADR's decision; see ADR 0007.)
 
 ## System Daemon
 

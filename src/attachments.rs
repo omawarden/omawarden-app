@@ -4,12 +4,12 @@
 //! attachment layer and the daemon; [`Mock`] answers from the seeded items.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
 use crate::diagnostics::{LogLevel, push_log};
-use crate::{AttachmentOutcomeView, MockState, daemon, load_config, with_mock};
+use crate::host::{Host, open_with};
+use crate::{AttachmentOutcomeView, MockState, daemon, expand_home, load_config, with_mock};
 
 /// The attachment capabilities the bridge exposes.
 pub(crate) trait AttachmentsEngine {
@@ -125,33 +125,61 @@ fn attachment_image_data_url(path: Option<&str>, filename: Option<&str>) -> Opti
     Some(format!("data:{mime};base64,{encoded}"))
 }
 
+fn attachment_error(message: impl Into<String>) -> AttachmentOutcomeView {
+    AttachmentOutcomeView {
+        ok: false,
+        path: None,
+        filename: None,
+        is_image: false,
+        is_text: false,
+        text_content: None,
+        preview_data_url: None,
+        size: 0,
+        error: Some(message.into()),
+    }
+}
+
+fn check_attachment_download_ping(ping: Option<&Value>) -> Result<(), AttachmentOutcomeView> {
+    let unlocked = ping
+        .and_then(|value| value.get("unlocked"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !unlocked {
+        return Err(attachment_error(
+            "Unlock the vault before opening attachments.",
+        ));
+    }
+    let supports_download = ping.is_some_and(|value| {
+        omawarden::daemon::ping_has_capability(
+            value,
+            omawarden::daemon::CAPABILITY_ATTACHMENT_DOWNLOAD,
+        )
+    });
+    if !supports_download {
+        return Err(attachment_error(
+            "The connected daemon does not advertise the 'attachment_download' capability. Select an updated daemon in Settings → Engine and restart the running omawarden daemon.",
+        ));
+    }
+    Ok(())
+}
+
+fn require_unlocked_attachment_download_daemon() -> Result<(), AttachmentOutcomeView> {
+    let ping = daemon(json!({ "action": "ping", "touch": false }));
+    check_attachment_download_ping(ping.as_ref())
+}
+
 fn real_open_attachment(
     cipher_id: String,
     attachment_id: String,
     mode: String,
 ) -> AttachmentOutcomeView {
     let config = load_config();
-    // `get_attachment` calls `ensure_daemon_running` internally. Only call
-    // it while the daemon reports unlocked, so that check never has to
-    // replace a locked daemon by spawning the nsh host as one.
-    let ping = daemon(json!({ "action": "ping", "touch": false }));
-    let unlocked = ping
-        .as_ref()
-        .and_then(|value| value.get("unlocked"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if !unlocked {
-        return AttachmentOutcomeView {
-            ok: false,
-            path: None,
-            filename: None,
-            is_image: false,
-            is_text: false,
-            text_content: None,
-            preview_data_url: None,
-            size: 0,
-            error: Some("Unlock the vault before opening attachments.".to_string()),
-        };
+    // `get_attachment` checks capabilities and may attempt to restart a stale
+    // standalone daemon. Verify unlocked state and `attachment_download` here
+    // first so an external daemon mismatch fails closed cleanly without
+    // spawning the nsh host as a daemon.
+    if let Err(outcome) = require_unlocked_attachment_download_daemon() {
+        return outcome;
     }
     let filename = daemon(json!({ "action": "get_item", "query": cipher_id, "touch": false }))
         .and_then(|value| {
@@ -170,19 +198,28 @@ fn real_open_attachment(
                 .map(str::to_string)
         })
         .unwrap_or_else(|| "attachment".to_string());
+    // `"open"` and `"preview"` both land in the engine's preview root; only the
+    // second shows it inline. The engine stopped spawning an opener in its #437,
+    // so opening is this app's step now, below, through the same allow-list
+    // `open_path` uses.
+    let is_preview = mode == "preview";
     let response = omawarden::attachment::get_attachment(
         &cipher_id,
         &attachment_id,
         &filename,
         Some(&config.download_dir),
-        mode == "open",
-        mode == "preview",
+        is_preview || mode == "open",
         None,
         None,
-        false,
     );
+    if mode == "open"
+        && response.ok
+        && let Some(path) = response.path.clone()
+    {
+        real_open_attachment_path(path);
+    }
     let is_image = response.is_image.unwrap_or(false);
-    let preview_data_url = if mode == "preview" && is_image {
+    let preview_data_url = if is_preview && is_image {
         attachment_image_data_url(response.path.as_deref(), response.filename.as_deref())
     } else {
         None
@@ -318,6 +355,9 @@ fn real_save_attachment(
             error: Some("The destination folder does not exist.".to_string()),
         };
     }
+    if let Err(outcome) = require_unlocked_attachment_download_daemon() {
+        return outcome;
+    }
     let filename = daemon(json!({ "action": "get_item", "query": cipher_id, "touch": false }))
         .and_then(|value| {
             value
@@ -340,10 +380,8 @@ fn real_save_attachment(
         &filename,
         directory.to_str(),
         false,
-        false,
         None,
         None,
-        false,
     );
     if !response.ok {
         return AttachmentOutcomeView {
@@ -434,27 +472,167 @@ fn mock_save_attachment(
 }
 
 fn real_open_attachment_path(path: String) -> bool {
-    let candidate = PathBuf::from(path.trim());
-    if !candidate.is_absolute() || !candidate.is_file() {
+    let candidate = Path::new(path.trim());
+    let preview_root = engine_preview_root();
+    // The engine's default download directory is the literal `~/Downloads`
+    // (`config.rs`'s `DEFAULT_DOWNLOAD_DIR`), so it has to be expanded before
+    // the allow-list sees it: `Path::starts_with` never matches an absolute
+    // candidate against a path whose first component is `~`, which made the
+    // download arm refuse every file on a default install.
+    let download = expand_home(&load_config().download_dir);
+    if !candidate.is_file() || !attachment_openable(candidate, &preview_root, &download) {
         return false;
     }
-    let runtime = std::env::var("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("/tmp"))
-        .join("omawarden");
-    let download = PathBuf::from(load_config().download_dir);
-    if !candidate.starts_with(&runtime) && !candidate.starts_with(&download) {
+    open_with(Host::current(), candidate.as_os_str())
+}
+
+/// The directory the engine writes decrypted previews into.
+///
+/// The engine builds this from its own runtime directory and a private
+/// `preview_root()`, which it does not export, so the subdirectory is repeated
+/// here and moves with it. The runtime directory is the engine's for the same
+/// reason: it is what the daemon actually writes under, and re-deriving it from
+/// `XDG_RUNTIME_DIR` with a `/tmp` fallback is how the old guard came to name a
+/// directory nothing ever wrote to.
+fn engine_preview_root() -> PathBuf {
+    omawarden::daemon::get_runtime_dir().join("omarchy-bitwarden/scoped-attachments")
+}
+
+/// Decides whether `candidate` is a file the app may hand to the opener.
+///
+/// The allow-list is where the engine really writes decrypted previews plus the
+/// user's download directory. Everything else is refused, so a stale path from
+/// an older session cannot make the app open an arbitrary file. The decision is
+/// a pure function of the three paths, so it is testable without a filesystem.
+fn attachment_openable(candidate: &Path, preview_root: &Path, download_dir: &Path) -> bool {
+    if !candidate.is_absolute() {
         return false;
     }
-    Command::new("xdg-open")
-        .arg(candidate)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .is_ok()
+    let fits = |root: &Path| !root.as_os_str().is_empty() && candidate.starts_with(root);
+    fits(preview_root) || fits(download_dir)
 }
 
 fn mock_open_attachment_path(_state: &mut MockState, _path: String) -> bool {
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn preview_root() -> PathBuf {
+        PathBuf::from("/run/user/1000/omarchy-bitwarden/scoped-attachments")
+    }
+
+    fn download_dir() -> PathBuf {
+        PathBuf::from("/home/user/Downloads")
+    }
+
+    fn openable(candidate: &str) -> bool {
+        attachment_openable(Path::new(candidate), &preview_root(), &download_dir())
+    }
+
+    #[test]
+    fn a_preview_inside_the_engine_root_is_openable() {
+        assert!(openable(
+            "/run/user/1000/omarchy-bitwarden/scoped-attachments/slot/item/attachment/report.pdf"
+        ));
+    }
+
+    #[test]
+    fn a_file_in_the_download_directory_is_openable() {
+        assert!(openable("/home/user/Downloads/report.pdf"));
+    }
+
+    #[test]
+    fn a_sibling_directory_that_shares_a_prefix_is_refused() {
+        assert!(!openable("/home/user/Downloads-backup/report.pdf"));
+        assert!(!openable(
+            "/run/user/1000/omarchy-bitwarden/scoped-attachments-old/report.pdf"
+        ));
+    }
+
+    #[test]
+    fn a_relative_path_is_refused() {
+        assert!(!openable("report.pdf"));
+        assert!(!openable("./report.pdf"));
+    }
+
+    #[test]
+    fn the_old_wrong_runtime_subdirectory_is_refused() {
+        // The guard used to name `<runtime>/omawarden`, which is not where the
+        // engine writes; pinning the defect keeps it from coming back.
+        assert!(!openable("/run/user/1000/omawarden/report.pdf"));
+        assert!(!openable("/tmp/omawarden/report.pdf"));
+    }
+
+    #[test]
+    fn a_path_outside_every_allowed_root_is_refused() {
+        assert!(!openable("/etc/passwd"));
+        assert!(!openable("/home/user/Documents/report.pdf"));
+    }
+
+    #[test]
+    fn an_empty_download_directory_does_not_allow_everything() {
+        assert!(!attachment_openable(
+            Path::new("/etc/passwd"),
+            &preview_root(),
+            Path::new("")
+        ));
+    }
+
+    /// The engine's default is the literal `~/Downloads`, and the wiring has to
+    /// expand it before the allow-list sees it.
+    ///
+    /// The old code passed `PathBuf::from(load_config().download_dir)` straight
+    /// through, so on a default install the download root was the *relative*
+    /// path `~/Downloads` and `starts_with` could never match an absolute
+    /// candidate. Every test here fed an already-expanded `/home/user/Downloads`
+    /// and so missed it. This one starts from the string the engine really
+    /// returns.
+    #[test]
+    fn the_engines_tilde_default_is_expanded_before_the_allow_list_sees_it() {
+        let raw = "~/Downloads";
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/home/user".to_string());
+        let candidate = PathBuf::from(&home).join("Downloads").join("report.pdf");
+
+        // Pinned: the unexpanded value refuses the file, which is the defect.
+        assert!(!attachment_openable(
+            &candidate,
+            &preview_root(),
+            Path::new(raw)
+        ));
+
+        // The wiring expands it first, and then the arm works.
+        let expanded = expand_home(raw);
+        assert!(expanded.is_absolute());
+        assert!(attachment_openable(&candidate, &preview_root(), &expanded));
+    }
+
+    #[test]
+    fn attachment_download_ping_gate_requires_unlocked_vault_and_capability() {
+        let locked = check_attachment_download_ping(Some(&json!({
+            "unlocked": false,
+            "capabilities": ["attachment_download"]
+        })))
+        .expect_err("locked vault must fail closed");
+        assert!(locked.error.unwrap_or_default().contains("Unlock"));
+
+        let missing_cap = check_attachment_download_ping(Some(&json!({
+            "unlocked": true,
+            "capabilities": ["shared_lock_epoch", "vault_get"]
+        })))
+        .expect_err("missing attachment_download capability must fail closed");
+        let msg = missing_cap.error.unwrap_or_default();
+        assert!(msg.contains("attachment_download"), "{msg}");
+        assert!(msg.contains("Settings → Engine"), "{msg}");
+
+        assert!(
+            check_attachment_download_ping(Some(&json!({
+                "unlocked": true,
+                "capabilities": ["shared_lock_epoch", "attachment_download"]
+            })))
+            .is_ok()
+        );
+    }
 }

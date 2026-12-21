@@ -20,7 +20,7 @@ inspector, and no indication that anything had been deleted at all.
 The Trash is server-side state, not a filter of the active vault. The daemon's
 active `list` excludes deleted ciphers and `list` with `{"trash": true}` returns
 only them. Its per-item reads (`get_item`, `find_item`, `totp`,
-`get_attachment_key`) are active-only, so a trashed cipher cannot be fetched one
+`attachment_download`) are active-only, so a trashed cipher cannot be fetched one
 at a time. The list reply is the only channel that carries one: it is the same
 full-detail `VaultItem` the active list uses, and `vault list --trash` prints it
 verbatim. The first three slices projected those items into rows and discarded
@@ -123,6 +123,13 @@ and the scope-filter hint are hidden, and picking one of the scope rows leaves
 the Trash rather than narrowing it. No stale active scope or folder is applied
 to the Trash rows.
 
+The Trash has a second entry point once the Navigation Sidebar is expanded: the
+`nav-trash` row that ends the sidebar's scrolling list, directly under it and
+with no rule between the two. It is the same view reached the same way,
+so it is the same `openTrash()`, and the sidebar dims both its groups while it
+is open because the Trash is a view rather than a scope. A folder row in the
+sidebar is clickable there and leaves the Trash, so the sidebar is not a trap.
+
 ## Inspector
 
 `components/ItemInspector.tsx` has a Trash branch that renders the selected row's
@@ -172,14 +179,14 @@ resolves through the active-only `find_item`, so the Trash never calls it.
 
 Attachments are listed with their filename and size and cannot be downloaded;
 SSH keys show the key type, fingerprint and public key and cannot be exported.
-Both are upstream refusals rather than gaps to work around: `get_attachment_key`
-returns nothing for a cipher whose `deletedDate` is set, and `get_ssh_key`
+Both are upstream refusals rather than gaps to work around: `attachment_download`
+rejects a cipher whose `deletedDate` is set, and `get_ssh_key`
 resolves through `find_item`. The inspector therefore shows no button that is
 guaranteed to fail.
 
 ### Why not a trash-aware `get_item`
 
-`get_item`, `get_ssh_key`, `totp` and `get_attachment_key` all resolve through
+`get_item`, `get_ssh_key`, `totp` and `attachment_download` all resolve through
 `find_item` → `get_items()` → `get_items_by_state(false)`. Adding a `trash`
 parameter would push a state flag into the one read every other feature depends
 on, and it would turn row selection into a daemon request — the cold-path budget

@@ -100,7 +100,10 @@ export function PasswordGeneratorModal() {
     if (!fill()) {
       return;
     }
-    return keymap.bind({ enter: () => usePassword() }, { when: "always" });
+    return keymap.bind(
+      { enter: () => usePassword() },
+      { when: "always", overFocused: "pointer" },
+    );
   });
 
   return (

@@ -5,7 +5,7 @@ import * as store from "../store/appStore";
 import { formatMaskedCardNumber } from "../store/CardFormatter";
 import { formatLocalDateTime } from "../store/DateTime";
 import { markIconFailed, rowIcon } from "../store/Icons";
-import { VAULT_ICON_SIZE, scaleLength, sidebarWidth } from "../theme/layout";
+import { VAULT_ICON_SIZE, itemListWidth, scaleLength } from "../theme/layout";
 import { tint } from "../theme/palette";
 import { Icon, type IconName } from "./Icon";
 import { actionID, EmptyHint, focusOutline, useAction } from "./ui";
@@ -27,7 +27,15 @@ function categoryIcon(category: ItemCategory): IconName {
   }
 }
 
-export function VaultItemList() {
+/**
+ * The item list.
+ *
+ * Collapsed, it is the left pane of a plain row and asks for
+ * `itemListWidth(window)` itself. Expanded, it is the content of a resizable
+ * panel that already decided the width, so `fit` makes it fill that panel
+ * instead of asking for a width of its own (which would fight the drag).
+ */
+export function VaultItemList(props: { fit?: boolean } = {}) {
   const palette = store.palette;
 
   // The Trash has two empty states: nothing deleted at all, and nothing left
@@ -42,8 +50,11 @@ export function VaultItemList() {
   return (
     <View
       testID="vault-item-list"
+      role="region"
+      accessibilityLabel={store.vaultView() === "trash" ? "Trash items" : "Vault items"}
       style={{
-        width: sidebarWidth(windowSize().width),
+        width: props.fit ? undefined : itemListWidth(windowSize().width),
+        flex: props.fit ? 1 : undefined,
         backgroundColor: palette().popups.background,
         borderColor: palette().popups.border,
         borderWidth: 1,

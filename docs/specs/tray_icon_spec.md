@@ -71,15 +71,23 @@ another client.
 ## Close-to-Tray Semantics
 
 The main window's close button is configured in the application manifest with
-`closeOnPress: false`. It therefore reports a close press instead of closing
-the window; the app hides the window in response. The process, the tray icon,
-the vault session and the daemon all keep running. The window is still "open"
-to the app, just not on screen.
+`window.closeOnPress: false`, and `application.quitMode: "explicit"` declares
+that closing or hiding windows never ends the process — only an explicit
+`Application.quit()` does. Pressing the close button therefore reports a close
+press instead of closing the window; the app hides the window in response. The
+process, the tray icon, the vault session and the daemon all keep running. The
+window is still "open" to the app, just not on screen.
 
 A left click on the icon, or the `Show Omawarden` item, calls the one toggle:
 hide a visible window, bring a hidden one forward with `focus()` so it also
 takes the keyboard. The menu label follows the window's reported visibility,
 so the two paths never disagree.
+
+When the OS asks the app to reopen (`Application.on("reopen")` — clicking the
+macOS Dock icon or launching a second instance on Linux under
+`singleInstance: true`), the app calls `focus()` on the main window unconditionally
+so a hidden or backgrounded window comes forward without ever toggling an
+already-visible window off.
 
 ## Session Boundary
 

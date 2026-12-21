@@ -24,25 +24,43 @@ mod daemon;
 mod daemon_source;
 mod diagnostics;
 mod engine;
+mod fido2;
 mod format;
 mod generator;
+mod host;
 mod inspector;
+mod keychain;
 mod platform;
+mod polkit;
 mod projection;
 mod settings;
 mod ssh;
+mod system_auth;
 mod types;
 mod ui_prefs;
 mod vault;
 
 pub use daemon_source::{
-    DaemonCandidateView, DaemonSourceMode, DaemonSourceUpdateInput, DaemonSourceView,
+    DaemonCandidateView, DaemonCapabilitiesView, DaemonSourceMode, DaemonSourceUpdateInput,
+    DaemonSourceView,
 };
-pub use settings::{SettingsSnapshotView, SettingsUpdateInput, SettingsView};
+pub use settings::{
+    QuickUnlockStatusView, SettingsSnapshotView, SettingsUpdateInput, SettingsView,
+};
 pub use ui_prefs::{UiPrefsUpdateInput, UiPrefsView};
 
 /// Pins Linux rendering to one lightweight GPU driver before GTK or `wgpu`
 /// initializes.
+///
+/// This block is attribute-gated rather than routed through [`host::Host`], and
+/// it is the one exception to the "platform differences are values" rule: it is
+/// not a behaviour difference between two hosts but linker plumbing. An
+/// `.init_array` entry only exists in an ELF image, and the environment it sets
+/// (`GSK_RENDERER`, `WGPU_BACKEND=vulkan`) is actively wrong on a host without
+/// Mesa. Keeping the gate means a Mach-O build links no such constructor at
+/// all, instead of running a no-op one whose section name only happens to be
+/// ignored. Everything that decides *what the app does* per platform lives in
+/// [`host::Host`].
 ///
 /// GTK4 defaults to Vulkan, which on hybrid systems loads both `amdvlkpro64.so`
 /// and `libvulkan_radeon.so` plus large anonymous GPU arenas. `GSK_RENDERER=ngl`
@@ -131,33 +149,37 @@ pub(crate) use format::{
 
 /// A card as seeded by a test.
 #[derive(Clone, Debug, Default)]
-struct MockCard {
-    cardholder_name: String,
-    brand: String,
-    number: String,
-    exp_month: String,
-    exp_year: String,
-    code: String,
+pub(crate) struct MockCard {
+    pub(crate) cardholder_name: String,
+    pub(crate) brand: String,
+    pub(crate) number: String,
+    pub(crate) exp_month: String,
+    pub(crate) exp_year: String,
+    pub(crate) code: String,
 }
 
 /// An identity as seeded by a test.
 #[derive(Clone, Debug, Default)]
-struct MockIdentity {
-    full_name: String,
-    username: String,
-    company: String,
-    email: String,
-    phone: String,
-    ssn: String,
-    passport_number: String,
-    license_number: String,
-    address1: String,
-    address2: String,
-    address3: String,
-    city: String,
-    state: String,
-    postal_code: String,
-    country: String,
+pub(crate) struct MockIdentity {
+    pub(crate) title: String,
+    pub(crate) first_name: String,
+    pub(crate) middle_name: String,
+    pub(crate) last_name: String,
+    pub(crate) full_name: String,
+    pub(crate) username: String,
+    pub(crate) company: String,
+    pub(crate) email: String,
+    pub(crate) phone: String,
+    pub(crate) ssn: String,
+    pub(crate) passport_number: String,
+    pub(crate) license_number: String,
+    pub(crate) address1: String,
+    pub(crate) address2: String,
+    pub(crate) address3: String,
+    pub(crate) city: String,
+    pub(crate) state: String,
+    pub(crate) postal_code: String,
+    pub(crate) country: String,
 }
 
 /// An SSH key as seeded by a test.
@@ -171,16 +193,28 @@ struct MockSsh {
 
 /// A custom field as seeded by a test.
 #[derive(Clone, Debug)]
-struct MockField {
-    name: String,
-    value: String,
-    kind: String,
+pub(crate) struct MockField {
+    pub(crate) name: String,
+    pub(crate) value: String,
+    pub(crate) kind: String,
 }
 
 /// A cipher as seeded by a test.
 ///
 /// `pub(crate)` so the mutation seam can push items back into the mock vault
 /// during headless tests without reaching for the daemon socket.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MockUri {
+    pub(crate) uri: String,
+    pub(crate) match_rule: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MockFolder {
+    pub(crate) id: String,
+    pub(crate) name: String,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MockItem {
     pub(crate) id: String,
@@ -190,16 +224,23 @@ pub(crate) struct MockItem {
     pub(crate) password: Option<String>,
     pub(crate) totp: Option<String>,
     pub(crate) notes: Option<String>,
-    pub(crate) uris: Vec<String>,
+    pub(crate) uris: Vec<MockUri>,
     pub(crate) favorite: bool,
     pub(crate) folder: Option<String>,
+    pub(crate) folder_id: Option<String>,
     pub(crate) organization: Option<String>,
+    pub(crate) organization_id: Option<String>,
+    pub(crate) collection_ids: Vec<String>,
+    pub(crate) can_edit: bool,
+    pub(crate) can_view_password: bool,
+    pub(crate) can_delete: bool,
+    pub(crate) can_restore: bool,
     /// When the cipher was moved to the Trash; `None` while it is active.
     pub(crate) deleted_at: Option<String>,
-    card: Option<MockCard>,
-    identity: Option<MockIdentity>,
+    pub(crate) card: Option<MockCard>,
+    pub(crate) identity: Option<MockIdentity>,
     ssh: Option<MockSsh>,
-    fields: Vec<MockField>,
+    pub(crate) fields: Vec<MockField>,
     attachments: Vec<AttachmentView>,
     password_history: Vec<PasswordHistoryEntryView>,
     reprompt: u32,
@@ -266,8 +307,19 @@ pub(crate) struct MockState {
     server_url: String,
     identity_url: Option<String>,
     quick_unlock_ready: bool,
-    quick_unlock_usable: bool,
     dependencies_missing: Vec<String>,
+    package_installer_available: bool,
+    pub(crate) polkit_policy_registered: bool,
+    pub(crate) polkit_bundled_policy: bool,
+    pub(crate) polkit_register_error: Option<String>,
+    pub(crate) macos_system_auth_available: Option<bool>,
+    pub(crate) macos_system_auth_reason: Option<String>,
+    pub(crate) quick_unlock_outcome: Option<String>,
+    pub(crate) quick_unlock_strikes: u32,
+    pub(crate) keychain_readiness: Option<KeychainReadinessStateView>,
+    pub(crate) keychain_os_status: Option<i32>,
+    pub(crate) keychain_detail: Option<String>,
+    pub(crate) keychain_unlock_result: Option<KeychainReadinessStateView>,
     two_factor_required: bool,
     two_factor: Option<TwoFactorChallengeView>,
     items: Vec<MockItem>,
@@ -276,6 +328,14 @@ pub(crate) struct MockState {
     ui_prefs: UiPrefsView,
     /// The daemon source the mock reports, and the candidates it lists.
     daemon_source: crate::daemon_source::DaemonSource,
+    /// The host the mock pretends to run on.
+    ///
+    /// Defaults to the host this binary was compiled for, so a mock view is the
+    /// real view unless a test says otherwise. Pinning it lets the UI suite
+    /// assert one platform's rows on any machine: without it, the dependency
+    /// tests described the host they happened to run on, and a macOS build ran
+    /// the Linux expectations against macOS rows.
+    host: crate::host::Host,
     daemon_candidates: Vec<DaemonCandidateView>,
     update_available: bool,
     last_sync: Option<String>,
@@ -310,6 +370,13 @@ pub(crate) struct MockState {
     list_cache: Option<Vec<MockItem>>,
     /// Whether `configure_mock_state` should seed `list_cache` from the items.
     stale_list_cache: bool,
+    /// Optional reduced daemon capability list for testing older-daemon branches.
+    pub(crate) capabilities: Option<Vec<String>>,
+    /// Real folders seeded by tests (each carrying an engine folder id).
+    pub(crate) folders: Vec<MockFolder>,
+    /// Real organizations and collections seeded by tests.
+    pub(crate) organizations: Vec<OrganizationView>,
+    pub(crate) collections: Vec<CollectionView>,
 }
 
 impl MockState {
@@ -348,8 +415,19 @@ impl Default for MockState {
             server_url: "https://vault.bitwarden.com".to_string(),
             identity_url: None,
             quick_unlock_ready: false,
-            quick_unlock_usable: true,
             dependencies_missing: Vec::new(),
+            package_installer_available: true,
+            polkit_policy_registered: true,
+            polkit_bundled_policy: true,
+            polkit_register_error: None,
+            macos_system_auth_available: None,
+            macos_system_auth_reason: None,
+            quick_unlock_outcome: None,
+            quick_unlock_strikes: 0,
+            keychain_readiness: None,
+            keychain_os_status: None,
+            keychain_detail: None,
+            keychain_unlock_result: None,
             two_factor_required: false,
             two_factor: None,
             items: Vec::new(),
@@ -357,6 +435,7 @@ impl Default for MockState {
             settings: MockSettings::default(),
             ui_prefs: UiPrefsView::default(),
             daemon_source: crate::daemon_source::DaemonSource::default(),
+            host: crate::host::Host::current(),
             daemon_candidates: Vec::new(),
             update_available: false,
             last_sync: None,
@@ -373,6 +452,10 @@ impl Default for MockState {
             logs: Vec::new(),
             list_cache: None,
             stale_list_cache: false,
+            capabilities: None,
+            folders: Vec::new(),
+            organizations: Vec::new(),
+            collections: Vec::new(),
         }
     }
 }
@@ -464,17 +547,52 @@ impl MockItem {
                     array
                         .iter()
                         .filter_map(|entry| {
-                            entry
-                                .as_str()
-                                .map(str::to_string)
-                                .or_else(|| json_string(entry, "uri"))
+                            if let Some(raw) = entry.as_str() {
+                                Some(MockUri {
+                                    uri: raw.to_string(),
+                                    match_rule: None,
+                                })
+                            } else {
+                                let uri = json_string(entry, "uri")?;
+                                let match_rule = entry
+                                    .get("match")
+                                    .or_else(|| entry.get("matchRule"))
+                                    .and_then(Value::as_u64)
+                                    .map(|value| value as u32);
+                                Some(MockUri { uri, match_rule })
+                            }
                         })
                         .collect()
                 })
                 .unwrap_or_default(),
             favorite: json_bool(value, "favorite", false),
             folder: json_string(value, "folder"),
+            folder_id: json_string(value, "folderId").or_else(|| json_string(value, "folder_id")),
             organization: json_string(value, "organization"),
+            organization_id: json_string(value, "organizationId")
+                .or_else(|| json_string(value, "organization_id")),
+            collection_ids: value
+                .get("collectionIds")
+                .or_else(|| value.get("collection_ids"))
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            can_edit: json_bool(value, "edit", json_bool(value, "canEdit", true)),
+            can_view_password: json_bool(
+                value,
+                "viewPassword",
+                json_bool(
+                    value,
+                    "view_password",
+                    json_bool(value, "canViewPassword", true),
+                ),
+            ),
+            can_delete: json_bool(value, "canDelete", json_bool(value, "can_delete", true)),
+            can_restore: json_bool(value, "canRestore", json_bool(value, "can_restore", true)),
             deleted_at: json_string(value, "deletedAt"),
             reprompt: value.get("reprompt").and_then(Value::as_u64).unwrap_or(0) as u32,
             totp_remaining: value
@@ -499,6 +617,10 @@ impl MockItem {
         }
         if let Some(identity) = value.get("identity") {
             item.identity = Some(MockIdentity {
+                title: json_string(identity, "title").unwrap_or_default(),
+                first_name: json_string(identity, "firstName").unwrap_or_default(),
+                middle_name: json_string(identity, "middleName").unwrap_or_default(),
+                last_name: json_string(identity, "lastName").unwrap_or_default(),
                 full_name: json_string(identity, "fullName").unwrap_or_default(),
                 username: json_string(identity, "username").unwrap_or_default(),
                 company: json_string(identity, "company").unwrap_or_default(),
@@ -596,10 +718,17 @@ impl MockItem {
             favorite: self.favorite,
             attachment_count: self.attachments.len() as u32,
             organization: self.organization.clone(),
+            organization_id: self.organization_id.clone(),
+            collection_ids: if self.collection_ids.is_empty() {
+                None
+            } else {
+                Some(self.collection_ids.clone())
+            },
             folder: self.folder.clone(),
+            folder_id: self.folder_id.clone(),
             has_totp: self.totp.as_deref().is_some_and(|seed| !seed.is_empty()),
             has_password_history: !self.password_history.is_empty(),
-            uris: self.uris.clone(),
+            uris: self.uris.iter().map(|entry| entry.uri.clone()).collect(),
             reprompt: self.reprompt,
             card_brand: self.card.as_ref().map(|card| card.brand.clone()),
             card_mask: self
@@ -687,7 +816,6 @@ impl MockState {
             sanitize_server_url(&self.server_url),
             self.identity_url.as_deref().map(sanitize_server_url),
             self.quick_unlock_ready,
-            self.quick_unlock_usable,
             self.two_factor.clone(),
             self.error.clone(),
             rows,
@@ -733,7 +861,6 @@ fn configure_mock_from_json(state: &mut MockState, value: &Value) {
         state.settings.identity_url = identity_url;
     }
     state.quick_unlock_ready = json_bool(value, "quickUnlockReady", state.quick_unlock_ready);
-    state.quick_unlock_usable = json_bool(value, "quickUnlockUsable", state.quick_unlock_usable);
     state.two_factor_required = json_bool(value, "twoFactorRequired", state.two_factor_required);
     state.update_available = json_bool(value, "updateAvailable", state.update_available);
     state.daemon_online = json_bool(value, "daemonOnline", state.daemon_online);
@@ -742,6 +869,50 @@ fn configure_mock_from_json(state: &mut MockState, value: &Value) {
         state.master_password = password;
     }
     state.last_sync = json_string(value, "lastSync").or(state.last_sync.clone());
+    if let Some(caps) = value.get("capabilities").and_then(Value::as_array) {
+        state.capabilities = Some(
+            caps.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect(),
+        );
+    } else if value.get("capabilities").is_some_and(Value::is_null) {
+        state.capabilities = None;
+    }
+    if let Some(folders) = value.get("folders").and_then(Value::as_array) {
+        state.folders = folders
+            .iter()
+            .filter_map(|entry| {
+                let id = json_string(entry, "id")?;
+                let name = json_string(entry, "name")?;
+                Some(MockFolder { id, name })
+            })
+            .collect();
+    }
+    if let Some(orgs) = value.get("organizations").and_then(Value::as_array) {
+        state.organizations = orgs
+            .iter()
+            .filter_map(|entry| {
+                Some(OrganizationView {
+                    id: json_string(entry, "id")?,
+                    name: json_string(entry, "name")?,
+                })
+            })
+            .collect();
+    }
+    if let Some(cols) = value.get("collections").and_then(Value::as_array) {
+        state.collections = cols
+            .iter()
+            .filter_map(|entry| {
+                Some(CollectionView {
+                    id: json_string(entry, "id")?,
+                    organization_id: json_string(entry, "organizationId")
+                        .or_else(|| json_string(entry, "organization_id"))?,
+                    name: json_string(entry, "name")?,
+                })
+            })
+            .collect();
+    }
+    crate::daemon_source::invalidate_capabilities_cache();
     state.error = json_string(value, "error");
     state.sync_error = json_string(value, "syncError");
     state.trash_mutation_error = json_string(value, "trashMutationError");
@@ -751,33 +922,79 @@ fn configure_mock_from_json(state: &mut MockState, value: &Value) {
             .filter_map(|entry| entry.as_str().map(str::to_string))
             .collect();
     }
+    if let Some(host) = json_string(value, "host") {
+        state.host = match host.as_str() {
+            "macos" => crate::host::Host::MacOs,
+            "linux" => crate::host::Host::Linux,
+            other => panic!("mock host must be \"linux\" or \"macos\", not {other:?}"),
+        };
+    }
     if let Some(missing) = value.get("dependenciesMissing").and_then(|v| v.as_array()) {
         state.dependencies_missing = missing
             .iter()
             .filter_map(|entry| entry.as_str().map(str::to_string))
             .collect();
     }
+    if let Some(available) = value
+        .get("packageInstallerAvailable")
+        .and_then(Value::as_bool)
+    {
+        state.package_installer_available = available;
+    }
+    if let Some(registered) = value
+        .get("polkitPolicyRegistered")
+        .and_then(|v| v.as_bool())
+    {
+        state.polkit_policy_registered = registered;
+    }
+    if let Some(bundled) = value.get("polkitBundledPolicy").and_then(|v| v.as_bool()) {
+        state.polkit_bundled_policy = bundled;
+    }
+    state.polkit_register_error = json_string(value, "polkitRegisterError");
+    if let Some(available) = value
+        .get("macosSystemAuthAvailable")
+        .and_then(|v| v.as_bool())
+    {
+        state.macos_system_auth_available = Some(available);
+    }
+    state.macos_system_auth_reason = json_string(value, "macosSystemAuthReason");
+    state.quick_unlock_outcome = json_string(value, "quickUnlockOutcome");
+    state.quick_unlock_strikes = 0;
+    if let Some(readiness) = json_string(value, "keychainReadiness") {
+        state.keychain_readiness = crate::keychain::parse_state(&readiness);
+    }
+    if let Some(status) = value.get("keychainOsStatus").and_then(|v| v.as_i64()) {
+        state.keychain_os_status = i32::try_from(status).ok();
+    }
+    state.keychain_detail = json_string(value, "keychainDetail");
+    if let Some(unlock_result) = json_string(value, "keychainUnlockResult") {
+        state.keychain_unlock_result = crate::keychain::parse_state(&unlock_result);
+    }
     if let Some(two_factor) = value.get("twoFactor") {
+        // Providers go through the same constructor the real path uses, so a
+        // host-dependent field cannot be overridden here and derived there.
+        // A test may still name which provider ids the server offered.
         let providers = two_factor
             .get("providers")
             .and_then(|v| v.as_array())
             .map(|array| {
                 array
                     .iter()
-                    .map(|provider| TwoFactorProviderView {
-                        id: json_u32(provider, "id").unwrap_or(0),
-                        name: json_string(provider, "name").unwrap_or_default(),
-                        label: json_string(provider, "label").unwrap_or_default(),
-                        available: json_bool(provider, "available", true),
+                    .map(|provider| {
+                        crate::auth::two_factor_provider_view(
+                            json_u32(provider, "id").unwrap_or(0) as i32,
+                            state.host,
+                        )
                     })
                     .collect()
             })
-            .unwrap_or_else(default_two_factor_providers);
+            .unwrap_or_else(|| default_two_factor_providers_for(state.host));
         state.two_factor = Some(TwoFactorChallengeView {
             email: json_string(two_factor, "email").unwrap_or_else(|| state.email.clone()),
             providers,
             selected_provider: json_u32(two_factor, "selectedProvider").unwrap_or(0),
             fido2_status: json_string(two_factor, "fido2Status"),
+            fido2_unsupported: auth::fido2_unsupported(state.host),
             new_device: json_bool(two_factor, "newDevice", false),
         });
     }
@@ -870,32 +1087,20 @@ fn configure_mock_from_json(state: &mut MockState, value: &Value) {
 
 /// The default two-factor provider list.
 fn default_two_factor_providers() -> Vec<TwoFactorProviderView> {
-    vec![
-        TwoFactorProviderView {
-            id: 0,
-            name: "authenticator".to_string(),
-            label: "Authenticator App".to_string(),
-            available: true,
-        },
-        TwoFactorProviderView {
-            id: 1,
-            name: "email".to_string(),
-            label: "Email".to_string(),
-            available: true,
-        },
-        TwoFactorProviderView {
-            id: 3,
-            name: "yubikey".to_string(),
-            label: "YubiKey OTP".to_string(),
-            available: true,
-        },
-        TwoFactorProviderView {
-            id: 7,
-            name: "fido2".to_string(),
-            label: "FIDO2 Security Key".to_string(),
-            available: true,
-        },
-    ]
+    default_two_factor_providers_for(crate::host::Host::current())
+}
+
+/// The provider list for `host`.
+///
+/// One constructor, so a host-dependent field cannot be `true` in one place and
+/// `false` in `auth::two_factor_provider_view`. The two lists drifted once
+/// already, which is how macOS kept offering FIDO2 after the auth path knew
+/// better.
+fn default_two_factor_providers_for(host: crate::host::Host) -> Vec<TwoFactorProviderView> {
+    [0, 1, 3, 7]
+        .into_iter()
+        .map(|id| crate::auth::two_factor_provider_view(id, host))
+        .collect()
 }
 
 /// A simple action outcome.
@@ -980,6 +1185,28 @@ fn daemon_launch_disabled() -> bool {
 // The native module
 // ---------------------------------------------------------------------------
 
+/// Builds the lightweight startup snapshot used when macOS Keychain Readiness
+/// pauses boot on the Dependency Check gate before touching the daemon or auth.
+fn startup_dependency_check_snapshot() -> VaultSnapshotView {
+    let config = load_config();
+    let filter = VaultFilterInput::default();
+    projection::build_snapshot(
+        AppPhase::DependencyCheck,
+        config.email,
+        sanitize_server_url(&config.server_url),
+        config.identity_url.as_deref().map(sanitize_server_url),
+        false,
+        None,
+        None,
+        Vec::new(),
+        &filter,
+        None,
+        None,
+        None,
+        None,
+    )
+}
+
 /// Native bridge connecting the Omawarden NSH frontend to the omawarden Rust engine and daemon.
 #[module]
 pub struct OmawardenBridge;
@@ -1054,29 +1281,129 @@ impl OmawardenBridge {
                         }
                     }
                 }
-                state.snapshot()
+                let mut snapshot = state.snapshot();
+                let readiness = crate::keychain::mock_readiness(state);
+                if crate::keychain::should_gate_startup(state.host, &readiness) {
+                    snapshot.phase = AppPhase::DependencyCheck;
+                }
+                snapshot
             });
+        }
+        let readiness = engine::keychain().readiness();
+        if crate::keychain::should_gate_startup(crate::host::Host::current(), &readiness) {
+            return startup_dependency_check_snapshot();
         }
         vault::real_snapshot(VaultFilterInput::default())
     }
 
-    /// Re-check system dependencies (omawarden, libsecret, wl-clipboard, libfido2).
+    /// Re-check this host's system dependencies (the daemon, plus libsecret, wl-clipboard, libfido2 and polkit on Linux).
     pub fn check_dependencies() -> DependencyStatusView {
         engine::diagnostics().dependencies()
     }
 
-    /// Launch a floating terminal to install missing system packages.
+    /// Trigger macOS's native login Keychain unlock dialog in an interactive `Aqua` session.
+    pub fn unlock_macos_keychain() -> KeychainReadinessView {
+        engine::keychain().unlock()
+    }
+
+    /// Unlock the macOS login Keychain directly using the user's macOS login password
+    /// (for non-interactive `Background` sessions where macOS forbids system prompts).
+    pub fn unlock_macos_keychain_with_password(mut password: String) -> KeychainReadinessView {
+        let outcome = engine::keychain().unlock_with_password(&password);
+        password.clear();
+        outcome
+    }
+
+    /// Check whether a pacman installer can be launched without running a full diagnostic.
+    pub fn package_installer_available() -> bool {
+        engine::diagnostics().installer_available()
+    }
+
+    /// Return true when a terminal launch request for these packages has been dispatched.
     pub fn install_missing_dependencies(packages: Vec<String>) -> bool {
         engine::diagnostics().install_missing(packages)
     }
 
+    /// Register the bundled Polkit policy via `pkexec` into `/usr/local/share/polkit-1/actions/`.
+    pub fn register_polkit_policy() -> ActionOutcomeView {
+        engine::polkit().register_policy()
+    }
+
+    /// Returns the host-native label for the **Quick Unlock** button on the locked screen.
+    pub fn quick_unlock_button_label() -> String {
+        let host = if with_mock(|state| state.enabled) {
+            with_mock(|state| state.host)
+        } else {
+            host::Host::current()
+        };
+        match host {
+            host::Host::MacOs => "Unlock with Touch ID or Password".to_string(),
+            host::Host::Linux => "Unlock with System Authentication".to_string(),
+        }
+    }
+
     /// Authenticate or unlock the vault (password, API key, 2FA, OTP, master password, quick unlock).
-    pub fn authenticate(mut input: AuthActionInput) -> VaultSnapshotView {
+    /// Returns no snapshot when discovery is still stopping and no login was attempted.
+    pub fn authenticate(mut input: AuthActionInput) -> Option<VaultSnapshotView> {
+        // A password retry can initiate WebAuthn when the key is the sole provider.
+        let may_assert = input.kind == AuthKind::Password
+            || (input.kind == AuthKind::TwoFactor && input.provider == Some(7));
+        if may_assert && !fido2::previous_probe_exited() {
+            return None;
+        }
         // A blank new-device code must reach the engine as `None`; `Some("")`
         // makes it skip the two-factor token and provider entirely, which is
         // what broke FIDO2 assertions after a successful key touch.
         input.new_device_otp = auth::normalize_optional_code(input.new_device_otp);
-        engine::auth().authenticate(input)
+        Some(engine::auth().authenticate(input))
+    }
+
+    /// Asynchronously triggers **Quick Unlock** off the UI thread so macOS
+    /// Touch ID / Password or Linux Polkit prompts never freeze AppKit/GTK.
+    pub async fn quick_unlock(mut input: AuthActionInput) -> VaultSnapshotView {
+        // This asynchronous entry point is exclusively for system authentication.
+        input.kind = AuthKind::QuickUnlock;
+        if with_mock(|state| state.enabled) {
+            return engine::auth().authenticate(input);
+        }
+        let shared = std::sync::Arc::new(std::sync::Mutex::new((
+            None::<VaultSnapshotView>,
+            None::<std::task::Waker>,
+        )));
+        let worker_shared = std::sync::Arc::clone(&shared);
+        std::thread::spawn(move || {
+            let result = engine::auth().authenticate(input);
+            if let Ok(mut guard) = worker_shared.lock() {
+                guard.0 = Some(result);
+                if let Some(waker) = guard.1.take() {
+                    waker.wake();
+                }
+            }
+        });
+        struct QuickUnlockFuture {
+            shared: std::sync::Arc<
+                std::sync::Mutex<(Option<VaultSnapshotView>, Option<std::task::Waker>)>,
+            >,
+        }
+        impl std::future::Future for QuickUnlockFuture {
+            type Output = VaultSnapshotView;
+            fn poll(
+                self: std::pin::Pin<&mut Self>,
+                cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Self::Output> {
+                let mut guard = self
+                    .shared
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(result) = guard.0.take() {
+                    std::task::Poll::Ready(result)
+                } else {
+                    guard.1 = Some(cx.waker().clone());
+                    std::task::Poll::Pending
+                }
+            }
+        }
+        QuickUnlockFuture { shared }.await
     }
 
     /// Send two-factor verification email.
@@ -1089,17 +1416,19 @@ impl OmawardenBridge {
     /// The two-factor screen polls this while the security-key provider is
     /// selected, so a key plugged in after the challenge appeared is detected
     /// without restarting the sign-in, as the plugin does.
-    pub fn check_fido2_status() -> String {
+    pub async fn check_fido2_status() -> String {
         if with_mock(|state| state.enabled) {
             return with_mock(|state| {
                 state
                     .two_factor
                     .as_ref()
                     .and_then(|challenge| challenge.fido2_status.clone())
-                    .unwrap_or_else(|| "available".to_string())
+                    .unwrap_or_else(|| "other_error".to_string())
             });
         }
-        omawarden::webauthn::check_fido2_status()
+        background(fido2::check())
+            .await
+            .unwrap_or(omawarden::webauthn::Fido2Status::OtherError)
             .as_str()
             .to_string()
     }
@@ -1185,7 +1514,7 @@ impl OmawardenBridge {
         engine::inspector().totp(cipher_id)
     }
 
-    /// Copy a specific field of a cipher item to the Wayland clipboard with Clipboard Guard TTL.
+    /// Copy a specific field of a cipher item to the platform clipboard with Clipboard Guard TTL.
     pub fn copy_cipher_field(
         cipher_id: String,
         field: String,
@@ -1286,6 +1615,793 @@ impl OmawardenBridge {
         engine::ui_prefs().update(input)
     }
 
+    /// Export the personal vault directly to `destination_path` (0600 permissions;
+    /// exported content never crosses into TSX, logs, or diagnostic reports).
+    pub fn export_vault(
+        format: String,
+        destination_path: String,
+        export_password: Option<String>,
+    ) -> VaultExportOutcomeView {
+        let fmt = format.trim().to_ascii_lowercase();
+        if !matches!(
+            fmt.as_str(),
+            "encrypted_json" | "account_encrypted_json" | "json" | "csv"
+        ) {
+            return VaultExportOutcomeView {
+                ok: false,
+                item_count: 0,
+                path: None,
+                error: Some(format!("Unsupported export format: {fmt}")),
+            };
+        }
+        if fmt == "encrypted_json"
+            && export_password
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+        {
+            return VaultExportOutcomeView {
+                ok: false,
+                item_count: 0,
+                path: None,
+                error: Some("An export password is required for encrypted JSON.".to_string()),
+            };
+        }
+        let dest = destination_path.trim().to_string();
+        if dest.is_empty() {
+            return VaultExportOutcomeView {
+                ok: false,
+                item_count: 0,
+                path: None,
+                error: Some("Destination path is required.".to_string()),
+            };
+        }
+        if with_mock(|state| state.enabled) {
+            let count = with_mock(|state| {
+                state
+                    .items
+                    .iter()
+                    .filter(|i| {
+                        i.is_active() && i.organization.is_none() && i.organization_id.is_none()
+                    })
+                    .count() as u32
+            });
+            return VaultExportOutcomeView {
+                ok: true,
+                item_count: count,
+                path: Some(dest),
+                error: None,
+            };
+        }
+        let mut req = serde_json::json!({
+            "action": "vault_export",
+            "format": fmt,
+        });
+        if let Some(pw) = export_password.filter(|p| !p.is_empty()) {
+            req["export_password"] = serde_json::json!(pw);
+        }
+        let Some(resp) = daemon(req) else {
+            return VaultExportOutcomeView {
+                ok: false,
+                item_count: 0,
+                path: None,
+                error: Some("The Omawarden daemon is not running.".to_string()),
+            };
+        };
+        if resp.get("ok").and_then(Value::as_bool) != Some(true) {
+            return VaultExportOutcomeView {
+                ok: false,
+                item_count: 0,
+                path: None,
+                error: resp
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Vault export failed.".to_string())),
+            };
+        }
+        let Some(content) = resp.get("content").and_then(Value::as_str) else {
+            return VaultExportOutcomeView {
+                ok: false,
+                item_count: 0,
+                path: None,
+                error: Some("Daemon returned empty export payload.".to_string()),
+            };
+        };
+        let item_count = resp.get("item_count").and_then(Value::as_u64).unwrap_or(0) as u32;
+        #[cfg(unix)]
+        let write_result = {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&dest)
+                .and_then(|mut f| f.write_all(content.as_bytes()))
+        };
+        #[cfg(not(unix))]
+        let write_result = std::fs::write(&dest, content.as_bytes());
+        if let Err(err) = write_result {
+            return VaultExportOutcomeView {
+                ok: false,
+                item_count: 0,
+                path: None,
+                error: Some(format!("Could not write export file: {err}")),
+            };
+        }
+        VaultExportOutcomeView {
+            ok: true,
+            item_count,
+            path: Some(dest),
+            error: None,
+        }
+    }
+
+    /// Run a vault import dry-run preview or real import via the daemon.
+    pub fn import_vault(
+        file_path: String,
+        dry_run: bool,
+        import_password: Option<String>,
+    ) -> VaultImportOutcomeView {
+        let trimmed = file_path.trim().to_string();
+        if trimmed.is_empty() {
+            return VaultImportOutcomeView {
+                ok: false,
+                dry_run,
+                cipher_count: 0,
+                folders_created: 0,
+                folders_reused: 0,
+                skipped_count: 0,
+                warnings: Vec::new(),
+                error: Some("Import file path is required.".to_string()),
+            };
+        }
+        if with_mock(|state| state.enabled) {
+            return VaultImportOutcomeView {
+                ok: true,
+                dry_run,
+                cipher_count: 3,
+                folders_created: 1,
+                folders_reused: 1,
+                skipped_count: 1,
+                warnings: vec!["1 unsupported item skipped".to_string()],
+                error: None,
+            };
+        }
+        let mut req = serde_json::json!({
+            "action": "vault_import",
+            "format": "auto",
+            "file_path": trimmed,
+            "dry_run": dry_run,
+        });
+        if let Some(pw) = import_password.filter(|p| !p.is_empty()) {
+            req["password"] = serde_json::json!(pw);
+        }
+        let Some(resp) = daemon(req) else {
+            return VaultImportOutcomeView {
+                ok: false,
+                dry_run,
+                cipher_count: 0,
+                folders_created: 0,
+                folders_reused: 0,
+                skipped_count: 0,
+                warnings: Vec::new(),
+                error: Some("The Omawarden daemon is not running.".to_string()),
+            };
+        };
+        if resp.get("ok").and_then(Value::as_bool) != Some(true) {
+            return VaultImportOutcomeView {
+                ok: false,
+                dry_run,
+                cipher_count: 0,
+                folders_created: 0,
+                folders_reused: 0,
+                skipped_count: 0,
+                warnings: Vec::new(),
+                error: resp
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Vault import failed.".to_string())),
+            };
+        }
+        VaultImportOutcomeView {
+            ok: true,
+            dry_run,
+            cipher_count: resp
+                .get("cipher_count")
+                .or_else(|| resp.get("imported"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32,
+            folders_created: resp
+                .get("folders_created")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32,
+            folders_reused: resp
+                .get("folders_reused")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32,
+            skipped_count: resp
+                .get("skipped_count")
+                .or_else(|| resp.get("skipped"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32,
+            warnings: resp
+                .get("warnings")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            error: None,
+        }
+    }
+
+    /// List organizations and collections from the daemon (`org_list`).
+    pub fn list_organizations() -> OrgListView {
+        if with_mock(|state| state.enabled) {
+            return with_mock(|state| OrgListView {
+                organizations: state.organizations.clone(),
+                collections: state.collections.clone(),
+            });
+        }
+        let Some(resp) = daemon(serde_json::json!({ "action": "org_list" })) else {
+            return OrgListView::default();
+        };
+        let organizations = resp
+            .get("organizations")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|entry| {
+                        Some(OrganizationView {
+                            id: entry.get("id").and_then(Value::as_str)?.to_string(),
+                            name: entry.get("name").and_then(Value::as_str)?.to_string(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let collections = resp
+            .get("collections")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|entry| {
+                        Some(CollectionView {
+                            id: entry.get("id").and_then(Value::as_str)?.to_string(),
+                            organization_id: entry
+                                .get("organizationId")
+                                .or_else(|| entry.get("organization_id"))
+                                .and_then(Value::as_str)?
+                                .to_string(),
+                            name: entry.get("name").and_then(Value::as_str)?.to_string(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        OrgListView {
+            organizations,
+            collections,
+        }
+    }
+
+    /// Share a personal cipher into an organization and one or more collections.
+    pub fn share_cipher(
+        cipher_id: String,
+        organization_id: String,
+        collection_ids: Vec<String>,
+    ) -> CipherMutationOutcomeView {
+        if organization_id.trim().is_empty() || collection_ids.is_empty() {
+            return CipherMutationOutcomeView {
+                ok: false,
+                outcome: "rejected".to_string(),
+                id: Some(cipher_id),
+                name: None,
+                revision_date: None,
+                error: Some("Choose an organization and at least one collection.".to_string()),
+            };
+        }
+        if with_mock(|state| state.enabled) {
+            return with_mock(|state| {
+                let org_name = state
+                    .organizations
+                    .iter()
+                    .find(|o| o.id == organization_id)
+                    .map(|o| o.name.clone());
+                let Some(item) = state.items.iter_mut().find(|i| i.id == cipher_id) else {
+                    return CipherMutationOutcomeView {
+                        ok: false,
+                        outcome: "rejected".to_string(),
+                        id: Some(cipher_id),
+                        name: None,
+                        revision_date: None,
+                        error: Some("Cipher not found.".to_string()),
+                    };
+                };
+                item.organization_id = Some(organization_id);
+                item.organization = org_name;
+                item.collection_ids = collection_ids;
+                CipherMutationOutcomeView {
+                    ok: true,
+                    outcome: "shared".to_string(),
+                    id: Some(cipher_id),
+                    name: Some(item.title.clone()),
+                    revision_date: None,
+                    error: None,
+                }
+            });
+        }
+        match daemon(serde_json::json!({
+            "action": "cipher_share",
+            "id": cipher_id,
+            "organization_id": organization_id,
+            "collection_ids": collection_ids,
+        })) {
+            Some(resp) if resp.get("ok").and_then(Value::as_bool) == Some(true) => {
+                CipherMutationOutcomeView {
+                    ok: true,
+                    outcome: "shared".to_string(),
+                    id: Some(cipher_id),
+                    name: None,
+                    revision_date: None,
+                    error: None,
+                }
+            }
+            Some(resp) => CipherMutationOutcomeView {
+                ok: false,
+                outcome: "rejected".to_string(),
+                id: Some(cipher_id),
+                name: None,
+                revision_date: None,
+                error: resp
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Could not share cipher.".to_string())),
+            },
+            None => CipherMutationOutcomeView {
+                ok: false,
+                outcome: "rejected".to_string(),
+                id: Some(cipher_id),
+                name: None,
+                revision_date: None,
+                error: Some("The Omawarden daemon is not running.".to_string()),
+            },
+        }
+    }
+
+    /// Replace collection assignments on an organization cipher.
+    pub fn assign_cipher_collections(
+        cipher_id: String,
+        collection_ids: Vec<String>,
+    ) -> CipherMutationOutcomeView {
+        if collection_ids.is_empty() {
+            return CipherMutationOutcomeView {
+                ok: false,
+                outcome: "rejected".to_string(),
+                id: Some(cipher_id),
+                name: None,
+                revision_date: None,
+                error: Some("Choose at least one collection.".to_string()),
+            };
+        }
+        if with_mock(|state| state.enabled) {
+            return with_mock(|state| {
+                let Some(item) = state.items.iter_mut().find(|i| i.id == cipher_id) else {
+                    return CipherMutationOutcomeView {
+                        ok: false,
+                        outcome: "rejected".to_string(),
+                        id: Some(cipher_id),
+                        name: None,
+                        revision_date: None,
+                        error: Some("Cipher not found.".to_string()),
+                    };
+                };
+                item.collection_ids = collection_ids;
+                CipherMutationOutcomeView {
+                    ok: true,
+                    outcome: "updated".to_string(),
+                    id: Some(cipher_id),
+                    name: Some(item.title.clone()),
+                    revision_date: None,
+                    error: None,
+                }
+            });
+        }
+        match daemon(serde_json::json!({
+            "action": "cipher_collections",
+            "id": cipher_id,
+            "collection_ids": collection_ids,
+        })) {
+            Some(resp) if resp.get("ok").and_then(Value::as_bool) == Some(true) => {
+                CipherMutationOutcomeView {
+                    ok: true,
+                    outcome: "updated".to_string(),
+                    id: Some(cipher_id),
+                    name: None,
+                    revision_date: None,
+                    error: None,
+                }
+            }
+            Some(resp) => CipherMutationOutcomeView {
+                ok: false,
+                outcome: "rejected".to_string(),
+                id: Some(cipher_id),
+                name: None,
+                revision_date: None,
+                error: resp
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Could not update collections.".to_string())),
+            },
+            None => CipherMutationOutcomeView {
+                ok: false,
+                outcome: "rejected".to_string(),
+                id: Some(cipher_id),
+                name: None,
+                revision_date: None,
+                error: Some("The Omawarden daemon is not running.".to_string()),
+            },
+        }
+    }
+
+    /// Upload a local file as an attachment on `cipher_id` (path only, never file bytes).
+    pub fn upload_attachment(cipher_id: String, file_path: String) -> AttachmentOutcomeView {
+        let mk =
+            |ok: bool, filename: Option<String>, error: Option<String>| AttachmentOutcomeView {
+                ok,
+                path: None,
+                filename,
+                is_image: false,
+                is_text: false,
+                text_content: None,
+                preview_data_url: None,
+                size: 0,
+                error,
+            };
+        let trimmed = file_path.trim().to_string();
+        if trimmed.is_empty() {
+            return mk(
+                false,
+                None,
+                Some("Attachment file path is required.".to_string()),
+            );
+        }
+        let filename = std::path::Path::new(&trimmed)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("attachment")
+            .to_string();
+        if with_mock(|state| state.enabled) {
+            return with_mock(|state| {
+                let Some(item) = state.items.iter_mut().find(|item| item.id == cipher_id) else {
+                    return mk(false, Some(filename), Some("Cipher not found.".to_string()));
+                };
+                let att_id = format!("att-{}", item.attachments.len() + 1);
+                item.attachments.push(AttachmentView {
+                    id: att_id,
+                    filename: filename.clone(),
+                    size: 128,
+                    size_label: "128 B".to_string(),
+                });
+                mk(true, Some(filename), None)
+            });
+        }
+        match daemon(serde_json::json!({
+            "action": "attachment_upload",
+            "item_id": cipher_id,
+            "file_path": trimmed,
+        })) {
+            Some(resp) if resp.get("ok").and_then(Value::as_bool) == Some(true) => {
+                mk(true, Some(filename), None)
+            }
+            Some(resp) => mk(
+                false,
+                Some(filename),
+                resp.get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Could not upload attachment.".to_string())),
+            ),
+            None => mk(
+                false,
+                Some(filename),
+                Some("The Omawarden daemon is not running.".to_string()),
+            ),
+        }
+    }
+
+    /// Delete an attachment from `cipher_id`.
+    pub fn delete_attachment(cipher_id: String, attachment_id: String) -> AttachmentOutcomeView {
+        let mk =
+            |ok: bool, filename: Option<String>, error: Option<String>| AttachmentOutcomeView {
+                ok,
+                path: None,
+                filename,
+                is_image: false,
+                is_text: false,
+                text_content: None,
+                preview_data_url: None,
+                size: 0,
+                error,
+            };
+        if with_mock(|state| state.enabled) {
+            return with_mock(|state| {
+                let Some(item) = state.items.iter_mut().find(|item| item.id == cipher_id) else {
+                    return mk(false, None, Some("Cipher not found.".to_string()));
+                };
+                let before = item.attachments.len();
+                let mut removed_name = String::new();
+                item.attachments.retain(|att| {
+                    if att.id == attachment_id {
+                        removed_name = att.filename.clone();
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if item.attachments.len() == before {
+                    return mk(false, None, Some("Attachment not found.".to_string()));
+                }
+                mk(true, Some(removed_name), None)
+            });
+        }
+        match daemon(serde_json::json!({
+            "action": "attachment_delete",
+            "item_id": cipher_id,
+            "attachment_id": attachment_id,
+        })) {
+            Some(resp) if resp.get("ok").and_then(Value::as_bool) == Some(true) => {
+                mk(true, None, None)
+            }
+            Some(resp) => mk(
+                false,
+                None,
+                resp.get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Could not delete attachment.".to_string())),
+            ),
+            None => mk(
+                false,
+                None,
+                Some("The Omawarden daemon is not running.".to_string()),
+            ),
+        }
+    }
+
+    /// List real folders from the engine with their engine IDs.
+    pub fn list_folders() -> Vec<FolderOptionView> {
+        if with_mock(|state| state.enabled) {
+            return with_mock(|state| {
+                state
+                    .folders
+                    .iter()
+                    .map(|folder| {
+                        let count = state
+                            .items
+                            .iter()
+                            .filter(|item| {
+                                item.is_active()
+                                    && (item.folder_id.as_deref() == Some(folder.id.as_str())
+                                        || (item.folder_id.is_none()
+                                            && item.folder.as_deref()
+                                                == Some(folder.name.as_str())))
+                            })
+                            .count() as u32;
+                        FolderOptionView {
+                            id: folder.id.clone(),
+                            name: folder.name.clone(),
+                            count,
+                        }
+                    })
+                    .collect()
+            });
+        }
+        let Some(resp) = daemon(serde_json::json!({ "action": "folder_list" })) else {
+            return Vec::new();
+        };
+        resp.get("folders")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|entry| {
+                        let id = entry.get("id").and_then(Value::as_str)?.to_string();
+                        let name = entry.get("name").and_then(Value::as_str)?.to_string();
+                        let count = entry.get("count").and_then(Value::as_u64).unwrap_or(0) as u32;
+                        Some(FolderOptionView { id, name, count })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Create a new folder via the daemon.
+    pub fn create_folder(name: String) -> FolderMutationOutcomeView {
+        let trimmed = name.trim().to_string();
+        if trimmed.is_empty() {
+            return FolderMutationOutcomeView {
+                ok: false,
+                id: None,
+                name: None,
+                error: Some("Folder name is required.".to_string()),
+            };
+        }
+        if with_mock(|state| state.enabled) {
+            return with_mock(|state| {
+                let id = format!("folder-id-{}", state.folders.len() + 1);
+                state.folders.push(MockFolder {
+                    id: id.clone(),
+                    name: trimmed.clone(),
+                });
+                FolderMutationOutcomeView {
+                    ok: true,
+                    id: Some(id),
+                    name: Some(trimmed),
+                    error: None,
+                }
+            });
+        }
+        match daemon(serde_json::json!({ "action": "folder_create", "name": trimmed })) {
+            Some(resp) if resp.get("ok").and_then(Value::as_bool) == Some(true) => {
+                let folder = resp.get("folder").unwrap_or(&resp);
+                FolderMutationOutcomeView {
+                    ok: true,
+                    id: folder.get("id").and_then(Value::as_str).map(str::to_string),
+                    name: folder
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .or(Some(trimmed)),
+                    error: None,
+                }
+            }
+            Some(resp) => FolderMutationOutcomeView {
+                ok: false,
+                id: None,
+                name: None,
+                error: resp
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Could not create folder.".to_string())),
+            },
+            None => FolderMutationOutcomeView {
+                ok: false,
+                id: None,
+                name: None,
+                error: Some("The Omawarden daemon is not running.".to_string()),
+            },
+        }
+    }
+
+    /// Rename an existing folder by its engine ID.
+    pub fn rename_folder(id: String, name: String) -> FolderMutationOutcomeView {
+        let trimmed = name.trim().to_string();
+        if trimmed.is_empty() {
+            return FolderMutationOutcomeView {
+                ok: false,
+                id: Some(id),
+                name: None,
+                error: Some("Folder name is required.".to_string()),
+            };
+        }
+        if with_mock(|state| state.enabled) {
+            return with_mock(|state| {
+                let Some(folder) = state.folders.iter_mut().find(|f| f.id == id) else {
+                    return FolderMutationOutcomeView {
+                        ok: false,
+                        id: Some(id),
+                        name: None,
+                        error: Some("Folder not found.".to_string()),
+                    };
+                };
+                folder.name = trimmed.clone();
+                for item in &mut state.items {
+                    if item.folder_id.as_deref() == Some(id.as_str()) {
+                        item.folder = Some(trimmed.clone());
+                    }
+                }
+                FolderMutationOutcomeView {
+                    ok: true,
+                    id: Some(id),
+                    name: Some(trimmed),
+                    error: None,
+                }
+            });
+        }
+        match daemon(serde_json::json!({ "action": "folder_update", "id": id, "name": trimmed })) {
+            Some(resp) if resp.get("ok").and_then(Value::as_bool) == Some(true) => {
+                FolderMutationOutcomeView {
+                    ok: true,
+                    id: Some(id),
+                    name: Some(trimmed),
+                    error: None,
+                }
+            }
+            Some(resp) => FolderMutationOutcomeView {
+                ok: false,
+                id: Some(id),
+                name: None,
+                error: resp
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Could not rename folder.".to_string())),
+            },
+            None => FolderMutationOutcomeView {
+                ok: false,
+                id: Some(id),
+                name: None,
+                error: Some("The Omawarden daemon is not running.".to_string()),
+            },
+        }
+    }
+
+    /// Delete a folder by its engine ID (items inside become unfiled).
+    pub fn delete_folder(id: String) -> FolderMutationOutcomeView {
+        if with_mock(|state| state.enabled) {
+            return with_mock(|state| {
+                let before = state.folders.len();
+                state.folders.retain(|f| f.id != id);
+                if state.folders.len() == before {
+                    return FolderMutationOutcomeView {
+                        ok: false,
+                        id: Some(id),
+                        name: None,
+                        error: Some("Folder not found.".to_string()),
+                    };
+                }
+                for item in &mut state.items {
+                    if item.folder_id.as_deref() == Some(id.as_str()) {
+                        item.folder_id = None;
+                        item.folder = None;
+                    }
+                }
+                FolderMutationOutcomeView {
+                    ok: true,
+                    id: Some(id),
+                    name: None,
+                    error: None,
+                }
+            });
+        }
+        match daemon(serde_json::json!({ "action": "folder_delete", "id": id })) {
+            Some(resp) if resp.get("ok").and_then(Value::as_bool) == Some(true) => {
+                FolderMutationOutcomeView {
+                    ok: true,
+                    id: Some(id),
+                    name: None,
+                    error: None,
+                }
+            }
+            Some(resp) => FolderMutationOutcomeView {
+                ok: false,
+                id: Some(id),
+                name: None,
+                error: resp
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| Some("Could not delete folder.".to_string())),
+            },
+            None => FolderMutationOutcomeView {
+                ok: false,
+                id: Some(id),
+                name: None,
+                error: Some("The Omawarden daemon is not running.".to_string()),
+            },
+        }
+    }
+
     /// The daemon source, and the binary it resolves to right now.
     pub fn get_daemon_source() -> DaemonSourceView {
         crate::daemon_source::view()
@@ -1313,11 +2429,11 @@ impl OmawardenBridge {
     }
 
     /// Check for engine/plugin updates.
-    pub fn check_updates(force: bool) -> UpdateStatusView {
-        engine::diagnostics().updates(force)
+    pub async fn check_updates(force: bool) -> UpdateStatusView {
+        engine::diagnostics().updates(force).await
     }
 
-    /// Safely open an `http://` or `https://` URL via `xdg-open` (rejecting all other schemes).
+    /// Safely open an `http://` or `https://` URL through the host launcher (`xdg-open` on Linux, `open` on macOS; rejecting all other schemes).
     pub fn launch_url(raw_url: String) -> bool {
         engine::platform().launch_url(raw_url)
     }
@@ -1406,6 +2522,7 @@ mod tests {
     use crate::auth::{normalize_optional_code, two_factor_provider_view};
     use crate::cipher_mutation::CipherEngine;
     use crate::format::{MASK, format_card_number, mask_card_number};
+    use crate::host::Host;
     use crate::platform::validate_launch_url;
     use crate::projection::fuzzy_score;
     use serde_json::json;
@@ -1605,13 +2722,13 @@ mod tests {
             remember_email: Some(true),
             new_device_otp: None,
         };
-        let unlocked = OmawardenBridge::authenticate(input(AuthKind::Password));
+        let unlocked = OmawardenBridge::authenticate(input(AuthKind::Password)).unwrap();
         assert_eq!(unlocked.phase, AppPhase::Unlocked);
         assert!(unlocked.error.is_none());
 
         let locked = OmawardenBridge::lock_or_logout(false);
         assert_eq!(locked.phase, AppPhase::Locked);
-        let unlocked = OmawardenBridge::authenticate(input(AuthKind::QuickUnlock));
+        let unlocked = OmawardenBridge::authenticate(input(AuthKind::QuickUnlock)).unwrap();
         assert_eq!(unlocked.phase, AppPhase::Unlocked);
 
         let logged_out = OmawardenBridge::lock_or_logout(true);
@@ -1637,13 +2754,13 @@ mod tests {
             remember_email: None,
             new_device_otp: None,
         };
-        let challenge = OmawardenBridge::authenticate(input.clone());
+        let challenge = OmawardenBridge::authenticate(input.clone()).unwrap();
         assert_eq!(challenge.phase, AppPhase::TwoFactor);
         assert!(challenge.two_factor.is_some());
 
         input.kind = AuthKind::TwoFactor;
         input.code = "123456".to_string();
-        let unlocked = OmawardenBridge::authenticate(input);
+        let unlocked = OmawardenBridge::authenticate(input).unwrap();
         assert_eq!(unlocked.phase, AppPhase::Unlocked);
     }
 
@@ -1731,6 +2848,7 @@ mod tests {
         let _guard = crate::test_state::lock();
         OmawardenBridge::configure_mock_state(mock_state_json(json!({
             "phase": "dependencyCheck",
+            "host": "linux",
             "dependenciesMissing": ["libsecret", "libfido2"]
         })));
         let dependencies = OmawardenBridge::check_dependencies();
@@ -1791,23 +2909,38 @@ mod tests {
         let _guard = crate::test_state::lock();
         OmawardenBridge::configure_mock_state(mock_state_json(json!({
             "phase": "unlocked",
-            "uiPrefs": { "theme": "light", "fontScale": 1.5 }
+            "uiPrefs": { "theme": "light", "fontScale": 1.5, "sidebarCollapsed": true }
         })));
 
         let prefs = OmawardenBridge::get_ui_prefs();
         assert_eq!(prefs.theme, ThemeAppearance::Light);
         assert_eq!(prefs.font_scale, 1.5);
+        assert!(prefs.sidebar_collapsed);
 
         let updated = OmawardenBridge::update_ui_prefs(UiPrefsUpdateInput {
             theme: Some(ThemeAppearance::Dark),
             font_scale: Some(9.0),
+            sidebar_collapsed: Some(false),
         });
         assert_eq!(updated.theme, ThemeAppearance::Dark);
         assert_eq!(updated.font_scale, 4.0);
+        assert!(!updated.sidebar_collapsed);
 
         let read_back = OmawardenBridge::get_ui_prefs();
         assert_eq!(read_back.theme, ThemeAppearance::Dark);
         assert_eq!(read_back.font_scale, 4.0);
+        assert!(!read_back.sidebar_collapsed);
+    }
+
+    /// Polls an immediately-ready future in unit tests without pulling in an executor crate.
+    fn poll_ready<F: std::future::Future>(future: F) -> F::Output {
+        let waker = std::task::Waker::noop();
+        let mut cx = std::task::Context::from_waker(waker);
+        let mut pinned = std::pin::pin!(future);
+        match pinned.as_mut().poll(&mut cx) {
+            std::task::Poll::Ready(value) => value,
+            std::task::Poll::Pending => panic!("expected mock future to be immediately ready"),
+        }
     }
 
     #[test]
@@ -1826,7 +2959,7 @@ mod tests {
         let resolved = OmawardenBridge::resolve_ssh_prompt(7, true);
         assert!(resolved.ssh_prompt.is_none());
 
-        let update = OmawardenBridge::check_updates(true);
+        let update = poll_ready(OmawardenBridge::check_updates(true));
         assert!(update.checked);
         assert!(update.available);
         assert_eq!(update.latest_version.as_deref(), Some("0.6.0"));
@@ -1871,7 +3004,8 @@ mod tests {
             provider: Some(7),
             remember_email: None,
             new_device_otp: Some(String::new()),
-        });
+        })
+        .unwrap();
         assert_eq!(unlocked.phase, AppPhase::Unlocked);
         assert!(unlocked.error.is_none());
     }
@@ -1893,19 +3027,35 @@ mod tests {
 
     #[test]
     fn two_factor_providers_are_labelled_in_process() {
-        let fido2 = two_factor_provider_view(7);
+        let fido2 = two_factor_provider_view(7, Host::Linux);
         assert_eq!(fido2.id, 7);
         assert_eq!(fido2.name, "fido2");
         assert_eq!(fido2.label, "FIDO2 Security Key");
         assert!(fido2.available);
 
-        let email = two_factor_provider_view(1);
+        let email = two_factor_provider_view(1, Host::Linux);
         assert_eq!(email.name, "email");
         assert_eq!(email.label, "Email");
 
-        let unknown = two_factor_provider_view(9);
+        let unknown = two_factor_provider_view(9, Host::Linux);
         assert_eq!(unknown.name, "provider-9");
         assert_eq!(unknown.label, "Provider 9");
+    }
+
+    /// FIDO2 is the one provider whose availability depends on the host.
+    ///
+    /// The engine finds keys through `/dev/hidraw`, so on macOS the row exists
+    /// and cannot work. Marking it available there is what made the second
+    /// factor a dead end, offering an install that changes nothing.
+    #[test]
+    fn fido2_is_only_available_where_the_engine_can_find_a_key() {
+        assert!(two_factor_provider_view(7, Host::Linux).available);
+        assert!(!two_factor_provider_view(7, Host::MacOs).available);
+        // Every other provider is host-independent.
+        for id in [0, 1, 3] {
+            assert!(two_factor_provider_view(id, Host::Linux).available);
+            assert!(two_factor_provider_view(id, Host::MacOs).available);
+        }
     }
 
     use std::path::Path;
@@ -2027,10 +3177,18 @@ mod tests {
                 name: Some("GitLab".to_string()),
                 username: Some("dev".to_string()),
                 password: Some("hunter2".to_string()),
+                totp: None,
                 notes: None,
-                uris: Some(vec!["https://gitlab.example.com".to_string()]),
+                uris: Some(vec![LoginUriInput {
+                    uri: "https://gitlab.example.com".to_string(),
+                    match_rule: None,
+                }]),
                 folder_id: None,
                 favorite: Some(false),
+                card: None,
+                identity: None,
+                fields: None,
+                remove_fields: None,
             },
             None,
         );
@@ -2047,10 +3205,15 @@ mod tests {
                 name: Some("GitLab Cloud".to_string()),
                 username: None,
                 password: None,
+                totp: None,
                 notes: None,
                 uris: None,
                 folder_id: None,
                 favorite: Some(true),
+                card: None,
+                identity: None,
+                fields: None,
+                remove_fields: None,
             },
             Some(id.clone()),
         );
@@ -2322,10 +3485,15 @@ mod tests {
                 name: Some("Renamed".to_string()),
                 username: None,
                 password: None,
+                totp: None,
                 notes: None,
                 uris: None,
                 folder_id: None,
                 favorite: None,
+                card: None,
+                identity: None,
+                fields: None,
+                remove_fields: None,
             },
             Some("1".to_string()),
         );
@@ -2359,10 +3527,15 @@ mod tests {
                 name: Some("GitLab".to_string()),
                 username: None,
                 password: None,
+                totp: None,
                 notes: None,
                 uris: None,
                 folder_id: None,
                 favorite: None,
+                card: None,
+                identity: None,
+                fields: None,
+                remove_fields: None,
             },
             None,
         );
@@ -2378,10 +3551,15 @@ mod tests {
                 name: Some("GitHub".to_string()),
                 username: None,
                 password: None,
+                totp: None,
                 notes: None,
                 uris: None,
                 folder_id: None,
                 favorite: Some(false),
+                card: None,
+                identity: None,
+                fields: None,
+                remove_fields: None,
             },
             Some("1".to_string()),
         );
@@ -2417,10 +3595,15 @@ mod tests {
                 name: Some("  ".to_string()),
                 username: None,
                 password: None,
+                totp: None,
                 notes: None,
                 uris: None,
                 folder_id: None,
                 favorite: None,
+                card: None,
+                identity: None,
+                fields: None,
+                remove_fields: None,
             },
             None,
         );
@@ -2774,7 +3957,8 @@ mod tests {
             provider: None,
             remember_email: None,
             new_device_otp: None,
-        });
+        })
+        .unwrap();
         assert_eq!(failed.phase, AppPhase::Locked);
 
         OmawardenBridge::authenticate(AuthActionInput {
@@ -2787,7 +3971,8 @@ mod tests {
             provider: None,
             remember_email: None,
             new_device_otp: None,
-        });
+        })
+        .unwrap();
         OmawardenBridge::lock_or_logout(false);
 
         let logs = OmawardenBridge::get_settings().diagnostics.logs;
@@ -2806,5 +3991,104 @@ mod tests {
                 .any(|line| line.contains("[INFO] [app:auth]") && line.contains("locked")),
             "no info line for the lock: {logs:?}"
         );
+    }
+
+    #[test]
+    fn macos_keychain_readiness_gates_startup_and_advances_after_unlock() {
+        let _guard = test_state::lock();
+
+        // 1. macOS `ready`: boot skips DependencyCheck directly to Login.
+        OmawardenBridge::configure_mock_state(
+            serde_json::json!({
+                "host": "macos",
+                "phase": "login",
+                "keychainReadiness": "ready"
+            })
+            .to_string(),
+        );
+        let ready_boot = OmawardenBridge::boot(None);
+        assert_eq!(ready_boot.phase, AppPhase::Login);
+        let ready_deps = OmawardenBridge::check_dependencies();
+        assert_eq!(
+            ready_deps.keychain_readiness.state,
+            KeychainReadinessStateView::Ready
+        );
+        assert_eq!(ready_deps.keychain_readiness.unlock_command, None);
+
+        // 2. macOS `locked`: boot pauses on DependencyCheck, unlock transitions to Ready,
+        //    and re-booting advances to Login.
+        OmawardenBridge::configure_mock_state(
+            serde_json::json!({
+                "host": "macos",
+                "phase": "login",
+                "keychainReadiness": "locked"
+            })
+            .to_string(),
+        );
+        let locked_boot = OmawardenBridge::boot(None);
+        assert_eq!(locked_boot.phase, AppPhase::DependencyCheck);
+        let locked_deps = OmawardenBridge::check_dependencies();
+        assert_eq!(
+            locked_deps.keychain_readiness.state,
+            KeychainReadinessStateView::Locked
+        );
+        assert_eq!(
+            locked_deps.keychain_readiness.unlock_command.as_deref(),
+            Some(omawarden::keyring::MACOS_KEYCHAIN_UNLOCK_COMMAND)
+        );
+
+        let unlocked = OmawardenBridge::unlock_macos_keychain();
+        assert_eq!(unlocked.state, KeychainReadinessStateView::Ready);
+        let post_unlock_boot = OmawardenBridge::boot(None);
+        assert_eq!(post_unlock_boot.phase, AppPhase::Login);
+
+        // 3. macOS `interactionNotAllowed`: boot pauses on DependencyCheck with OSStatus -25308
+        //    and copyable unlock command; unlock_macos_keychain stays blocked without prompting.
+        OmawardenBridge::configure_mock_state(
+            serde_json::json!({
+                "host": "macos",
+                "phase": "login",
+                "keychainReadiness": "interactionNotAllowed"
+            })
+            .to_string(),
+        );
+        let blocked_boot = OmawardenBridge::boot(None);
+        assert_eq!(blocked_boot.phase, AppPhase::DependencyCheck);
+        let blocked_deps = OmawardenBridge::check_dependencies();
+        assert_eq!(
+            blocked_deps.keychain_readiness.state,
+            KeychainReadinessStateView::InteractionNotAllowed
+        );
+        assert_eq!(
+            blocked_deps.keychain_readiness.os_status,
+            Some(omawarden::keyring::ERR_SEC_INTERACTION_NOT_ALLOWED)
+        );
+        assert_eq!(
+            blocked_deps.keychain_readiness.unlock_command.as_deref(),
+            Some(omawarden::keyring::MACOS_KEYCHAIN_UNLOCK_COMMAND)
+        );
+        assert_eq!(
+            OmawardenBridge::unlock_macos_keychain().state,
+            KeychainReadinessStateView::InteractionNotAllowed
+        );
+
+        // 4. Linux always reports `unsupported` and never gates startup on macOS Keychain.
+        OmawardenBridge::configure_mock_state(
+            serde_json::json!({
+                "host": "linux",
+                "phase": "login",
+                "keychainReadiness": "locked"
+            })
+            .to_string(),
+        );
+        let linux_boot = OmawardenBridge::boot(None);
+        assert_eq!(linux_boot.phase, AppPhase::Login);
+        let linux_deps = OmawardenBridge::check_dependencies();
+        assert_eq!(
+            linux_deps.keychain_readiness.state,
+            KeychainReadinessStateView::Unsupported
+        );
+        assert_eq!(linux_deps.keychain_readiness.os_status, None);
+        assert_eq!(linux_deps.keychain_readiness.unlock_command, None);
     }
 }

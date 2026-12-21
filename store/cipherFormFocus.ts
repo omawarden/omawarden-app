@@ -26,8 +26,9 @@ function fieldRank(key: string): number {
   if (key === "name") return 0;
   if (key === "username") return 1;
   if (key === "password") return 2;
-  if (key.startsWith("uri-")) return 3;
-  return 4;
+  if (key === "totp") return 3;
+  if (key.startsWith("uri-")) return 4;
+  return 5;
 }
 
 /** A field `<Input ref>` callback: remembers it under its form key. */

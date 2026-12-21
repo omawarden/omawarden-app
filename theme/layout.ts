@@ -4,17 +4,46 @@
 
 import type { Size } from "nsh";
 
-/** The narrowest the vault list ever renders. */
-export const SIDEBAR_MIN_WIDTH = 320;
+/** The narrowest the Item List ever renders. */
+export const ITEM_LIST_MIN_WIDTH = 320;
 
-/** The widest the vault list ever renders. */
-export const SIDEBAR_MAX_WIDTH = 560;
+/** The widest the Item List ever renders. */
+export const ITEM_LIST_MAX_WIDTH = 560;
 
-/** The share of the window the vault list asks for before clamping. */
-export const SIDEBAR_WIDTH_RATIO = 0.3;
+/** The share of the window the Item List asks for before clamping. */
+export const ITEM_LIST_WIDTH_RATIO = 0.3;
 
-/** The narrowest window the shell can lay out without clipping. */
-export const MIN_WINDOW_WIDTH = 900;
+/**
+ * The Navigation Sidebar's width.
+ *
+ * A fixed column, deliberately not scaled by the text size: it is a width that
+ * divides the window, not a length that makes room for text (contrast
+ * `LABEL_GUTTER_WIDTH`). Long names truncate to one line with a tooltip
+ * instead. Keeping it fixed is what makes `NAV_SIDEBAR_MIN_WINDOW_WIDTH` valid
+ * at every text size.
+ */
+export const NAV_SIDEBAR_WIDTH = 240;
+
+/**
+ * The narrowest window that lays the workspace out with the sidebar expanded.
+ *
+ * Collapsed, `MIN_LAYOUT_WIDTH` gives the inspector 550 points:
+ * `900 − 20 padding − 320 item list − 10 gap = 550`. Expanded pays for the
+ * sidebar, a plain fixed column rather than a member of the resizable group, so
+ * only the one handle between the list and the inspector is owed:
+ * `240 sidebar + 20 padding + 320 list + 9 handle + 550 inspector = 1139`,
+ * rounded up to 1140. Below it the workspace renders collapsed (ADR 0005).
+ */
+export const NAV_SIDEBAR_MIN_WINDOW_WIDTH = 1140;
+
+/**
+ * The narrowest width the shell lays out at without reflowing.
+ *
+ * It is a content width, not a window floor: a window narrower than this keeps
+ * the content at this width and scrolls sideways, instead of turning the window
+ * away (ADR 0006).
+ */
+export const MIN_LAYOUT_WIDTH = 900;
 
 /** The shortest window the shell can lay out without clipping. */
 export const MIN_WINDOW_HEIGHT = 620;
@@ -40,6 +69,26 @@ export const OTP_CELL_HEIGHT = 44;
 /** The shortest a single-line input renders. */
 export const INPUT_MIN_HEIGHT = 36;
 
+/**
+ * The height of every control in the search row.
+ *
+ * The sidebar toggle, the search field and the scope trigger are one row, so
+ * they share one height rather than each asking for its own: the toggle's
+ * square box, the field's own minimum and the trigger's text plus padding would
+ * otherwise leave three edges at three different heights. It scales with the
+ * text, because the field and the trigger both have to hold a line of it.
+ */
+export const SEARCH_CONTROL_HEIGHT = 32;
+
+/**
+ * The height of the sidebar's `FOLDERS` group header row and its `+` button.
+ *
+ * The `+` button only renders when folders can be created in the active scope,
+ * so the header row reserves this height unconditionally to keep `FOLDERS` and
+ * the rows below it from jumping vertically on scope or capability changes.
+ */
+export const SIDEBAR_GROUP_HEADER_HEIGHT = 22;
+
 /** The frame around the footer's sync spinner. */
 export const SYNC_INDICATOR_SIZE = 14;
 
@@ -55,31 +104,52 @@ export function scaleLength(points: number, scale: number): number {
 }
 
 /**
- * The vault list width for a window width: the preferred share of the window,
- * clamped to the sidebar's range and rounded to whole points.
+ * The Item List width for a window width: the preferred share of the window,
+ * clamped to the list's range and rounded to whole points.
  *
  * It follows the window alone. Enlarging the text grows the rows' contents,
- * but a wider sidebar would eat the detail pane and would also raise the
- * window size the shell needs, so the text size does not move it.
+ * but a wider list would eat the detail pane and would also raise the window
+ * size the shell needs, so the text size does not move it.
  */
-export function sidebarWidth(windowWidth: number): number {
-  const preferred = windowWidth * SIDEBAR_WIDTH_RATIO;
-  const clamped = Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, preferred));
+export function itemListWidth(windowWidth: number): number {
+  const preferred = windowWidth * ITEM_LIST_WIDTH_RATIO;
+  const clamped = Math.min(ITEM_LIST_MAX_WIDTH, Math.max(ITEM_LIST_MIN_WIDTH, preferred));
   return Math.round(clamped);
 }
 
 /**
- * The smallest window the shell can lay out.
+ * The content width the scrolling shell lays out at.
  *
- * It is a fixed floor: the text size changes how the shell fills a window,
- * never how large a window it needs, so 400% fits wherever 100% does.
+ * A window wider than the floor fills it; a narrower one keeps the floor and
+ * scrolls sideways, so the shell never reflows below the width its panes need.
  */
-export function minimumWindowSize(): Size {
-  return { width: MIN_WINDOW_WIDTH, height: MIN_WINDOW_HEIGHT };
+export function shellContentWidth(windowWidth: number): number {
+  return Math.max(windowWidth, MIN_LAYOUT_WIDTH);
 }
 
-/** Whether a window is too small for the shell to show without clipping. */
-export function windowTooSmall(size: Size): boolean {
-  const minimum = minimumWindowSize();
-  return size.width < minimum.width || size.height < minimum.height;
+/**
+ * The smallest height the shell can lay out.
+ *
+ * Width is no longer part of the floor: the shell scrolls sideways instead
+ * (ADR 0006). Height has no such answer — the panes are vertical scrolls
+ * themselves — so it stays a floor, and only a taller window clears it.
+ */
+export function minimumWindowHeight(): number {
+  return MIN_WINDOW_HEIGHT;
+}
+
+/** Whether a window is too short for the shell to show without clipping. */
+export function windowTooShort(size: Size): boolean {
+  return size.height < MIN_WINDOW_HEIGHT;
+}
+
+/**
+ * Whether a window is too narrow to lay the workspace out with the sidebar.
+ *
+ * Below this the sidebar renders collapsed whatever the preference says. The
+ * preference itself is never rewritten: the layout falls back to what the app
+ * has today and expands again when the window grows.
+ */
+export function sidebarForcedCollapsed(windowWidth: number): boolean {
+  return windowWidth < NAV_SIDEBAR_MIN_WINDOW_WIDTH;
 }

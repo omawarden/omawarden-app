@@ -30,7 +30,7 @@ This document specifies the migration of `omawarden-app` from Native Shell (NSH)
 ## 2. File Level Changes
 
 ### 2.1 AGENTS.md
-Create `~/Development/linux/omawarden-app/AGENTS.md`:
+Create `AGENTS.md`:
 ```markdown
 # Agent Instructions for Omawarden App
 

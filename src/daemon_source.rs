@@ -89,6 +89,151 @@ pub(crate) struct DaemonSource {
     pub path: Option<String>,
 }
 
+use std::sync::Mutex;
+
+/// Capabilities expected from the pinned `omawarden` engine (`0.20.0`).
+pub(crate) const EXPECTED_CAPABILITIES: &[&str] = &[
+    "shared_lock_epoch",
+    "cipher_mutation_v3",
+    "folder_crud",
+    "login_totp_uri_match",
+    "vault_get",
+    "org_write",
+    "attachment_upload",
+    "attachment_delete",
+    "attachment_download",
+    "vault_export_import",
+    "macos_quick_unlock",
+];
+
+/// The daemon's protocol version, schema version, and advertised capabilities,
+/// read once per daemon source and cached for the process.
+#[derive(Clone, Debug, PartialEq, Eq, JsObject)]
+pub struct DaemonCapabilitiesView {
+    /// Whether a daemon answered `ping`.
+    pub known: bool,
+    /// Wire protocol version reported by `ping.protocol_version`.
+    pub protocol_version: Option<u32>,
+    /// Schema version reported by `ping.schema_version`.
+    pub schema_version: Option<u32>,
+    /// Capability strings advertised in `ping.capabilities`.
+    pub capabilities: Vec<String>,
+    /// Expected capabilities absent from `capabilities` when `known` is true.
+    pub missing_capabilities: Vec<String>,
+}
+
+impl Default for DaemonCapabilitiesView {
+    fn default() -> Self {
+        Self {
+            known: false,
+            protocol_version: None,
+            schema_version: None,
+            capabilities: Vec::new(),
+            missing_capabilities: Vec::new(),
+        }
+    }
+}
+
+static CACHED_CAPABILITIES: OnceLock<Mutex<Option<DaemonCapabilitiesView>>> = OnceLock::new();
+
+fn capabilities_cache() -> &'static Mutex<Option<DaemonCapabilitiesView>> {
+    CACHED_CAPABILITIES.get_or_init(|| Mutex::new(None))
+}
+
+/// Clears the cached daemon capabilities so the next read probes the daemon again.
+pub(crate) fn invalidate_capabilities_cache() {
+    let mut guard = capabilities_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    *guard = None;
+}
+
+/// Computes missing capabilities from the advertised list (detection is strictly
+/// by capability string, never by version comparison).
+pub(crate) fn build_capabilities_view(
+    known: bool,
+    protocol_version: Option<u32>,
+    schema_version: Option<u32>,
+    capabilities: Vec<String>,
+) -> DaemonCapabilitiesView {
+    let missing_capabilities = if known {
+        EXPECTED_CAPABILITIES
+            .iter()
+            .filter(|expected| !capabilities.iter().any(|cap| cap == *expected))
+            .map(|expected| (*expected).to_string())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    DaemonCapabilitiesView {
+        known,
+        protocol_version,
+        schema_version,
+        capabilities,
+        missing_capabilities,
+    }
+}
+
+/// Reads the daemon's capabilities once per daemon source and caches them.
+pub(crate) fn current_capabilities() -> DaemonCapabilitiesView {
+    {
+        let guard = capabilities_cache()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(cached) = guard.as_ref() {
+            return cached.clone();
+        }
+    }
+    let fresh = probe_capabilities();
+    let mut guard = capabilities_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    *guard = Some(fresh.clone());
+    fresh
+}
+
+/// Whether the answering daemon advertises `capability` (by exact string match).
+#[allow(dead_code)]
+pub(crate) fn has_capability(capability: &str) -> bool {
+    let view = current_capabilities();
+    !view.known || view.capabilities.iter().any(|cap| cap == capability)
+}
+
+fn probe_capabilities() -> DaemonCapabilitiesView {
+    if crate::with_mock(|state| state.enabled) {
+        let caps = crate::with_mock(|state| {
+            state.capabilities.clone().unwrap_or_else(|| {
+                EXPECTED_CAPABILITIES
+                    .iter()
+                    .map(|cap| (*cap).to_string())
+                    .collect()
+            })
+        });
+        return build_capabilities_view(true, Some(1), Some(3), caps);
+    }
+    let Ok(response) = omawarden::daemon::DaemonClient::new().ping() else {
+        return DaemonCapabilitiesView::default();
+    };
+    let protocol_version = response
+        .get("protocol_version")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as u32);
+    let schema_version = response
+        .get("schema_version")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as u32);
+    let capabilities = response
+        .get("capabilities")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    build_capabilities_view(true, protocol_version, schema_version, capabilities)
+}
+
 /// The daemon source shown in settings and diagnostics.
 #[derive(Clone, Debug, JsObject)]
 pub struct DaemonSourceView {
@@ -114,6 +259,8 @@ pub struct DaemonSourceView {
     pub note: Option<String>,
     /// Why the chain failed, when it did.
     pub problem: Option<String>,
+    /// Cached daemon protocol/schema versions and advertised capabilities.
+    pub capabilities: DaemonCapabilitiesView,
 }
 
 /// The daemon source to change.
@@ -264,6 +411,9 @@ pub(crate) enum ResolveError {
     },
     /// Nothing was found anywhere.
     NotFound(Vec<PathBuf>),
+    /// An explicit source names the app's own executable. Launching it would
+    /// start another copy of the app, which resolves the same way, forever.
+    IsSelf(PathBuf),
 }
 
 impl ResolveError {
@@ -295,6 +445,11 @@ impl ResolveError {
                      Settings → Engine. Probed: {probed}."
                 )
             }
+            Self::IsSelf(path) => format!(
+                "{} is this app, not the omawarden daemon. Pick another source in \
+                 Settings → Engine.",
+                path.display()
+            ),
         }
     }
 }
@@ -310,6 +465,45 @@ pub(crate) struct ResolveInputs {
     pub dev_root: Option<PathBuf>,
     /// The `PATH` lookup result.
     pub path_lookup: Option<PathBuf>,
+    /// The app's own executable, which must never be launched as the daemon.
+    pub self_exe: Option<PathBuf>,
+}
+
+/// Whether two paths name the same file on disk.
+///
+/// Compared by identity rather than by spelling: a macOS bundle's
+/// `Contents/MacOS/Omawarden` is also reachable as `.../omawarden` on a
+/// case-insensitive volume, and a hardlink or symlink has a different name too.
+#[cfg(unix)]
+fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+/// Whether two paths name the same file on disk.
+#[cfg(not(unix))]
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a.as_os_str().eq_ignore_ascii_case(b.as_os_str()),
+        _ => false,
+    }
+}
+
+impl ResolveInputs {
+    /// Whether `path` is the app's own executable.
+    fn is_self(&self, path: &Path) -> bool {
+        self.self_exe
+            .as_deref()
+            .is_some_and(|exe| same_file(path, exe))
+    }
+
+    /// A file that exists and is not the app itself.
+    fn launchable(&self, path: &Path) -> bool {
+        path.is_file() && !self.is_self(path)
+    }
 }
 
 /// Resolves the binary to launch, or explains why there is none.
@@ -318,6 +512,9 @@ pub(crate) fn resolve(
     inputs: &ResolveInputs,
 ) -> Result<Resolution, ResolveError> {
     if let Some(path) = inputs.env_bin.as_ref() {
+        if inputs.is_self(path) {
+            return Err(ResolveError::IsSelf(path.clone()));
+        }
         if path.is_file() {
             return Ok(Resolution {
                 path: path.clone(),
@@ -330,7 +527,7 @@ pub(crate) fn resolve(
     match source.mode {
         DaemonSourceMode::Bundled => {
             let bundled = inputs.app_dir.join(DAEMON_BINARY);
-            if bundled.is_file() {
+            if inputs.launchable(&bundled) {
                 return Ok(Resolution {
                     path: bundled,
                     note: None,
@@ -347,6 +544,9 @@ pub(crate) fn resolve(
                 return Err(ResolveError::NotConfigured(source.mode));
             };
             let path = PathBuf::from(raw);
+            if inputs.is_self(&path) {
+                return Err(ResolveError::IsSelf(path));
+            }
             if path.is_file() {
                 return Ok(Resolution { path, note: None });
             }
@@ -362,12 +562,8 @@ pub(crate) fn resolve(
     let mut probed = vec![inputs.app_dir.join(DAEMON_BINARY)];
     if let Some(root) = inputs.dev_root.as_ref() {
         for profile in ["debug", "release"] {
-            let path = root
-                .join("omawarden")
-                .join("target")
-                .join(profile)
-                .join(DAEMON_BINARY);
-            if path.is_file() {
+            let path = root.join("target").join(profile).join(DAEMON_BINARY);
+            if inputs.launchable(&path) {
                 return Ok(Resolution {
                     path,
                     note: Some("development fallback".to_string()),
@@ -376,7 +572,11 @@ pub(crate) fn resolve(
             probed.push(path);
         }
     }
-    if let Some(path) = inputs.path_lookup.clone() {
+    if let Some(path) = inputs
+        .path_lookup
+        .clone()
+        .filter(|path| !inputs.is_self(path))
+    {
         return Ok(Resolution {
             path,
             note: Some("PATH fallback".to_string()),
@@ -401,7 +601,7 @@ pub(crate) fn env_daemon_bin() -> Option<PathBuf> {
 #[cfg(debug_assertions)]
 fn dev_engine_root() -> Option<PathBuf> {
     let manifest = option_env!("CARGO_MANIFEST_DIR")?;
-    let root = Path::new(manifest).parent()?.join("omarchy-bitwarden");
+    let root = Path::new(manifest).parent()?.join("omawarden");
     root.is_dir().then_some(root)
 }
 
@@ -428,6 +628,7 @@ fn live_inputs() -> ResolveInputs {
         } else {
             which::which(DAEMON_BINARY).ok()
         },
+        self_exe: std::env::current_exe().ok(),
     }
 }
 
@@ -442,7 +643,11 @@ pub(crate) fn view() -> DaemonSourceView {
     if crate::with_mock(|state| state.enabled) {
         // Headless UI tests script a source and candidates; the real chain
         // would probe the test machine's `PATH` and the host binary's folder.
-        return with_mock(|state| mock_view(&state.daemon_source, false));
+        let source = with_mock(|state| state.daemon_source.clone());
+        let caps = current_capabilities();
+        let mut view = mock_view(&source, false);
+        view.capabilities = caps;
+        return view;
     }
     build_view(
         crate::engine::daemon_source().get(),
@@ -471,6 +676,7 @@ fn build_view(source: DaemonSource, resolution: Result<Resolution, String>) -> D
         .map(|commit| commit_matches(commit, &pinned_rev))
         .unwrap_or(false);
     let (running_version, running_commit) = running_daemon();
+    let capabilities = current_capabilities();
     DaemonSourceView {
         mode: source.mode,
         configured_path: source.path,
@@ -483,6 +689,7 @@ fn build_view(source: DaemonSource, resolution: Result<Resolution, String>) -> D
         running_commit,
         note,
         problem,
+        capabilities,
     }
 }
 
@@ -515,6 +722,7 @@ fn running_daemon() -> (Option<String>, Option<String>) {
 
 /// Stores the choice, rejecting a path that cannot be launched.
 pub(crate) fn set(input: DaemonSourceUpdateInput) -> DaemonSourceView {
+    invalidate_capabilities_cache();
     let candidate = DaemonSource {
         mode: input.mode,
         path: input
@@ -588,6 +796,7 @@ pub(crate) fn mock_view(source: &DaemonSource, missing: bool) -> DaemonSourceVie
                 ResolveError::NotFound(vec![PathBuf::from(format!("{DAEMON_BINARY} (PATH)"))])
                     .message(),
             ),
+            capabilities: DaemonCapabilitiesView::default(),
         };
     }
     let resolved = match (source.mode, source.path.clone()) {
@@ -607,6 +816,15 @@ pub(crate) fn mock_view(source: &DaemonSource, missing: bool) -> DaemonSourceVie
         note: None,
         problem: None,
         pinned_rev: pinned,
+        capabilities: build_capabilities_view(
+            true,
+            Some(1),
+            Some(3),
+            EXPECTED_CAPABILITIES
+                .iter()
+                .map(|cap| (*cap).to_string())
+                .collect(),
+        ),
     }
 }
 
@@ -616,21 +834,27 @@ pub(crate) fn candidates() -> Vec<DaemonCandidateView> {
         return with_mock(|state| state.daemon_candidates.clone());
     }
 
-    let app_dir = std::env::current_exe()
-        .ok()
+    let self_exe = std::env::current_exe().ok();
+    let app_dir = self_exe
+        .as_deref()
         .and_then(|path| path.parent().map(Path::to_path_buf))
         .unwrap_or_default();
+    // Never offer, or `-V` probe, the app itself: running it starts another app.
+    let is_self = |path: &Path| self_exe.as_deref().is_some_and(|exe| same_file(path, exe));
     let mut seen = HashSet::new();
     let mut out = Vec::new();
 
     let bundled = app_dir.join(DAEMON_BINARY);
-    if bundled.is_file() {
+    if bundled.is_file() && !is_self(&bundled) {
         seen.insert(std::fs::canonicalize(&bundled).unwrap_or_else(|_| bundled.clone()));
         out.push(candidate_for(bundled, DaemonCandidateKind::Bundled));
     }
 
     if let Ok(paths) = which::which_all(DAEMON_BINARY) {
         for path in paths {
+            if is_self(&path) {
+                continue;
+            }
             let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
             if seen.insert(key) {
                 out.push(candidate_for(path, DaemonCandidateKind::Path));
@@ -642,7 +866,7 @@ pub(crate) fn candidates() -> Vec<DaemonCandidateView> {
     if source.mode == DaemonSourceMode::Custom {
         if let Some(raw) = source.path.as_deref() {
             let path = PathBuf::from(raw);
-            if path.is_file() {
+            if path.is_file() && !is_self(&path) {
                 let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
                 if seen.insert(key) {
                     out.push(candidate_for(path, DaemonCandidateKind::Custom));
@@ -860,6 +1084,21 @@ mod tests {
             std::fs::write(&path, b"#!/bin/sh\n").unwrap();
             path
         }
+
+        /// The directory holding the app binary, with nothing in it.
+        ///
+        /// The tests only need somewhere for `app_dir` to point. They used to
+        /// put a stand-in binary named after the bundle (`app/Omawarden`), which
+        /// collides with the daemon the resolver looks for beside it
+        /// (`app/omawarden`) on a case-insensitive filesystem: macOS and the
+        /// default Windows volume both treat the two names as one file. A test
+        /// that meant "the bundled daemon is missing" then found one, so the
+        /// cases below disagreed with themselves depending on the host.
+        fn app_dir(&self) -> PathBuf {
+            let path = self.dir().join("app");
+            std::fs::create_dir_all(&path).unwrap();
+            path
+        }
     }
 
     fn bundled_source() -> DaemonSource {
@@ -872,15 +1111,78 @@ mod tests {
             env_bin: None,
             dev_root: None,
             path_lookup: None,
+            self_exe: None,
         }
+    }
+
+    #[test]
+    fn the_app_binary_is_never_taken_for_the_bundled_daemon() {
+        // The packaged macOS bundle holds only `Contents/MacOS/Omawarden`. On a
+        // case-insensitive volume `.../omawarden` opens that same file, so the
+        // bundled lookup used to launch the app itself, which did the same.
+        let tree = Tree::new();
+        let app = tree.app_dir();
+        let exe = tree.file("app/Omawarden");
+        let mut inputs = inputs(&app);
+        inputs.self_exe = Some(exe.clone());
+
+        assert!(resolve(&bundled_source(), &inputs).is_err());
+
+        let daemon = tree.file("bin/omawarden");
+        inputs.path_lookup = Some(daemon.clone());
+        let resolution = resolve(&bundled_source(), &inputs).unwrap();
+        assert_eq!(resolution.path, daemon);
+        assert_eq!(resolution.note.as_deref(), Some("PATH fallback"));
+    }
+
+    #[test]
+    fn a_path_entry_that_is_the_app_is_skipped() {
+        let tree = Tree::new();
+        let app = tree.app_dir();
+        let exe = tree.file("elsewhere/omawarden-app");
+        let link = tree.dir().join("bin/omawarden");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::fs::hard_link(&exe, &link).unwrap();
+        let mut inputs = inputs(&app);
+        inputs.self_exe = Some(exe);
+        inputs.path_lookup = Some(link);
+
+        assert!(matches!(
+            resolve(&bundled_source(), &inputs),
+            Err(ResolveError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn an_explicit_source_naming_the_app_is_a_hard_error() {
+        let tree = Tree::new();
+        let app = tree.app_dir();
+        let exe = tree.file("elsewhere/omawarden-app");
+        let mut inputs = inputs(&app);
+        inputs.self_exe = Some(exe.clone());
+
+        let custom = DaemonSource {
+            mode: DaemonSourceMode::Custom,
+            path: Some(exe.display().to_string()),
+        };
+        assert_eq!(
+            resolve(&custom, &inputs),
+            Err(ResolveError::IsSelf(exe.clone()))
+        );
+
+        inputs.env_bin = Some(exe.clone());
+        assert_eq!(
+            resolve(&bundled_source(), &inputs),
+            Err(ResolveError::IsSelf(exe))
+        );
     }
 
     #[test]
     fn the_bundled_binary_beside_the_app_wins() {
         let tree = Tree::new();
-        let app = tree.file("app/Omawarden");
+        let app = tree.app_dir();
         let bundled = tree.file("app/omawarden");
-        let mut inputs = inputs(app.parent().unwrap());
+        let mut inputs = inputs(&app);
         inputs.path_lookup = Some(tree.file("bin/omawarden"));
 
         let resolution = resolve(&bundled_source(), &inputs).unwrap();
@@ -891,10 +1193,10 @@ mod tests {
     #[test]
     fn the_environment_variable_beats_every_source() {
         let tree = Tree::new();
-        let app = tree.file("app/Omawarden");
+        let app = tree.app_dir();
         let env = tree.file("env/omawarden");
         tree.file("app/omawarden");
-        let mut inputs = inputs(app.parent().unwrap());
+        let mut inputs = inputs(&app);
         inputs.env_bin = Some(env.clone());
 
         let resolution = resolve(&bundled_source(), &inputs).unwrap();
@@ -905,10 +1207,10 @@ mod tests {
     #[test]
     fn a_missing_environment_variable_is_a_hard_error() {
         let tree = Tree::new();
-        let app = tree.file("app/Omawarden");
+        let app = tree.app_dir();
         tree.file("app/omawarden");
         let missing = tree.dir().join("gone/omawarden");
-        let mut inputs = inputs(app.parent().unwrap());
+        let mut inputs = inputs(&app);
         inputs.env_bin = Some(missing.clone());
 
         assert_eq!(
@@ -920,21 +1222,21 @@ mod tests {
     #[test]
     fn a_bundled_miss_falls_through_to_the_development_checkout_then_path() {
         let tree = Tree::new();
-        let app = tree.file("app/Omawarden");
-        let sibling = tree.dir().join("omarchy-bitwarden");
-        let mut inputs = inputs(app.parent().unwrap());
+        let app = tree.app_dir();
+        let sibling = tree.dir().join("omawarden");
+        let mut inputs = inputs(&app);
         inputs.dev_root = Some(sibling.clone());
         inputs.path_lookup = Some(tree.file("bin/omawarden"));
 
         let path_fallback = resolve(&bundled_source(), &inputs).unwrap();
         assert_eq!(path_fallback.note.as_deref(), Some("PATH fallback"));
 
-        let release = tree.file("omarchy-bitwarden/omawarden/target/release/omawarden");
+        let release = tree.file("omawarden/target/release/omawarden");
         let development = resolve(&bundled_source(), &inputs).unwrap();
         assert_eq!(development.path, release);
         assert_eq!(development.note.as_deref(), Some("development fallback"));
 
-        let debug = tree.file("omarchy-bitwarden/omawarden/target/debug/omawarden");
+        let debug = tree.file("omawarden/target/debug/omawarden");
         let development = resolve(&bundled_source(), &inputs).unwrap();
         assert_eq!(development.path, debug);
     }
@@ -942,8 +1244,8 @@ mod tests {
     #[test]
     fn an_exhausted_chain_reports_every_probed_path() {
         let tree = Tree::new();
-        let app = tree.file("app/Omawarden");
-        let inputs = inputs(app.parent().unwrap());
+        let app = tree.app_dir();
+        let inputs = inputs(&app);
 
         let error = resolve(&bundled_source(), &inputs).unwrap_err();
         let message = error.message();
@@ -955,14 +1257,14 @@ mod tests {
     #[test]
     fn a_system_source_that_is_gone_does_not_fall_back() {
         let tree = Tree::new();
-        let app = tree.file("app/Omawarden");
+        let app = tree.app_dir();
         tree.file("app/omawarden");
         let gone = tree.dir().join("usr/bin/omawarden");
         let source = DaemonSource {
             mode: DaemonSourceMode::System,
             path: Some(gone.display().to_string()),
         };
-        let mut inputs = inputs(app.parent().unwrap());
+        let mut inputs = inputs(&app);
         inputs.path_lookup = Some(tree.file("bin/omawarden"));
 
         assert_eq!(
@@ -977,26 +1279,26 @@ mod tests {
     #[test]
     fn a_system_source_without_a_path_is_rejected() {
         let tree = Tree::new();
-        let app = tree.file("app/Omawarden");
+        let app = tree.app_dir();
         let source = DaemonSource {
             mode: DaemonSourceMode::System,
             path: None,
         };
-        let error = resolve(&source, &inputs(app.parent().unwrap())).unwrap_err();
+        let error = resolve(&source, &inputs(&app)).unwrap_err();
         assert!(matches!(error, ResolveError::NotConfigured(_)));
     }
 
     #[test]
     fn a_custom_path_is_launched_as_given() {
         let tree = Tree::new();
-        let app = tree.file("app/Omawarden");
+        let app = tree.app_dir();
         let custom = tree.file("opt/omawarden/omawarden");
         let source = DaemonSource {
             mode: DaemonSourceMode::Custom,
             path: Some(custom.display().to_string()),
         };
 
-        let resolution = resolve(&source, &inputs(app.parent().unwrap())).unwrap();
+        let resolution = resolve(&source, &inputs(&app)).unwrap();
         assert_eq!(resolution.path, custom);
         assert_eq!(resolution.note, None);
     }
@@ -1117,5 +1419,23 @@ mod tests {
         })
         .expect("a relative path must be rejected");
         assert!(rejected.contains("absolute"), "{rejected}");
+    }
+
+    #[test]
+    fn attachment_download_is_expected_and_reported_missing_on_older_daemons() {
+        assert!(EXPECTED_CAPABILITIES.contains(&"attachment_download"));
+        let view = build_capabilities_view(
+            true,
+            Some(1),
+            Some(3),
+            vec!["shared_lock_epoch".to_string(), "vault_get".to_string()],
+        );
+        assert!(
+            view.missing_capabilities
+                .iter()
+                .any(|cap| cap == "attachment_download"),
+            "missing_capabilities should include attachment_download: {:?}",
+            view.missing_capabilities
+        );
     }
 }

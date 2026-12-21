@@ -1,0 +1,90 @@
+name: Auto Release PR
+
+on:
+  push:
+    branches:
+      - develop
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-pr:
+    name: Prepare Release PR
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Check if commit is a formal version bump
+        id: check
+        run: |
+          COMMIT_MSG=$(git log -1 --pretty=%s)
+          echo "Commit message: $COMMIT_MSG"
+          if echo "$COMMIT_MSG" | grep -Eq '^bump:' && ! echo "$COMMIT_MSG" | grep -Eq '(-dev|\.dev)'; then
+            echo "is_bump=true" >> "$GITHUB_OUTPUT"
+            echo "bump_title=$COMMIT_MSG" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_bump=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Generate App Changelog
+        if: steps.check.outputs.is_bump == 'true'
+        uses: orhun/git-cliff-action@4a4a951bc43fafe41cd2348d181853f52356bee7 # v4.4.2
+        with:
+          config: cliff.toml
+          args: --tag-pattern "^v?[0-9].*" --unreleased
+        env:
+          OUTPUT: /tmp/app_changelog.md
+          GITHUB_REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create or update Release PR
+        if: steps.check.outputs.is_bump == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUMP_TITLE: ${{ steps.check.outputs.bump_title }}
+        run: |
+          cat << 'BODY_EOF' > /tmp/pr_body.md
+          # Release Summary
+
+          This PR was automatically created upon detecting a `bump:` commit on `develop`. Here's a summary of the changes included in this release:
+
+          ## Omawarden App
+          BODY_EOF
+          sed -i 's/^          //' /tmp/pr_body.md
+
+          if [ -s /tmp/app_changelog.md ]; then
+            cat /tmp/app_changelog.md >> /tmp/pr_body.md
+          else
+            echo "_No unreleased changes for Omawarden App._" >> /tmp/pr_body.md
+          fi
+
+          cat << 'BODY_EOF' >> /tmp/pr_body.md
+
+          ---
+          > [!NOTE]
+          > Merging this PR into `main` will automatically trigger tags and formal release builds.
+          > Please merge using **Merge commit** to preserve Git history between `develop` and `main`.
+          BODY_EOF
+          sed -i 's/^          //' /tmp/pr_body.md
+
+          EXISTING_PR=$(gh pr list --base main --head develop --state open --json number --jq '.[0].number' || true)
+
+          if [ -n "$EXISTING_PR" ]; then
+            echo "Updating existing Release PR #$EXISTING_PR"
+            gh pr edit "$EXISTING_PR" --title "$BUMP_TITLE" --body-file /tmp/pr_body.md
+          else
+            echo "Creating new Release PR"
+            if ! ERR=$(gh pr create --base main --head develop --title "$BUMP_TITLE" --body-file /tmp/pr_body.md 2>&1); then
+              if printf '%s\n' "$ERR" | grep -qi "not permitted to create or approve pull requests"; then
+                echo "::warning::GitHub Actions is not permitted to create pull requests in this repository. Open develop -> main manually."
+              else
+                echo "$ERR" >&2
+                exit 1
+              fi
+            fi
+          fi

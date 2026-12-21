@@ -35,12 +35,12 @@ This document specifies the continuous integration, multi-architecture packaging
 ### 2.2 In-Process Engine (`omawarden`) Git Dependency
 In `Cargo.toml`:
 ```toml
-omawarden = { git = "https://github.com/icyleaf/omarchy-bitwarden.git", branch = "develop" }
+omawarden = { package = "omawarden-engine", git = "https://github.com/omawarden/omawarden.git", rev = "<40-hex>" }
 ```
 In `.cargo/config.toml` (for local development override):
 ```toml
-[patch."https://github.com/icyleaf/omarchy-bitwarden.git"]
-omawarden = { path = "../omarchy-bitwarden/omawarden" }
+[patch."https://github.com/omawarden/omawarden.git"]
+omawarden-engine = { path = "../omawarden/omawarden-engine" }
 ```
 This ensures CI builds cleanly from GitHub without requiring a sibling checkout, while local development automatically resolves to the local clone.
 
