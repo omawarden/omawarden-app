@@ -59,6 +59,22 @@ set -euo pipefail
 bash scripts/bump_engine.sh "$@"
 '''
 
+[tasks.bump]
+description = "Bump Omawarden App version (Cargo.toml + nsh.json) and create a formal bump commit"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+bash scripts/bump_version.sh "$@"
+'''
+
+[tasks.bump-dev]
+description = "Bump Omawarden App version to a -dev pre-release cycle and create a bump(dev) commit"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+bash scripts/bump_version.sh --dev "$@"
+'''
+
 [tasks.package]
 description = "Package a release (TARGET defaults to linux, OUT to .nsh/out)"
 run = '''
