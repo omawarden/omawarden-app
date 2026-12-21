@@ -1,0 +1,262 @@
+name: Release Omawarden App
+
+on:
+  push:
+    tags:
+      - "v[0-9]*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.7.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            arch: x86_64
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            arch: aarch64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Validate release tag matches Cargo.toml and nsh.json
+        run: |
+          RAW_TAG="${{ inputs.tag || github.ref_name }}"
+          TAG_VER="${RAW_TAG#refs/tags/}"
+          TAG_VER="${TAG_VER#v}"
+          CARGO_VER=$(grep '^version = ' Cargo.toml | head -1 | cut -d'"' -f2)
+          NSH_VER=$(grep '"version":' nsh.json | head -1 | cut -d'"' -f4)
+          echo "Tag: ${TAG_VER}, Cargo.toml: ${CARGO_VER}, nsh.json: ${NSH_VER}"
+          if [ "$TAG_VER" != "$CARGO_VER" ] || [ "$CARGO_VER" != "$NSH_VER" ]; then
+            echo "::error::Release tag ($TAG_VER), Cargo.toml ($CARGO_VER), and nsh.json ($NSH_VER) must match!"
+            exit 1
+          fi
+
+      - name: Use the git dependency in CI
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path(".cargo/config.toml")
+          lines = path.read_text().splitlines()
+          output = []
+          skipping = False
+          for line in lines:
+              if line.startswith("[patch."):
+                  skipping = True
+                  continue
+              if skipping and line.startswith("[") and not line.startswith("[patch."):
+                  skipping = False
+              if not skipping:
+                  output.append(line)
+          path.write_text("\n".join(output).rstrip() + "\n")
+          PY
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm libclang-dev pkg-config \
+            libgtk-4-dev libssl-dev libxcb1-dev \
+            libsecret-1-dev libzstd-dev file wget
+
+      - name: Setup NSH (v0.10.1)
+        uses: native-shell/setup-nsh@1c198b17b9d7af36855917cf8c1934652c70e54c # v1
+        with:
+          version: v0.10.1
+
+      - name: Check out the pinned engine
+        run: |
+          set -euo pipefail
+          REV=$(sed -n 's/^omawarden[[:space:]]*=.*rev[[:space:]]*=[[:space:]]*"\([0-9a-f]\{40\}\)".*/\1/p' Cargo.toml)
+          if [ -z "$REV" ]; then
+            echo "::error::Cargo.toml does not pin the engine by a 40-hex rev"
+            exit 1
+          fi
+          git clone --filter=blob:none https://github.com/omawarden/omawarden.git engine
+          git -C engine checkout "$REV"
+          echo "ENGINE_REV=$REV" >> "$GITHUB_ENV"
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          key: release-${{ matrix.target }}
+          workspaces: |
+            . -> target
+            engine -> target
+
+      - name: Package native Linux app via nsh
+        run: |
+          nsh package --target linux --out dist-pkg
+
+      - name: Build the pinned daemon
+        run: |
+          set -euo pipefail
+          cargo build --release --bin omawarden \
+            --manifest-path engine/Cargo.toml
+          PKG_DIR="dist-pkg/Omawarden"
+          if [ ! -d "$PKG_DIR" ]; then
+            PKG_DIR=$(find dist-pkg -mindepth 1 -maxdepth 1 -type d | head -n 1)
+          fi
+          install -m 755 engine/target/release/omawarden "$PKG_DIR/omawarden"
+          SHORT=${ENGINE_REV:0:7}
+          VERSION_LINE=$("$PKG_DIR/omawarden" -V)
+          if ! printf '%s\n' "$VERSION_LINE" | grep -q "$SHORT"; then
+            echo "::error::the bundled daemon does not report $SHORT: $VERSION_LINE"
+            exit 1
+          fi
+          echo "bundled daemon: $VERSION_LINE"
+
+      - name: Bundle release tarball and AppImage
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          CARGO_VER=$(grep '^version = ' Cargo.toml | head -1 | cut -d'"' -f2)
+          PKG_NAME="omawarden-app-${CARGO_VER}-${TARGET}"
+          PKG_DIR="dist-pkg/Omawarden"
+          if [ ! -d "$PKG_DIR" ]; then
+            PKG_DIR=$(find dist-pkg -mindepth 1 -maxdepth 1 -type d | head -n 1)
+          fi
+          mkdir -p "dist/${PKG_NAME}"
+          cp -r "$PKG_DIR"/* "dist/${PKG_NAME}/"
+          cp packaging/org.omarchy.plugin.icyleaf.omarchy-bitwarden.policy "dist/${PKG_NAME}/"
+          cp packaging/omawarden-policy.install "dist/${PKG_NAME}/"
+          cp README.md "dist/${PKG_NAME}/"
+
+          cd dist
+          tar -czvf "${PKG_NAME}.tar.gz" "${PKG_NAME}"
+          sha256sum "${PKG_NAME}.tar.gz" > "${PKG_NAME}.tar.gz.sha256"
+          cd ..
+
+          bash packaging/build-appimage.sh "$PKG_DIR" "dist" "${PKG_NAME}.AppImage" "$ARCH"
+          cd dist
+          if [ -f "${PKG_NAME}.AppImage" ]; then
+            sha256sum "${PKG_NAME}.AppImage" > "${PKG_NAME}.AppImage.sha256"
+          fi
+          cd ..
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@c074443f1aee8d4aeeae555aebba3282517141b2 # v2.2.3
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.AppImage
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+            dist/*.AppImage
+            dist/*.AppImage.sha256
+          if-no-files-found: warn
+
+  publish:
+    name: Publish Formal Release
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Verify the release was produced by a merge, not a squash
+        run: |
+          TAG_NAME="${{ inputs.tag || github.ref_name }}"
+          TAG_NAME="${TAG_NAME#refs/tags/}"
+          TAG_COMMIT=$(git rev-parse --verify "${TAG_NAME}^{commit}")
+
+          read -r -a REV <<< "$(git rev-list --parents -n 1 "${TAG_COMMIT}")"
+          PARENT_COUNT=$(( ${#REV[@]} - 1 ))
+          echo "Release tag ${TAG_NAME} -> ${TAG_COMMIT} with ${PARENT_COUNT} parent commit(s)"
+
+          if [ "${PARENT_COUNT}" -lt 2 ]; then
+            echo "::error::Release tag ${TAG_NAME} points at ${TAG_COMMIT}, a single-parent commit, so it was not created by merging the Release PR. Redo the release with a Merge commit and re-tag."
+            exit 1
+          fi
+
+          git fetch --no-tags origin "+refs/heads/develop:refs/remotes/origin/develop"
+          DEVELOP_TIP=$(git rev-parse --verify refs/remotes/origin/develop)
+
+          MERGED_FROM_DEVELOP=false
+          for parent in "${REV[@]:1}"; do
+            if git merge-base --is-ancestor "${parent}" "${DEVELOP_TIP}"; then
+              echo "Parent ${parent} is reachable from develop (${DEVELOP_TIP})"
+              MERGED_FROM_DEVELOP=true
+            fi
+          done
+
+          if [ "${MERGED_FROM_DEVELOP}" != "true" ]; then
+            echo "::error::Release tag ${TAG_NAME} has ${PARENT_COUNT} parents but none is reachable from develop. Reconcile main and develop with a Merge commit and re-tag."
+            exit 1
+          fi
+
+          echo "${TAG_NAME} was produced by a merge of develop into main."
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+
+      - name: Generate SHA256SUMS
+        run: |
+          cd dist
+          cat *.sha256 | sort -u -k2 > SHA256SUMS
+          rm -f -- *.sha256
+          sha256sum --check SHA256SUMS
+
+      - name: Generate Changelog with git-cliff
+        uses: orhun/git-cliff-action@4a4a951bc43fafe41cd2348d181853f52356bee7 # v4.4.2
+        with:
+          config: cliff.toml
+          args: --tag ${{ inputs.tag || github.ref_name }} --tag-pattern "^v?[0-9].*" --strip header --latest
+        env:
+          OUTPUT: CHANGELOG.md
+          GITHUB_REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create Formal GitHub Release
+        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: "Omawarden App ${{ inputs.tag || github.ref_name }}"
+          body_path: CHANGELOG.md
+          files: |
+            dist/*
+          draft: false
+          prerelease: false
+          make_latest: true

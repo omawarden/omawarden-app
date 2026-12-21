@@ -1,0 +1,67 @@
+name: Auto Tag on Release
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  auto-tag:
+    name: Check & Tag Formal Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Gate to formal release merges
+        id: release
+        run: |
+          MSG=$(git log -1 --pretty=%s)
+          if echo "$MSG" | grep -Eq '^bump:' && ! echo "$MSG" | grep -Eq '(-dev|\.dev)'; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Validate version consistency and tag
+        id: tag
+        if: steps.release.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          CARGO_VER=$(grep '^version = ' Cargo.toml | head -n 1 | cut -d'"' -f2)
+          NSH_VER=$(grep '"version":' nsh.json | head -n 1 | cut -d'"' -f4)
+          if [ "$CARGO_VER" != "$NSH_VER" ]; then
+            echo "::error::Cargo.toml ($CARGO_VER) and nsh.json ($NSH_VER) version mismatch!"
+            exit 1
+          fi
+
+          TAG_NAME="v${CARGO_VER}"
+          echo "Current Omawarden App version: ${CARGO_VER} (Tag: ${TAG_NAME})"
+
+          if git rev-parse "${TAG_NAME}" >/dev/null 2>&1; then
+            echo "Tag ${TAG_NAME} already exists. Skipping."
+            echo "tagged=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Tag ${TAG_NAME} does not exist. Creating tag..."
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git tag -a "${TAG_NAME}" -m "Release ${TAG_NAME}"
+            git push origin "${TAG_NAME}"
+            echo "tagged=true" >> "$GITHUB_OUTPUT"
+            echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Trigger Omawarden App Release Workflow
+        if: steps.tag.outputs.tagged == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "Dispatching release.yml for ${{ steps.tag.outputs.tag_name }}..."
+          gh workflow run release.yml -f tag="${{ steps.tag.outputs.tag_name }}"

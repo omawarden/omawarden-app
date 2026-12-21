@@ -1,0 +1,74 @@
+# git-cliff ~ configuration file
+# https://git-cliff.org/docs/configuration
+
+[changelog]
+body = """
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim | upper_first }}
+{% for commit in commits %}
+- {% if commit.scope %}**({{ commit.scope }})**: {% endif %}\
+{% if commit.breaking %}[**BREAKING**] {% endif %}\
+{{ commit.message | upper_first }} ([{{ commit.id | truncate(length=7, end="") }}]({{ "https://github.com/omawarden/omawarden-app/commit/" ~ commit.id }}))\
+{% endfor %}
+{% endfor %}\n
+"""
+footer = ""
+trim = true
+
+[git]
+conventional_commits = true
+filter_unconventional = false
+split_commits = false
+commit_preprocessors = [
+  { pattern = '^sec:\s*(.*)', replace = "sec(security): ${1}" },
+  { pattern = '^doc:\s*(.*)', replace = "docs: ${1}" },
+]
+commit_parsers = [
+  # 0. Commits to skip entirely
+  { message = "^Merge pull request", skip = true },
+  { message = "^Merge branch", skip = true },
+  { message = ".*merge branch.*", skip = true },
+  { message = "^\\[ImgBot\\]", skip = true },
+  { message = "^bump", skip = true },
+  { message = "^chore\\(release\\)", skip = true },
+  { message = "^chore\\(pr\\)", skip = true },
+  { message = "^chore\\(pull\\)", skip = true },
+  { message = "^chore(\\([^)]*\\))?:\\s*[Ss]ync main back to develop", skip = true },
+  { message = "^test", skip = true },
+  { message = "^ci", skip = true },
+  { message = "^.*\\(ci\\)", skip = true },
+
+  # 1. Security (highest priority)
+  { message = "^sec", group = "<!-- 0 -->Security" },
+  { message = "^.*\\(security\\)", group = "<!-- 0 -->Security" },
+  { body = ".*security", group = "<!-- 0 -->Security" },
+
+  # 2. Features (including refactor and performance)
+  { message = "^feat", group = "<!-- 1 -->Features" },
+  { message = "^perf", group = "<!-- 1 -->Features" },
+  { message = "^refactor", group = "<!-- 1 -->Features" },
+
+  # 3. Bug Fixes
+  { message = "^fix", group = "<!-- 2 -->Bug Fixes" },
+
+  # 4. Styling
+  { message = "^style", group = "<!-- 3 -->Styling" },
+
+  # 5. Documentation
+  { message = "^doc", group = "<!-- 4 -->Documentation" },
+
+  # 6. Dependencies
+  { message = "^chore\\(deps.*\\)", group = "<!-- 5 -->Dependencies" },
+  { message = "^deps", group = "<!-- 5 -->Dependencies" },
+
+  # 7. Miscellaneous Tasks
+  { message = "^chore", group = "<!-- 6 -->Miscellaneous Tasks" },
+
+  # 8. Fallback for unclassified commits
+  { message = ".*", group = "<!-- 7 -->Other" },
+]
+protect_breaking_commits = true
+filter_commits = false
+tag_pattern = "^v?[0-9].*"
+topo_order = false
+sort_commits = "oldest"
