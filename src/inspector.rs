@@ -284,6 +284,9 @@ fn mock_totp(state: &mut MockState, cipher_id: String) -> TotpLiveView {
 
 /// Reads the item from the cache, the loaded Trash, or the daemon.
 fn real_inspect(cipher_id: String, reveal: RevealStateInput) -> InspectorView {
+    if vault::item_needs_sync(&cipher_id) {
+        return empty_inspector(&cipher_id, vault::ITEM_NEEDS_SYNC.to_string());
+    }
     if let Ok(guard) = vault::cached_vault().lock() {
         if let Some(cached) = guard.as_ref() {
             if let Some(item) = cached.item(&cipher_id) {
@@ -323,8 +326,8 @@ fn real_inspect(cipher_id: String, reveal: RevealStateInput) -> InspectorView {
         .cloned()
         .and_then(|value| serde_json::from_value::<VaultItem>(value).ok())
     {
-        Some(item) => vault_item_inspector(&item, &reveal, reprompt),
-        None => empty_inspector(&cipher_id, "Could not read the vault item.".to_string()),
+        Some(item) if item.id == cipher_id => vault_item_inspector(&item, &reveal, reprompt),
+        _ => empty_inspector(&cipher_id, "Could not read the vault item.".to_string()),
     }
 }
 

@@ -7,6 +7,7 @@ import {
   VAULT_ITEMS,
   openMock,
   openMockAt,
+  openMockWithClock,
 } from "./test/headlessHelpers";
 
 // ---------------------------------------------------------------------------
@@ -546,7 +547,7 @@ test("pressing Enter after clicking a vault item copies its primary secret", asy
 
 
 test("Lock Vault explains the master password requirement when Quick Unlock is enabled", async () => {
-  const app = await openMock({
+  const app = await openMockWithClock({
     phase: "unlocked",
     items: [LOGIN_ITEM],
     settings: { quickUnlock: true },
@@ -555,8 +556,9 @@ test("Lock Vault explains the master password requirement when Quick Unlock is e
   expect(app.accessibility("id:lock-vault")?.label).toBe(
     "Lock (Ctrl+L). Your master password will be required to unlock it.",
   );
+  app.clock!.pause();
   await app.hover("id:lock-vault");
-  await app.wait(600);
+  await app.clock!.runFor(600);
   expect(app.texts()).toContain(
     "Lock Vault — Your master password will be required to unlock it.",
   );

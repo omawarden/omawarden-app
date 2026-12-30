@@ -1231,6 +1231,8 @@ export function cycleCipherFormFocus(delta: number): void {
 // ---------------------------------------------------------------------------
 
 let lastFilterKey = "";
+// Queued saves are scoped to one unlocked vault session.
+let vaultSessionGeneration = 0;
 
 function filterKey(next: VaultSnapshotView): string {
   return JSON.stringify([
@@ -1269,6 +1271,19 @@ function applySnapshot(next: VaultSnapshotView): void {
     resetVisibleLimit();
   }
   const previousLayer = currentLayer();
+  const previous = snapshot();
+  if (
+    previous.phase === "unlocked" &&
+    (next.phase !== "unlocked" ||
+      next.email !== previous.email ||
+      next.serverUrl !== previous.serverUrl ||
+      next.identityUrl !== previous.identityUrl)
+  ) {
+    vaultSessionGeneration += 1;
+    if (cipherForm() !== null) {
+      closeCipherEditor();
+    }
+  }
   snapshot.set(next);
   rawItems.set(next.allItems ?? next.items);
   search.set(next.search);
@@ -2503,43 +2518,50 @@ function mutationTypeFor(category: ItemCategory): string {
   }
 }
 
-/** Toggles the selected item's favorite flag, then refreshes the row. */
+const SAVED_NEEDS_SYNC_MESSAGE = "Saved on the server. Sync the vault before editing this item again.";
+
+/** Toggles the selected item's favorite flag and refreshes its open inspector. */
 export function toggleFavorite(): void {
   const cipher = mutableCipher();
-  if (!cipher) {
+  if (!cipher || phase() !== "unlocked") {
     return;
   }
+  const sessionGeneration = vaultSessionGeneration;
   const previous = cipher.favorite;
   const nextFavorite = !previous;
   // Flip the row and inspector locally first: the press must show at once, even
-  // when the daemon's cached list still holds the old flag. The mutation runs in
-  // the background and only reports a toast when it fails.
+  // when the daemon's cached list still holds the old flag.
   patchRawItem(cipher.id, { favorite: nextFavorite });
   patchInspectorFavorite(cipher.id, nextFavorite);
   keepSelectionOn(cipher.id);
 
   const next: CipherMutationInput = {
     cipherType: mutationTypeFor(cipher.category),
-    name: cipher.title,
     favorite: nextFavorite,
   };
   defer(() => {
+    if (sessionGeneration !== vaultSessionGeneration) return;
     const outcome = OmawardenBridge.mutateCipher(next, cipher.id);
-    if (outcome.ok) {
-      return;
+    const selectedId = selectedCipher()?.id;
+    if (!outcome.ok) {
+      // Roll back only if this toggle still owns the displayed value. The
+      // rollback can reorder the rows, so keep the user's current selection.
+      const row = rawItems().find((row) => row.id === cipher.id);
+      if (row?.favorite === nextFavorite) {
+        patchRawItem(cipher.id, { favorite: previous });
+        patchInspectorFavorite(cipher.id, previous);
+        if (selectedId) keepSelectionOn(selectedId);
+      }
+      notify(outcome.error ?? "Could not toggle favorite.", "error");
+    } else if (outcome.outcome === "saved_needs_sync") {
+      notify(SAVED_NEEDS_SYNC_MESSAGE, "info");
     }
-    // Roll back only if this toggle is still the one on screen; a newer press
-    // owns the row now.
-    rawItems.update((rows) =>
-      rows.map((row) =>
-        row.id === cipher.id && row.favorite === nextFavorite
-          ? { ...row, favorite: previous }
-          : row,
-      ),
-    );
-    patchInspectorFavorite(cipher.id, previous);
-    keepSelectionOn(cipher.id);
-    notify(outcome.error ?? "Could not toggle favorite.", "error");
+    if (
+      selectedId === cipher.id && inspector()?.id === cipher.id &&
+      (outcome.ok || outcome.outcome === "unknown")
+    ) {
+      refreshInspector();
+    }
   });
 }
 
@@ -3412,6 +3434,10 @@ export function openCipherEdit(): void {
     return;
   }
   const detail = inspector();
+  if (!detail || detail.id !== cipher.id || detail.error) {
+    notify(detail?.error ?? "Could not load this item for editing.", "error");
+    return;
+  }
   const cipherType: AuthorableCipherType =
     cipher.category === "secureNote"
       ? "note"
@@ -3423,7 +3449,8 @@ export function openCipherEdit(): void {
   openCipherEditor(
     {
       cipherType,
-      name: cipher.title,
+      expectedRevision: detail.metadata.updatedAt,
+      name: detail.title,
       username: cipherType === "login" ? (detail?.username ?? null) : null,
       password: null,
       totp: null,
@@ -3436,7 +3463,7 @@ export function openCipherEdit(): void {
             }))
           : null,
       folderId: cipher.folderId ?? (cipher.folder ? (engineFolders().find((f) => f.name === cipher.folder)?.id ?? cipher.folder) : null),
-      favorite: cipher.favorite,
+      favorite: detail.favorite,
       card:
         cipherType === "card"
           ? {
@@ -3501,47 +3528,65 @@ export function openCipherEdit(): void {
 
 /** Submits the create/edit form through the daemon. */
 export function submitCipherForm(input: CipherMutationInput, id: string | null): void {
-  if (isSubmitting()) {
+  if (isSubmitting() || phase() !== "unlocked") {
     return;
   }
+  // The deferred call belongs to the form and vault that the user submitted.
+  // A category or row change can open another draft before this runs.
+  const baseline = cipherFormBaseline();
+  const sessionGeneration = vaultSessionGeneration;
+  const payload = id === null ? attachCreateCustomFields(input) : editPayload(input);
   isSubmitting.set(true);
   cipherFormOutcome.set(null);
   notify(id ? "Saving item…" : "Creating item…", "info");
   defer(() => {
-    const payload =
-      id === null ? attachCreateCustomFields(input) : editPayload(input);
-    const outcome: CipherMutationOutcomeView = OmawardenBridge.mutateCipher(payload, id);
-    cipherFormOutcome.set(outcome);
-    if (outcome.ok) {
+    try {
+      if (sessionGeneration !== vaultSessionGeneration) return;
+      const outcome: CipherMutationOutcomeView = OmawardenBridge.mutateCipher(payload, id);
+      const ownsEditor = cipherFormBaseline() === baseline;
+      if (ownsEditor) {
+        cipherFormOutcome.set(outcome);
+      }
+      if (!outcome.ok) {
+        if (outcome.outcome === "unknown" && id !== null && selectedCipher()?.id === id && inspector()?.id === id) {
+          refreshInspector();
+        }
+        notify(outcome.error ?? "Could not save the item.", "error");
+        return;
+      }
       // Apply the receipt to the cached list instead of re-reading the vault:
       // the daemon's cached `list` may still hold the pre-save rows, so a query
       // here would drop the change until the next sync.
       const receiptId = outcome.id;
-      // Leave form view before the list moves: the selection is a navigation,
-      // and a saved draft is not one the discard strip should offer to throw
-      // away.
-      closeCipherEditor();
-      if (id === null) {
-        if (receiptId) {
-          rawItems.update((rows) => [...rows, rowFromForm(receiptId, input)]);
-          // A new item should be the one the inspector shows, so the user sees
-          // what they just created without hunting for it.
-          selectLocalRow(receiptId);
-        }
-      } else {
+      const selectedId = ownsEditor ? id : selectedCipher()?.id;
+      if (ownsEditor) {
+        closeCipherEditor();
+      }
+      if (id !== null) {
         rawItems.update((rows) =>
           rows.map((row) =>
             row.id === id ? patchRowFromMutation(row, payload) : row,
           ),
         );
-        keepSelectionOn(id);
+      } else if (receiptId) {
+        rawItems.update((rows) => [...rows, rowFromForm(receiptId, payload)]);
       }
-      notify(outcome.outcome || (id ? "Item saved." : "Item created."), "success");
-      refreshInspector();
-    } else {
-      notify(outcome.error ?? "Could not save the item.", "error");
+      if (ownsEditor && id === null && receiptId) {
+        selectLocalRow(receiptId);
+      } else if (selectedId) {
+        keepSelectionOn(selectedId);
+      }
+      if (outcome.outcome === "saved_needs_sync") {
+        notify(SAVED_NEEDS_SYNC_MESSAGE, "info");
+      } else {
+        notify(outcome.outcome || (id ? "Item saved." : "Item created."), "success");
+      }
+      if (ownsEditor || (id !== null && inspector()?.id === id)) {
+        refreshInspector();
+      }
+    } finally {
+      isSubmitting.set(false);
     }
-    isSubmitting.set(false);
   });
 }
 
@@ -3724,6 +3769,7 @@ function editPayload(input: CipherMutationInput): CipherMutationInput {
   const payload: CipherMutationInput = {
     cipherType: input.cipherType,
     name: input.name,
+    expectedRevision: cipherFormBaseline()?.expectedRevision,
   };
   const target = payload as unknown as Record<string, unknown>;
   const source = input as unknown as Record<string, unknown>;
@@ -3818,6 +3864,7 @@ function editPayload(input: CipherMutationInput): CipherMutationInput {
 
 /** Leaves form view without saving. */
 function closeCipherEditor(): void {
+  pendingCipherFormLeave = null;
   cipherForm.set(null);
   cipherFormBaseline.set(null);
   cipherFormId.set(null);

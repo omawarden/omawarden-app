@@ -1,4 +1,5 @@
 import { expect, open, test, type App } from "nsh/test";
+import { OmawardenBridge } from "omawarden-app/native";
 import {
   CARD_ITEM,
   IDENTITY_ITEM,
@@ -438,6 +439,78 @@ test("editing another field leaves the untouched password alone", async () => {
   await app.waitFor("id:inspector-form", { state: "gone" });
   await app.press("id:reveal-password");
   await app.waitFor(`text:hunter2`);
+});
+
+
+test("a queued edit keeps its submitted changes and leaves the next draft open", async () => {
+  const app = await openMockWithClock({ phase: "unlocked", items: [LOGIN_ITEM] });
+  const clock = app.clock!;
+  clock.pause();
+
+  await app.press("id:cipher-row-login1");
+  await app.press("id:edit-cipher");
+  await app.clear("id:inspector-form-username");
+  await app.type("id:inspector-form-username", "saved-user");
+  await app.press("id:inspector-form-submit");
+  expect(app.enabled("id:inspector-form-submit")).toBe(false);
+
+  await app.press("id:category-secureNote");
+  await app.press("id:inspector-form-discard");
+  await app.press("id:create-secure-note");
+  expect(app.texts()).toContain("New Secure Note");
+  await clock.runFor(100);
+
+  expect(app.texts()).toContain("New Secure Note");
+  expect(app.enabled("id:inspector-form-submit")).toBe(true);
+  await app.type("id:inspector-form-name", "New draft");
+  await app.press("id:category-login");
+  await app.press("id:inspector-form-discard");
+  await app.press("id:cipher-row-login1");
+  expect(app.texts()).toContain("saved-user");
+});
+
+test("a daemon lock cancels a queued edit", async () => {
+  const app = await openMockWithClock({ phase: "unlocked", items: [LOGIN_ITEM] });
+  const clock = app.clock!;
+  clock.pause();
+  // The lock poll is due before the save's deferred daemon call.
+  await clock.runFor(1980);
+  await app.press("id:cipher-row-login1");
+  await app.press("id:edit-cipher");
+  await app.clear("id:inspector-form-name");
+  await app.type("id:inspector-form-name", "Queued before lock");
+  await app.press("id:inspector-form-submit");
+  OmawardenBridge.configureMockState(JSON.stringify({ phase: "locked", items: [LOGIN_ITEM] }));
+  await clock.runFor(100);
+  expect(app.shows("id:auth-view-locked")).toBe(true);
+
+  await app.type("id:unlock-password", "master-password");
+  await app.press("id:unlock-submit");
+  await clock.runFor(100);
+  expect(app.shows("id:vault-workspace")).toBe(true);
+  expect(app.texts()).toContain("GitHub");
+  expect(app.texts()).not.toContain("Queued before lock");
+  expect(app.shows("id:inspector-form")).toBe(false);
+});
+
+
+test("a daemon lock cancels a queued favorite toggle", async () => {
+  const app = await openMockWithClock({ phase: "unlocked", items: [LOGIN_ITEM] });
+  const clock = app.clock!;
+  clock.pause();
+  await clock.runFor(1980);
+  await app.press("id:cipher-row-login1");
+  await app.press("id:toggle-favorite");
+  expect(app.shows("id:cipher-favorite-login1")).toBe(false);
+  OmawardenBridge.configureMockState(JSON.stringify({ phase: "locked", items: [LOGIN_ITEM] }));
+  await clock.runFor(100);
+  expect(app.shows("id:auth-view-locked")).toBe(true);
+
+  await app.type("id:unlock-password", "master-password");
+  await app.press("id:unlock-submit");
+  await clock.runFor(100);
+  expect(app.shows("id:vault-workspace")).toBe(true);
+  expect(app.shows("id:cipher-favorite-login1")).toBe(true);
 });
 
 

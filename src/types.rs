@@ -759,6 +759,8 @@ pub struct CustomFieldInput {
 pub struct CipherMutationInput {
     /// The cipher type: `login`, `note`, `card`, or `identity`.
     pub cipher_type: String,
+    /// The server revision of the item when the editor opened.
+    pub expected_revision: Option<String>,
     /// The item name.
     pub name: Option<String>,
     /// The login username.
