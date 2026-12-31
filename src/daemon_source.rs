@@ -1264,6 +1264,25 @@ mod tests {
     }
 
     #[test]
+    fn macos_bundle_never_treats_self_executable_alias_as_bundled_daemon() {
+        let tree = Tree::new();
+        let app = tree.dir().join("Omawarden.app/Contents/MacOS");
+        std::fs::create_dir_all(&app).unwrap();
+        let exe = tree.file("Omawarden.app/Contents/MacOS/Omawarden");
+        let alias = app.join("omawarden");
+        if !alias.exists() {
+            std::fs::hard_link(&exe, &alias).unwrap();
+        }
+
+        let mut inputs = inputs(&app);
+        inputs.host = Host::MacOs;
+        inputs.self_exe = Some(exe);
+
+        let err = resolve(&bundled_source(), &inputs).unwrap_err();
+        assert!(matches!(err, ResolveError::NotFound(_)));
+    }
+
+    #[test]
     fn linux_ignores_helpers_directory_and_only_probes_app_dir() {
         let tree = Tree::new();
         let app = tree.dir().join("opt/omawarden/bin");
