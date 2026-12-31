@@ -1,6 +1,6 @@
 # 0005: A navigation sidebar, and collapsing it on narrow windows
 
-**Status**: Accepted
+**Status**: Accepted (thresholds amended 2026-12-30: `INSPECTOR_MIN_WIDTH` 300, `MIN_LAYOUT_WIDTH` 650, `NAV_SIDEBAR_MIN_WINDOW_WIDTH` 800)
 **Date**: 2026-11-23
 **Deciders**: (this session)
 

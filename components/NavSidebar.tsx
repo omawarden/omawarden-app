@@ -3,7 +3,7 @@ import { Button, Input, TitleBar } from "nsh/base";
 import * as store from "../store/appStore";
 import { extractHost } from "../store/IconPolicy";
 import { tint } from "../theme/palette";
-import logo from "../assets/icon.png";
+import logo from "../assets/icon.svg";
 import { inputStyle } from "./AuthView";
 import { GhostIconButton } from "./GhostIconButton";
 import { Icon, type IconName } from "./Icon";

@@ -302,12 +302,12 @@ too.
 ## Short Window Gate
 
 The opaque, full-window overlay shown when the window is too short. Only height
-takes part: the floor is a fixed `MIN_WINDOW_HEIGHT` 620, and it does not follow
+takes part: the floor is a fixed `MIN_WINDOW_HEIGHT` 400, and it does not follow
 the text size, so enlarging the text never makes a fitting window "too short".
 It states the required minimum height and a one-line instruction to resize.
 
 Width does not reach the gate. A window narrower than the layout keeps the shell
-at its floor width (900 points) and scrolls sideways, so the user is never
+at its floor width (650 points) and scrolls sideways, so the user is never
 turned away for being narrow. The interface is reachable with Shift + wheel, the
 scrollbar, a trackpad's sideways gesture, or the keyboard, which reveals what it
 focuses (ADR 0006).
@@ -326,7 +326,7 @@ the content scrolls.
 ## Shell Content Width
 
 The width the shell lays its content out at: the window's width, or the
-`MIN_LAYOUT_WIDTH` 900 floor, whichever is larger. A window narrower than the
+`MIN_LAYOUT_WIDTH` 650 floor, whichever is larger. A window narrower than the
 floor scrolls the overflow rather than squeezing the panes below what they need.
 
 _Avoid_: Minimum Window Width, Layout Floor (for the window)
@@ -341,9 +341,9 @@ exclusive), the Trash, and the signed-in account with a settings gear. It is a
 full-height column of its own, so the search row and the category tabs stop at
 its right edge.
 
-Expanded, it costs `NAV_SIDEBAR_WIDTH` 240 points, which is what raises the
-window the workspace lays out at with the sidebar from 900 to
-`NAV_SIDEBAR_MIN_WINDOW_WIDTH` 1140. Below that the workspace renders collapsed
+Expanded, it costs `NAV_SIDEBAR_WIDTH` 240 points, and the workspace keeps it
+expanded down to `NAV_SIDEBAR_MIN_WINDOW_WIDTH` 800 (above the 650
+`MIN_LAYOUT_WIDTH` floor). Below 800 the workspace renders collapsed
 whatever the preference says; the preference is never rewritten, so growing the
 window again restores what the user chose.
 
@@ -387,6 +387,20 @@ _Avoid_: Menu Bar Icon, Notification Area
 Dismissing the main window without ending the app. The vault session and the
 daemon keep running, and the `Tray Icon` remains the way back.
 
+## Window Toggle
+
+Alternating the main window between visible and hidden states: hiding it to the
+tray when it is on screen, or bringing it forward and giving it keyboard focus
+when it is hidden. Triggered by the `Tray Icon` or an explicit toggle command,
+never by `Reopen`.
+
+## Reopen
+
+A request from the operating system or a subsequent launch asking the running
+app to show itself — such as clicking the macOS Dock icon or launching the app
+again without an explicit window command. `Reopen` always brings the main
+window forward and focuses it, and never hides an already-visible window.
+
 ## Tray Attention State
 
 The condition in which the vault is unlocked while an SSH signing request is
@@ -412,27 +426,31 @@ The version of Native Shell the app is built on and run by: the `nsh` CLI
 pinned in `mise.toml` and installed by CI, moved together with the `nsh-core`
 and `nsh-base` crates in `Cargo.toml`. It is deliberately independent of the
 `App Version`: NSH `0.5.1` carried `omawarden-app` `0.5.0`, NSH `0.6.1`
-carried `0.6.0`, NSH `0.8.1` carried `0.6.0`, and NSH `0.10.1` still carries
-`0.6.0`.
+carried `0.6.0`, NSH `0.8.1` carried `0.6.0`, NSH `0.10.1` carried `0.6.0`,
+NSH `0.11.1` carried `0.7.0`, and NSH `0.12.0` carries `0.7.0`.
 
 ## Dev Release
 
 A rolling pre-release published on every push to `develop` under the tag `dev`.
 Carries a SemVer string formatted as `<App Version>-dev.<short-sha>` and
-produces multi-architecture tarballs (`.tar.gz`) and standalone AppImages.
+produces multi-architecture Linux tarballs (`.tar.gz`), standalone AppImages,
+and macOS disk images (`.dmg`) for Apple Silicon and Intel.
 
 ## Release Bundle
 
 The complete distribution package `nsh package` produces for a target, plus
-the extra files only the Linux channel needs. On Linux
+the extra files only that platform channel needs. On Linux
 (`nsh package --target linux`) it gains the Polkit authorization policy
 (`.policy`), install scriptlet, desktop entry, and application icon, and is
 distributable via GitHub Releases and packaged for Arch Linux as
-`omawarden-app-git-bin`. On macOS (`nsh package --target macos`) it is a `.app` bundle (starting in NSH
-`0.10`, pass `--sign -` for ad-hoc signing or `--sign "<identity>"` for a
-stable signing identity, as `nsh package` no longer ad-hoc signs by default);
-the Polkit policy, the scriptlet and the AUR package stay behind, because only
-the Linux release channel needs them.
+`omawarden-app-git-bin` / `omawarden-app-bin`. On macOS
+(`nsh package --target macos`) it is `Omawarden.app` with the pinned
+`omawarden` daemon embedded at `Contents/Helpers/omawarden` (avoiding the
+case-insensitive APFS collision with `Contents/MacOS/Omawarden`), ad-hoc
+signed inside-out (`--sign -`) unless a Developer ID identity is supplied, and
+packaged into a compressed `.dmg` disk image alongside an `/Applications`
+symlink; the Polkit policy, the scriptlet, and the AUR package stay behind,
+because only the Linux release channel needs them.
 
 ## Log Pipeline
 
@@ -475,13 +493,15 @@ and the app never sends `stop` to take the socket.
 
 ## Bundled Daemon
 
-The daemon executable shipped inside an `omawarden-app` release, placed beside
-the app binary in the app's private directory. It is the default `Daemon
-Source` and is built from the same engine commit the app links. It is built
-for the bundle's own target — an ELF on Linux, a Mach-O executable in a macOS
-bundle's `Contents/MacOS/` — which is the directory the lookup already probes
-first on either host. (This supersedes the "Linux-only, an ELF" sentence of
-ADR 0003 without changing that ADR's decision; see ADR 0007.)
+The daemon executable shipped inside an `omawarden-app` release, placed inside
+the app's private bundle. It is the default `Daemon Source` and is built from
+the same engine commit the app links. It is built for the bundle's own target
+— an ELF beside the app binary on Linux, or a Mach-O executable at
+`Contents/Helpers/omawarden` in a macOS `.app` bundle (avoiding the
+case-insensitive APFS collision with `Contents/MacOS/Omawarden`, with a
+fallback to the sibling directory for non-bundle runs). (This supersedes the
+"Linux-only, an ELF" sentence of ADR 0003 without changing that ADR's
+decision; see ADR 0007.)
 
 ## System Daemon
 

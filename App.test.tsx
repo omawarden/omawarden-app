@@ -414,13 +414,13 @@ test("the height floor does not follow the text size", async () => {
     uiPrefs: { fontScale: 4 },
   });
 
-  // 400% does not raise the floor: the same 620 height floor applies, and only
+  // 400% does not raise the floor: the same 400 height floor applies, and only
   // a resize clears it.
-  await app.setViewport(800, 600);
+  await app.setViewport(800, 380);
   expect(app.shows("id:short-window-gate")).toBe(true);
-  expect(app.texts()).toContain("Minimum height: 620 points");
+  expect(app.texts()).toContain("Minimum height: 400 points");
 
-  await app.setViewport(900, 620);
+  await app.setViewport(650, 400);
   expect(app.shows("id:short-window-gate")).toBe(false);
 });
 
@@ -430,22 +430,22 @@ test("short window gate covers a too-short window and clears when it grows", asy
 
   expect(app.shows("id:short-window-gate")).toBe(false);
 
-  await app.setViewport(800, 600);
+  await app.setViewport(800, 380);
   expect(app.shows("id:short-window-gate")).toBe(true);
   expect(app.shows("id:short-window-gate-title")).toBe(true);
   expect(app.texts()).toContain("Window too short");
-  expect(app.texts()).toContain("Minimum height: 620 points");
+  expect(app.texts()).toContain("Minimum height: 400 points");
   expect(app.texts()).toContain("Make the window taller to continue.");
   expect(app.shows("id:vault-workspace")).toBe(true);
 
   // A narrow but tall enough window is no longer turned away: it keeps the
   // layout at its floor width and scrolls sideways.
-  await app.setViewport(850, 650);
+  await app.setViewport(850, 450);
   expect(app.shows("id:short-window-gate")).toBe(false);
 
-  await app.setViewport(800, 600);
+  await app.setViewport(800, 380);
   expect(app.shows("id:short-window-gate")).toBe(true);
-  await app.setViewport(900, 620);
+  await app.setViewport(650, 400);
   expect(app.shows("id:short-window-gate")).toBe(false);
 });
 
@@ -453,9 +453,9 @@ test("short window gate covers a too-short window and clears when it grows", asy
 test("a too-narrow window scrolls sideways instead of being covered", async () => {
   const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
 
-  // Narrower than the 900-point floor, but tall enough: no overlay, and the
+  // Narrower than the 650-point floor, but tall enough: no overlay, and the
   // workspace is still drawn. The width question no longer reaches the gate.
-  await app.setViewport(700, 900);
+  await app.setViewport(500, 900);
   expect(app.shows("id:short-window-gate")).toBe(false);
   expect(app.shows("id:vault-workspace")).toBe(true);
   expect(app.shows("id:empty-inspector")).toBe(true);
@@ -478,7 +478,7 @@ test("a too-narrow window scrolls sideways instead of being covered", async () =
 test("short window gate leaves the keyboard inert", async () => {
   const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
 
-  await app.setViewport(800, 600);
+  await app.setViewport(800, 380);
 
   await app.keyboard.press("mod+k");
   expect(app.shows("id:action-palette-modal")).toBe(false);
@@ -494,7 +494,7 @@ test("short window gate leaves the keyboard inert", async () => {
   await app.keyboard.press("mod+k");
   expect(app.shows("id:action-palette-modal")).toBe(true);
 
-  await app.setViewport(800, 600);
+  await app.setViewport(800, 380);
   await app.keyboard.press("down");
   await app.keyboard.press("enter");
   expect(app.shows("id:short-window-gate")).toBe(true);
@@ -512,15 +512,15 @@ test("short window gate leaves the keyboard inert", async () => {
 test("short window gate covers the app when it starts too short", async () => {
   const app = await open("./App.tsx", {
     width: 800,
-    height: 600,
+    height: 380,
     platform: "linux",
     host: { params: { mock: true, mockState: { phase: "login" } } },
   });
 
-  // 600 is below the height floor, so the gate is up even on the login screen;
+  // 380 is below the height floor, so the gate is up even on the login screen;
   // the app is behind it, not replaced by it.
   expect(app.shows("id:short-window-gate")).toBe(true);
-  expect(app.texts()).toContain("Minimum height: 620 points");
+  expect(app.texts()).toContain("Minimum height: 400 points");
   expect(app.shows("id:auth-view-login")).toBe(true);
 });
 
@@ -532,7 +532,7 @@ test("short window gate leaves form input and open dialogs mounted", async () =>
   await app.keyboard.press("mod+,");
   expect(app.shows("id:settings-modal")).toBe(true);
 
-  await app.setViewport(800, 600);
+  await app.setViewport(800, 380);
   expect(app.shows("id:short-window-gate")).toBe(true);
 
   await app.keyboard.press("escape");
@@ -548,7 +548,7 @@ test("short window gate leaves form input and open dialogs mounted", async () =>
 test("a dialog stays put while the shell scrolls sideways", async () => {
   const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
 
-  await app.setViewport(700, 900);
+  await app.setViewport(500, 900);
   await app.keyboard.press("mod+,");
   expect(app.shows("id:settings-modal")).toBe(true);
 

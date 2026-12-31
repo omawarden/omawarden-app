@@ -1,9 +1,9 @@
 {
   "name": "Omawarden",
   "id": "com.icyleaf.omawarden",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "build": 1,
-  "icon": "assets/icon.png",
+  "icon": "assets/icon.svg",
   "rust": ".",
   "singleInstance": true,
   "application": {

@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+use chrono::{DateTime, FixedOffset};
 use omawarden::vault::VaultItem;
 use serde_json::{Value, json};
 
@@ -165,7 +166,7 @@ fn real_sync(filter: VaultFilterInput) -> VaultSnapshotView {
     let Some(error) = failure else {
         // Only replace the cache once the daemon reports a successful sync.
         push_log(LogLevel::Info, "app:vault", "vault sync completed");
-        return real_snapshot(filter);
+        return snapshot_after_sync(filter);
     };
     // Keep the unlocked view and surface the failure instead of locking.
     push_log(
@@ -311,6 +312,9 @@ fn mock_sync(state: &mut MockState, filter: VaultFilterInput) -> VaultSnapshotVi
             );
         }
         None => {
+            if let Some(items) = state.sync_items.take() {
+                state.items = items;
+            }
             state.last_sync = Some(chrono::Local::now().format("%Y-%m-%d %H:%M").to_string());
             state.error = None;
             state.record_log(LogLevel::Info, "app:vault", "vault sync requested");
@@ -456,7 +460,7 @@ fn clear_trash_details() {
     }
 }
 
-/// Ends the session: the active cache and the Trash details both go.
+/// Clears decrypted session data. Pending write receipts survive locking.
 ///
 /// Distinct from [`clear_cached_vault`], which is also the return-from-Trash
 /// refresh and must leave the loaded Trash rows and their details in place.
@@ -502,6 +506,158 @@ pub(crate) fn clear_cached_vault() {
     }
 }
 
+pub(crate) const ITEM_NEEDS_SYNC: &str = "Sync the vault before editing this item again.";
+
+struct CredentialScope {
+    server_url: String,
+    credential_id: String,
+}
+
+/// Reconciliation state for the active credential slot. It holds IDs and
+/// revisions only, so clearing decrypted data must not clear these receipts.
+#[derive(Default)]
+struct PendingItemRefreshes {
+    scope: Option<CredentialScope>,
+    revisions: HashMap<String, Option<DateTime<FixedOffset>>>,
+}
+
+fn pending_item_refreshes() -> &'static Mutex<PendingItemRefreshes> {
+    static PENDING: OnceLock<Mutex<PendingItemRefreshes>> = OnceLock::new();
+    PENDING.get_or_init(Mutex::default)
+}
+
+/// Only trust a positively identified credential slot. An offline daemon or
+/// a failed status read says nothing about whether the account changed.
+fn observe_credential_scope(status: &Value) {
+    let field = |name: &str| {
+        status
+            .get(name)
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+    };
+    if status.get("ok").and_then(Value::as_bool) != Some(true) {
+        return;
+    }
+    if let (Some(server_url), Some(credential_id)) = (field("server_url"), field("credential_id"))
+        && let Ok(mut pending) = pending_item_refreshes().lock()
+    {
+        if let Some(scope) = &pending.scope {
+            if scope.server_url == server_url && scope.credential_id == credential_id {
+                return;
+            }
+            pending.revisions.clear();
+        }
+        pending.scope = Some(CredentialScope {
+            server_url: server_url.to_string(),
+            credential_id: credential_id.to_string(),
+        });
+    }
+}
+
+pub(crate) fn clear_pending_item_refreshes() {
+    if let Ok(mut pending) = pending_item_refreshes().lock() {
+        *pending = PendingItemRefreshes::default();
+    }
+}
+
+pub(crate) fn item_needs_sync(cipher_id: &str) -> bool {
+    pending_item_refreshes()
+        .lock()
+        .map_or(true, |pending| pending.revisions.contains_key(cipher_id))
+}
+
+pub(crate) fn require_item_sync(cipher_id: &str, saved_revision: Option<&str>) {
+    let revision = saved_revision.and_then(|revision| DateTime::parse_from_rfc3339(revision).ok());
+    if let Ok(mut pending) = pending_item_refreshes().lock() {
+        pending.revisions.insert(cipher_id.to_string(), revision);
+    }
+}
+
+fn at_least_revision(item: &VaultItem, expected: &DateTime<FixedOffset>) -> bool {
+    item.updated_at
+        .as_deref()
+        .and_then(|revision| DateTime::parse_from_rfc3339(revision).ok())
+        .is_some_and(|actual| actual >= *expected)
+}
+
+/// A successful sync can reconcile pending edits if the new list contains the
+/// confirmed revision or a newer one. A list reload alone may still be stale.
+pub(crate) fn snapshot_after_sync(filter: VaultFilterInput) -> VaultSnapshotView {
+    let snapshot = real_snapshot(filter);
+    if snapshot.phase == AppPhase::Unlocked
+        && let Ok(mut pending) = pending_item_refreshes().lock()
+        && !pending.revisions.is_empty()
+        && let Ok(cache) = cached_vault().lock()
+        && let Some(cache) = cache.as_ref()
+    {
+        pending.revisions.retain(|id, revision| {
+            !cache.item(id).is_some_and(|item| {
+                revision
+                    .as_ref()
+                    .is_none_or(|expected| at_least_revision(item, expected))
+            })
+        });
+    }
+    snapshot
+}
+
+/// Reads one exact cipher from the daemon without extending the idle session.
+pub(crate) fn read_current_item(cipher_id: &str) -> Option<VaultItem> {
+    let response = daemon(json!({ "action": "get_item", "query": cipher_id, "touch": false }))?;
+    if response.get("ok").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let item: VaultItem = serde_json::from_value(response.get("item")?.clone()).ok()?;
+    (item.id == cipher_id).then_some(item)
+}
+
+/// Re-reads one confirmed cipher from the daemon into the in-process cache.
+///
+/// A successful mutation changes the daemon's copy immediately, but
+/// [`CachedVault`] is otherwise only rebuilt by a snapshot (boot, unlock, sync).
+/// Without this refresh `inspect_cipher` keeps serving the pre-mutation item
+/// from the cache, so reopening the editor shows stale fields and a consecutive
+/// edit can overwrite what the first one saved.
+pub(crate) fn refresh_cached_item(cipher_id: &str, saved_revision: &str) -> bool {
+    let Ok(revision) = DateTime::parse_from_rfc3339(saved_revision) else {
+        return false;
+    };
+    let Some(item) = read_current_item(cipher_id) else {
+        return false;
+    };
+    if !at_least_revision(&item, &revision) {
+        return false;
+    }
+    let reprompt = item
+        .reprompt
+        .and_then(|value| u32::try_from(value).ok())
+        .unwrap_or(0);
+    let row = row_from_item(&item, reprompt);
+    let Ok(mut guard) = cached_vault().lock() else {
+        return false;
+    };
+    let Some(cached) = guard.as_mut() else {
+        // The inspector already reads the daemon when the local cache is cold.
+        return true;
+    };
+    if let Some(existing) = cached.items.iter_mut().find(|entry| entry.id == cipher_id) {
+        scrub_vault_item(existing);
+        *existing = item;
+    } else {
+        cached.items.push(item);
+    }
+    if let Some(existing_row) = cached.rows.iter_mut().find(|entry| entry.id == cipher_id) {
+        for uri in &mut existing_row.uris {
+            scrub_string(uri);
+        }
+        *existing_row = row;
+    } else {
+        cached.rows.push(row);
+    }
+    cached.reprompts.insert(cipher_id.to_string(), reprompt);
+    true
+}
+
 /// Builds an unlocked snapshot from the in-memory cache, carrying `error` when
 /// the daemon could not refresh the vault.
 ///
@@ -519,6 +675,7 @@ pub(crate) fn real_snapshot(filter: VaultFilterInput) -> VaultSnapshotView {
     let config = load_config();
     let ping = daemon(json!({ "action": "ping", "touch": false }));
     let status = daemon(json!({ "action": "status", "touch": false })).unwrap_or(Value::Null);
+    observe_credential_scope(&status);
     let unlocked = status
         .get("is_unlocked")
         .and_then(|value| value.as_bool())

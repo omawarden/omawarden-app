@@ -13,6 +13,9 @@ export const ITEM_LIST_MAX_WIDTH = 560;
 /** The share of the window the Item List asks for before clamping. */
 export const ITEM_LIST_WIDTH_RATIO = 0.3;
 
+/** The narrowest the Inspector ever renders. */
+export const INSPECTOR_MIN_WIDTH = 300;
+
 /**
  * The Navigation Sidebar's width.
  *
@@ -27,14 +30,12 @@ export const NAV_SIDEBAR_WIDTH = 240;
 /**
  * The narrowest window that lays the workspace out with the sidebar expanded.
  *
- * Collapsed, `MIN_LAYOUT_WIDTH` gives the inspector 550 points:
- * `900 − 20 padding − 320 item list − 10 gap = 550`. Expanded pays for the
- * sidebar, a plain fixed column rather than a member of the resizable group, so
- * only the one handle between the list and the inspector is owed:
- * `240 sidebar + 20 padding + 320 list + 9 handle + 550 inspector = 1139`,
- * rounded up to 1140. Below it the workspace renders collapsed (ADR 0005).
+ * Below this threshold the workspace renders collapsed (ADR 0005) so the
+ * sidebar does not crowd the item list and inspector on narrow windows.
+ * At 800 points with `NAV_SIDEBAR_WIDTH` (240) and `ITEM_LIST_MIN_WIDTH` (320),
+ * the inspector has `800 − 240 − 20 padding − 320 list − 9 handle = 211` points.
  */
-export const NAV_SIDEBAR_MIN_WINDOW_WIDTH = 1140;
+export const NAV_SIDEBAR_MIN_WINDOW_WIDTH = 800;
 
 /**
  * The narrowest width the shell lays out at without reflowing.
@@ -43,10 +44,10 @@ export const NAV_SIDEBAR_MIN_WINDOW_WIDTH = 1140;
  * the content at this width and scrolls sideways, instead of turning the window
  * away (ADR 0006).
  */
-export const MIN_LAYOUT_WIDTH = 900;
+export const MIN_LAYOUT_WIDTH = 650;
 
 /** The shortest window the shell can lay out without clipping. */
-export const MIN_WINDOW_HEIGHT = 620;
+export const MIN_WINDOW_HEIGHT = 400;
 
 /** The widest the empty detail state's reading column grows. */
 export const EMPTY_STATE_MAX_WIDTH = 420;

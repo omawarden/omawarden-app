@@ -208,12 +208,10 @@ fn build_mutation_payload(input: &CipherMutationInput, id: Option<&str>) -> Resu
         );
     }
 
-    let name = input
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| "Cipher name is required.".to_string())?;
+    let name = input.name.as_deref().map(str::trim);
+    if name.is_some_and(str::is_empty) || (id.is_none() && name.is_none()) {
+        return Err("Cipher name is required.".to_string());
+    }
 
     let serialize_uris = |rows: &[crate::LoginUriInput]| -> Vec<Value> {
         rows.iter()
@@ -235,7 +233,6 @@ fn build_mutation_payload(input: &CipherMutationInput, id: Option<&str>) -> Resu
         let mut update = json!({
             "action": "cipher_update",
             "id": id,
-            "name": name,
             "username": input.username.as_deref(),
             "password": input.password.as_deref(),
             "totp": input.totp.as_deref(),
@@ -243,6 +240,9 @@ fn build_mutation_payload(input: &CipherMutationInput, id: Option<&str>) -> Resu
             "folder_id": input.folder_id.as_deref(),
             "favorite": input.favorite,
         });
+        if let Some(name) = name {
+            update["name"] = json!(name);
+        }
         if let Some(uris) = input.uris.as_deref() {
             update["uris"] = Value::Array(serialize_uris(uris));
         }
@@ -381,23 +381,98 @@ fn build_mutation_payload(input: &CipherMutationInput, id: Option<&str>) -> Resu
 /// receipt. The daemon answers `{"ok": true, "outcome": ..., "item": {...}}`;
 /// a non-ok reply carries its own `error`. `None` means no daemon answered.
 fn real_mutate(input: CipherMutationInput, id: Option<String>) -> CipherMutationOutcomeView {
-    let payload = match build_mutation_payload(&input, id.as_deref()) {
+    const UNCONFIRMED_SAVE: &str =
+        "The save could not be confirmed. Sync the vault and check the item before trying again.";
+    let mut payload = match build_mutation_payload(&input, id.as_deref()) {
         Ok(payload) => payload,
-        Err(error) => {
-            return CipherMutationOutcomeView {
-                ok: false,
-                outcome: String::new(),
-                id: None,
-                name: None,
-                revision_date: None,
-                error: Some(error),
-            };
-        }
+        Err(error) => return edit_error(None, "rejected", &error),
     };
-    let response = crate::daemon(payload);
-    let outcome = map_mutation_response(response, id.as_deref());
+
+    if let Some(id) = id.as_deref() {
+        if crate::vault::item_needs_sync(id) {
+            return edit_error(Some(id), "rejected", crate::vault::ITEM_NEEDS_SYNC);
+        }
+        if let Some(revision) = input.expected_revision.as_deref() {
+            if revision.is_empty() {
+                return edit_error(Some(id), "rejected", crate::vault::ITEM_NEEDS_SYNC);
+            }
+            let supports_expected_revision =
+                crate::daemon(json!({ "action": "ping", "touch": false })).is_some_and(|ping| {
+                    ping.get("capabilities")
+                        .and_then(Value::as_array)
+                        .is_some_and(|caps| {
+                            caps.iter().any(|c| c == "cipher_update_expected_revision")
+                        })
+                });
+            if supports_expected_revision {
+                // Legacy handlers must reject this request even if the socket
+                // owner changes after ping. The envelope has no outer target.
+                payload
+                    .as_object_mut()
+                    .expect("update payload object")
+                    .remove("action");
+                payload["expected_revision"] = json!(revision);
+                payload = json!({ "action": "cipher_update", "mutation": payload });
+            } else {
+                // Older daemons reject unknown fields. A fresh read catches edits
+                // already visible to them, though it cannot guard the write itself.
+                let current = crate::vault::read_current_item(id);
+                let Some(current) = current.and_then(|item| item.updated_at) else {
+                    return edit_error(Some(id), "rejected", crate::vault::ITEM_NEEDS_SYNC);
+                };
+                if current != revision {
+                    return edit_error(
+                        Some(id),
+                        "conflict",
+                        "This item changed since you opened it. Sync and reopen the editor to review the latest changes.",
+                    );
+                }
+            }
+        }
+    }
+
+    let mut outcome = match crate::daemon(payload) {
+        // Confirm an edit against the raw success receipt. The shared mapper
+        // can fill in a missing ID for callers that only need a display value.
+        Some(response)
+            if response["ok"].as_bool() == Some(true)
+                && id
+                    .as_deref()
+                    .is_some_and(|id| response["item"]["id"].as_str() != Some(id)) =>
+        {
+            edit_error(id.as_deref(), "unknown", UNCONFIRMED_SAVE)
+        }
+        Some(response) => map_mutation_response(Some(response), id.as_deref()),
+        None => edit_error(id.as_deref(), "unknown", UNCONFIRMED_SAVE),
+    };
+    if outcome.ok
+        && let Some(cipher_id) = outcome.id.as_deref()
+        && (outcome.outcome == "saved_needs_sync"
+            || !outcome
+                .revision_date
+                .as_deref()
+                .is_some_and(|revision| crate::vault::refresh_cached_item(cipher_id, revision)))
+    {
+        crate::vault::require_item_sync(cipher_id, outcome.revision_date.as_deref());
+        outcome.outcome = "saved_needs_sync".to_string();
+    } else if outcome.outcome == "unknown"
+        && let Some(cipher_id) = id.as_deref()
+    {
+        crate::vault::require_item_sync(cipher_id, None);
+    }
     log_rejection(&outcome);
     outcome
+}
+
+fn edit_error(id: Option<&str>, outcome: &str, error: &str) -> CipherMutationOutcomeView {
+    CipherMutationOutcomeView {
+        ok: false,
+        outcome: outcome.to_string(),
+        id: id.map(str::to_string),
+        name: None,
+        revision_date: None,
+        error: Some(error.to_string()),
+    }
 }
 
 /// Records a rejected cipher write (HTTP 422, a locked vault, an offline
@@ -672,11 +747,7 @@ fn mock_mutate(input: CipherMutationInput, id: Option<String>) -> CipherMutation
             }
         })
     });
-    let name = payload
-        .get("name")
-        .and_then(|value| value.as_str())
-        .unwrap_or("unnamed")
-        .to_string();
+    let name = payload["name"].as_str();
     let username = payload
         .get("username")
         .and_then(|value| value.as_str())
@@ -797,6 +868,7 @@ fn mock_mutate(input: CipherMutationInput, id: Option<String>) -> CipherMutation
                 .any(|item| item.id == item_id && !item.is_active())
         })
     {
+        let name = name.unwrap_or("unnamed");
         return CipherMutationOutcomeView {
             ok: false,
             outcome: String::new(),
@@ -810,15 +882,16 @@ fn mock_mutate(input: CipherMutationInput, id: Option<String>) -> CipherMutation
     }
 
     let item_id_for_state = item_id.clone();
-    let name_for_state = name.clone();
-    let applied = crate::with_mock(|state| {
+    let name = crate::with_mock(|state| {
         if action == "cipher_update" {
             if let Some(item) = state
                 .items
                 .iter_mut()
                 .find(|item| item.id == item_id_for_state)
             {
-                item.title = name_for_state;
+                if let Some(name) = name {
+                    item.title = name.to_string();
+                }
                 if let Some(value) = username {
                     item.username = Some(value);
                 }
@@ -931,15 +1004,18 @@ fn mock_mutate(input: CipherMutationInput, id: Option<String>) -> CipherMutation
                         item.fields.push(field);
                     }
                 }
+                return Some(item.title.clone());
             }
+            name.map(str::to_string)
         } else {
+            let name = name.unwrap_or("unnamed").to_string();
             let mut item = crate::MockItem::default();
             item.can_edit = true;
             item.can_view_password = true;
             item.can_delete = true;
             item.can_restore = true;
             item.id = item_id_for_state;
-            item.title = name_for_state;
+            item.title = name.clone();
             item.category = match cipher_type_str.as_str() {
                 "note" | "secure_note" | "securenote" => crate::ItemCategory::SecureNote,
                 "card" => crate::ItemCategory::Card,
@@ -1042,10 +1118,10 @@ fn mock_mutate(input: CipherMutationInput, id: Option<String>) -> CipherMutation
                 });
             }
             state.items.push(item);
+            Some(name)
         }
     });
 
-    let _ = applied;
     let receipt = json!({
         "ok": true,
         "outcome": outcome,
@@ -1266,6 +1342,7 @@ mod tests {
 
     fn login_input() -> CipherMutationInput {
         CipherMutationInput {
+            expected_revision: None,
             cipher_type: "login".to_string(),
             name: Some("GitHub".to_string()),
             username: Some("octocat".to_string()),
@@ -1315,6 +1392,7 @@ mod tests {
     #[test]
     fn note_create_drops_login_fields() {
         let input = CipherMutationInput {
+            expected_revision: None,
             cipher_type: "note".to_string(),
             name: Some("Recovery codes".to_string()),
             username: None,
@@ -1356,6 +1434,48 @@ mod tests {
     }
 
     #[test]
+    fn favorite_update_leaves_the_cipher_name_untouched() {
+        let _guard = crate::test_state::lock();
+        let created = mock_mutate(login_input(), None);
+        let id = created.id.expect("created cipher ID");
+
+        let mut input = CipherMutationInput {
+            cipher_type: "login".to_string(),
+            expected_revision: None,
+            name: Some("   ".to_string()),
+            username: None,
+            password: None,
+            totp: None,
+            notes: None,
+            uris: None,
+            folder_id: None,
+            favorite: Some(false),
+            card: None,
+            identity: None,
+            fields: None,
+            remove_fields: None,
+        };
+        assert!(build_mutation_payload(&input, Some(&id)).is_err());
+        input.name = None;
+        let payload = build_mutation_payload(&input, Some(&id)).expect("favorite update");
+        assert!(payload.get("name").is_none());
+        assert_eq!(payload["favorite"], false);
+
+        let saved = mock_mutate(input, Some(id.clone()));
+        assert!(saved.ok);
+        assert_eq!(saved.name, created.name);
+        crate::with_mock(|state| {
+            let item = state
+                .items
+                .iter()
+                .find(|item| item.id == id)
+                .expect("cipher");
+            assert_eq!(Some(&item.title), created.name.as_ref());
+            assert!(!item.favorite);
+        });
+    }
+
+    #[test]
     fn unsupported_type_is_rejected() {
         let mut input = login_input();
         input.cipher_type = "ssh".to_string();
@@ -1365,6 +1485,7 @@ mod tests {
     #[test]
     fn card_and_identity_creates_send_full_nested_objects() {
         let card_input = CipherMutationInput {
+            expected_revision: None,
             cipher_type: "card".to_string(),
             name: Some("Corp Visa".to_string()),
             username: None,
@@ -1393,6 +1514,7 @@ mod tests {
         assert!(card_payload.get("identity").is_none());
 
         let id_input = CipherMutationInput {
+            expected_revision: None,
             cipher_type: "identity".to_string(),
             name: Some("Work Profile".to_string()),
             username: None,
@@ -1430,6 +1552,7 @@ mod tests {
     fn favorite_only_update_reaches_every_type() {
         for cipher_type in ["card", "identity", "ssh", "secureNote"] {
             let input = CipherMutationInput {
+                expected_revision: None,
                 cipher_type: cipher_type.to_string(),
                 name: Some("Travel Card".to_string()),
                 username: None,
@@ -1458,6 +1581,7 @@ mod tests {
     #[test]
     fn update_omits_unset_fields() {
         let input = CipherMutationInput {
+            expected_revision: None,
             cipher_type: "login".to_string(),
             name: Some("Renamed".to_string()),
             username: None,
@@ -1597,6 +1721,7 @@ mod tests {
     #[test]
     fn favorite_toggle_sends_only_name_and_favorite() {
         let input = CipherMutationInput {
+            expected_revision: None,
             cipher_type: "login".to_string(),
             name: Some("GitHub".to_string()),
             username: None,
@@ -1688,6 +1813,7 @@ mod tests {
     #[test]
     fn note_create_rejects_totp() {
         let input = CipherMutationInput {
+            expected_revision: None,
             cipher_type: "note".to_string(),
             name: Some("Recovery codes".to_string()),
             username: None,

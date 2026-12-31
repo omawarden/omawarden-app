@@ -1,6 +1,6 @@
 # 0006: Scroll sideways instead of gating on the window width
 
-**Status**: Accepted
+**Status**: Accepted (thresholds amended 2026-12-30: `MIN_LAYOUT_WIDTH` 650, `MIN_WINDOW_HEIGHT` 400)
 **Date**: 2026-11-23
 **Deciders**: (this session)
 **Supersedes**: [0002](0002-keep-the-app-level-minimum-window-gate.md), in part

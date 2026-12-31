@@ -3,6 +3,7 @@ import {
   EMPTY_STATE_MAX_WIDTH,
   GENERATOR_LABEL_WIDTH,
   INPUT_MIN_HEIGHT,
+  INSPECTOR_MIN_WIDTH,
   LABEL_GUTTER_WIDTH,
   MIN_WINDOW_HEIGHT,
   MIN_LAYOUT_WIDTH,
@@ -30,11 +31,12 @@ test("layout module owns the shell's size constants", () => {
   expect(ITEM_LIST_MIN_WIDTH).toBe(320);
   expect(ITEM_LIST_MAX_WIDTH).toBe(560);
   expect(ITEM_LIST_WIDTH_RATIO).toBe(0.3);
-  expect(MIN_LAYOUT_WIDTH).toBe(900);
-  expect(MIN_WINDOW_HEIGHT).toBe(620);
+  expect(INSPECTOR_MIN_WIDTH).toBe(300);
+  expect(MIN_LAYOUT_WIDTH).toBe(650);
+  expect(MIN_WINDOW_HEIGHT).toBe(400);
   expect(EMPTY_STATE_MAX_WIDTH).toBe(420);
   expect(NAV_SIDEBAR_WIDTH).toBe(240);
-  expect(NAV_SIDEBAR_MIN_WINDOW_WIDTH).toBe(1140);
+  expect(NAV_SIDEBAR_MIN_WINDOW_WIDTH).toBe(800);
 });
 
 test("layout module owns the lengths that make room for text", () => {
@@ -99,34 +101,32 @@ test("window too short checks the height alone", () => {
   expect(windowTooShort({ width: 899, height: 960 })).toBe(false);
   expect(windowTooShort({ width: 200, height: 960 })).toBe(false);
   // Height: just below, exactly at, just above the minimum.
-  expect(windowTooShort({ width: 1440, height: 619 })).toBe(true);
-  expect(windowTooShort({ width: 1440, height: 620 })).toBe(false);
-  expect(windowTooShort({ width: 1440, height: 621 })).toBe(false);
+  expect(windowTooShort({ width: 1440, height: 399 })).toBe(true);
+  expect(windowTooShort({ width: 1440, height: 400 })).toBe(false);
+  expect(windowTooShort({ width: 1440, height: 401 })).toBe(false);
   // A short window is short whatever its width.
-  expect(windowTooShort({ width: 899, height: 619 })).toBe(true);
+  expect(windowTooShort({ width: 899, height: 399 })).toBe(true);
   expect(windowTooShort({ width: 3840, height: 2160 })).toBe(false);
 });
 
 test("the minimum window height is a fixed floor", () => {
-  expect(minimumWindowHeight()).toBe(620);
+  expect(minimumWindowHeight()).toBe(400);
 });
 
 test("the shell content keeps its floor and scrolls below it", () => {
   expect(shellContentWidth(1440)).toBe(1440);
-  expect(shellContentWidth(900)).toBe(900);
+  expect(shellContentWidth(650)).toBe(650);
   // A narrower window does not reflow the shell: the content stays at the
   // floor and the shell scrolls sideways instead.
-  expect(shellContentWidth(899)).toBe(900);
-  expect(shellContentWidth(400)).toBe(900);
-  expect(shellContentWidth(0)).toBe(900);
+  expect(shellContentWidth(649)).toBe(650);
+  expect(shellContentWidth(400)).toBe(650);
+  expect(shellContentWidth(0)).toBe(650);
 });
 
 test("the sidebar renders collapsed below its threshold", () => {
-  // 1140 is the exact 1139 rounded up: 240 sidebar + 20 padding + 320 list
-  // + 9 handle + 550 inspector.
-  expect(sidebarForcedCollapsed(1139)).toBe(true);
-  expect(sidebarForcedCollapsed(1140)).toBe(false);
-  expect(sidebarForcedCollapsed(1141)).toBe(false);
+  expect(sidebarForcedCollapsed(799)).toBe(true);
+  expect(sidebarForcedCollapsed(800)).toBe(false);
+  expect(sidebarForcedCollapsed(801)).toBe(false);
   // Every window the shell lays out collapsed is also too narrow for the
   // sidebar, so the two thresholds cannot contradict each other.
   expect(sidebarForcedCollapsed(MIN_LAYOUT_WIDTH)).toBe(true);

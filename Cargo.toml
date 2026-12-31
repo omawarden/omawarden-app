@@ -1,6 +1,6 @@
 [package]
 name = "nsh-app-omawarden-app"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 publish = false
 
@@ -11,22 +11,20 @@ exclude = ["engine"]
 async-io = "2"
 async-process = "2"
 futures-lite = "2"
-nsh-core = "0.10.1"
+nsh-core = "0.12.0"
 # Not named anywhere in this crate's source: the Linux runner links `nsh-base`
 # unconditionally and the base components/theme come from it. Keep the pin so
 # the app is built against the same base the host resolves.
-nsh-base = "0.10.1"
+nsh-base = "0.12.0"
 # Pinned by revision, not branch: the release builds the bundled daemon from
 # this commit, and the app compares every external daemon against it. Update
 # the comment and the revision together. scripts/check_engine_pin.sh enforces it.
 #
-# `a9acd63` (`omawarden-0.21.0`) advances the pin past `6ce5518` (#52) to the
-# tagged `omawarden-0.21.0` formal release commit, carrying daemon-side
-# attachment download and decryption (`attachment_download` IPC action and
-# `"attachment_download"` Daemon Capability), fail-closed attachment key
-# resolution, removal of `get_attachment_key` (`omawarden/omawarden#52`,
-# `omawarden/home#36`), `VaultItem.reprompt` (`#48`), and export/import
-# hardening (`#49`, `#50`).
+# `e421cfe` (`omawarden-0.22.0`) advances the pin past `a9acd63` (`omawarden-0.21.0`)
+# to the tagged `omawarden-0.22.0` formal release commit, carrying
+# `cipher_update_expected_revision` stale-revision conflict detection and write
+# reconciliation (`omawarden/omawarden#59`), Bitwarden Text/File Send support
+# (`#55`–`#58`), and cached `feature_states` capability matrix re-evaluation.
 #
 # It also preserves macOS Quick Unlock (`ef4c9fd`, ADR 0043), password-based
 # macOS Keychain unlock (`23a0b15`), and macOS Keychain Readiness probing (`93106de`).
@@ -43,7 +41,7 @@ nsh-base = "0.10.1"
 # string), the organization write path, Attachment V2, collections, import and
 # export. None of it changes what this app calls; `cargo check` and
 # `mise run test` are the guard.
-omawarden = { package = "omawarden-engine", git = "https://github.com/omawarden/omawarden.git", rev = "a9acd63bd873c6ad8a161c5e1be546b71b94c2e4" }
+omawarden = { package = "omawarden-engine", git = "https://github.com/omawarden/omawarden.git", rev = "e421cfe4804f7ee38a01d00da6d503a9824c4804" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 base64 = "0.22"

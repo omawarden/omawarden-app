@@ -2,7 +2,7 @@ import { computed, effect, Image, Text, View } from "nsh";
 import type { InputRef } from "nsh";
 import { Button, Checkbox, Input } from "nsh/base";
 import * as store from "../store/appStore";
-import logo from "../assets/icon.png";
+import logo from "../assets/icon.svg";
 import {
   clientId,
   clientSecret,

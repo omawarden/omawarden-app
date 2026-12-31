@@ -4,7 +4,7 @@
 #   mise run test
 #   mise run run -- --window-size 1440x960
 #   mise run gpui -- --window-size 1440x960
-#   mise run package -- --icon assets/icon.png
+#   mise run package -- --icon assets/icon.svg
 #
 # Extra arguments are appended to `nsh run`, `nsh dev`, `nsh check`,
 # `nsh test` and `nsh build`. The packaging tasks forward them too.
@@ -13,7 +13,7 @@
 # and `nsh` in sync with the version installed by CI (.github/workflows/*.yml).
 [tools]
 rust = "1.99.1"
-"github:longbridge/nsh" = "0.10.1"
+"github:longbridge/nsh" = "0.12.0"
 
 [tasks.run]
 description = "Run the app in the native development host"
@@ -23,7 +23,7 @@ run = "nsh run"
 description = "Run the app with hot reload"
 run = "nsh dev"
 
-# GPUI is a development/embedding backend in NSH 0.10.1; `nsh package` writes
+# GPUI is a development/embedding backend in NSH 0.12.0; `nsh package` writes
 # the GTK 4 Linux runner and (on a Mac) the AppKit macOS bundle, and neither
 # takes the GPUI backend. NSH installs the GPUI component on first use;
 # pre-add it with `nsh component add gpui` when offline.

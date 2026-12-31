@@ -1,4 +1,4 @@
-import appIcon from "../assets/icon.png";
+import trayIcon from "../assets/tray-icon.png";
 import type { MenuItem, TrayOptions } from "nsh/desktop";
 import type { AppPhase, SshPromptView } from "omawarden-app/native";
 
@@ -111,7 +111,7 @@ export function buildTrayOptions(context: TrayContext, handlers: TrayHandlers): 
   ];
 
   return {
-    icon: appIcon,
+    icon: trayIcon,
     tooltip: status.tooltip,
     // The icon's primary click is the same toggle as the Show/Hide item.
     onClick: handlers.onToggleWindow,

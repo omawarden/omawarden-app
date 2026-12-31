@@ -46,9 +46,10 @@ fi
 EXE_NAME=$(basename "$EXE")
 
 DESKTOP=$(find "$PKG_DIR" -maxdepth 1 -type f -name '*.desktop' | head -n 1)
-ICON=$(find "$PKG_DIR" -maxdepth 1 -type f -name '*.png' | head -n 1)
-if [ -z "$DESKTOP" ] || [ -z "$ICON" ]; then
-  echo "package directory needs a .desktop file and a .png icon: $PKG_DIR" >&2
+ICON_SVG=$(find "$PKG_DIR" -maxdepth 1 -type f -name '*.svg' | head -n 1)
+ICON_PNG=$(find "$PKG_DIR" -maxdepth 1 -type f -name '*.png' | head -n 1)
+if [ -z "$DESKTOP" ] || { [ -z "$ICON_SVG" ] && [ -z "$ICON_PNG" ]; }; then
+  echo "package directory needs a .desktop file and a .svg or .png icon: $PKG_DIR" >&2
   exit 1
 fi
 
@@ -64,6 +65,7 @@ trap 'rm -rf "$WORK"' EXIT
 APPDIR="$WORK/AppDir"
 mkdir -p "$APPDIR/usr/bin" \
   "$APPDIR/usr/share/applications" \
+  "$APPDIR/usr/share/icons/hicolor/scalable/apps" \
   "$APPDIR/usr/share/icons/hicolor/1024x1024/apps"
 
 install -m 755 "$EXE" "$APPDIR/usr/bin/$EXE_NAME"
@@ -77,9 +79,17 @@ fi
 
 install -m 644 "$DESKTOP" "$APPDIR/$DESKTOP_NAME"
 install -m 644 "$DESKTOP" "$APPDIR/usr/share/applications/$DESKTOP_NAME"
-install -m 644 "$ICON" "$APPDIR/$ICON_NAME.png"
-install -m 644 "$ICON" "$APPDIR/.DirIcon"
-install -m 644 "$ICON" "$APPDIR/usr/share/icons/hicolor/1024x1024/apps/$ICON_NAME.png"
+if [ -n "$ICON_SVG" ]; then
+  install -m 644 "$ICON_SVG" "$APPDIR/usr/share/icons/hicolor/scalable/apps/$ICON_NAME.svg"
+fi
+if [ -n "$ICON_PNG" ]; then
+  install -m 644 "$ICON_PNG" "$APPDIR/$ICON_NAME.png"
+  install -m 644 "$ICON_PNG" "$APPDIR/.DirIcon"
+  install -m 644 "$ICON_PNG" "$APPDIR/usr/share/icons/hicolor/1024x1024/apps/$ICON_NAME.png"
+else
+  install -m 644 "$ICON_SVG" "$APPDIR/$ICON_NAME.svg"
+  install -m 644 "$ICON_SVG" "$APPDIR/.DirIcon"
+fi
 
 cat > "$APPDIR/AppRun" <<EOF
 #!/bin/sh

@@ -271,7 +271,9 @@ export function globalActions(): PaletteAction[] {
     {
       id: "lock",
       label: "Lock Vault",
-      hint: "Clear the session and lock the vault",
+      hint: store.quickUnlockEnabled()
+        ? "Clear the session — your master password will be required to unlock it"
+        : "Clear the session and lock the vault",
       icon: "lock",
       shortcut: "Ctrl+L",
       keystroke: "mod+l",

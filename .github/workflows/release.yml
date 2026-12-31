@@ -30,9 +30,19 @@ jobs:
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             arch: x86_64
+            platform: linux
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             arch: aarch64
+            platform: linux
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            arch: arm64
+            platform: macos
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            arch: x86_64
+            platform: macos
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
 
@@ -82,16 +92,17 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Install Linux build dependencies
+        if: matrix.platform == 'linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y clang llvm libclang-dev pkg-config \
             libgtk-4-dev libssl-dev libxcb1-dev \
             libsecret-1-dev libzstd-dev file wget
 
-      - name: Setup NSH (v0.10.1)
+      - name: Setup NSH (v0.12.0)
         uses: native-shell/setup-nsh@1c198b17b9d7af36855917cf8c1934652c70e54c # v1
         with:
-          version: v0.10.1
+          version: v0.12.0
 
       - name: Check out the pinned engine
         run: |
@@ -114,10 +125,12 @@ jobs:
             engine -> target
 
       - name: Package native Linux app via nsh
+        if: matrix.platform == 'linux'
         run: |
           nsh package --target linux --out dist-pkg
 
       - name: Build the pinned daemon
+        if: matrix.platform == 'linux'
         run: |
           set -euo pipefail
           cargo build --release --bin omawarden \
@@ -136,6 +149,7 @@ jobs:
           echo "bundled daemon: $VERSION_LINE"
 
       - name: Bundle release tarball and AppImage
+        if: matrix.platform == 'linux'
         env:
           TARGET: ${{ matrix.target }}
           ARCH: ${{ matrix.arch }}
@@ -164,12 +178,42 @@ jobs:
           fi
           cd ..
 
+      - name: Package native macOS app via nsh
+        if: matrix.platform == 'macos'
+        run: |
+          rustup target add "${{ matrix.target }}"
+          nsh package --target macos --arch "${{ matrix.arch }}" --sign - --out dist-pkg
+
+      - name: Build the pinned daemon (macOS)
+        if: matrix.platform == 'macos'
+        run: |
+          cargo build --release --target "${{ matrix.target }}" --bin omawarden \
+            --manifest-path engine/Cargo.toml
+
+      - name: Bundle macOS DMG
+        if: matrix.platform == 'macos'
+        env:
+          TARGET: ${{ matrix.target }}
+          EXPECTED_ENGINE_REV: ${{ env.ENGINE_REV }}
+        run: |
+          CARGO_VER=$(grep '^version = ' Cargo.toml | head -1 | cut -d'"' -f2)
+          PKG_NAME="omawarden-app-${CARGO_VER}-${TARGET}"
+          bash packaging/build-dmg.sh \
+            "dist-pkg/Omawarden.app" \
+            "engine/target/${TARGET}/release/omawarden" \
+            "dist" \
+            "${PKG_NAME}.dmg"
+          cd dist
+          shasum -a 256 "${PKG_NAME}.dmg" > "${PKG_NAME}.dmg.sha256"
+          cd ..
+
       - name: Attest build provenance
         uses: actions/attest-build-provenance@c074443f1aee8d4aeeae555aebba3282517141b2 # v2.2.3
         with:
           subject-path: |
             dist/*.tar.gz
             dist/*.AppImage
+            dist/*.dmg
 
       - name: Upload artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -180,6 +224,8 @@ jobs:
             dist/*.tar.gz.sha256
             dist/*.AppImage
             dist/*.AppImage.sha256
+            dist/*.dmg
+            dist/*.dmg.sha256
           if-no-files-found: warn
 
   publish:
@@ -262,3 +308,56 @@ jobs:
           draft: false
           prerelease: false
           make_latest: true
+
+  publish-aur:
+    name: Publish to AUR (omawarden-app-bin)
+    needs: [build, publish]
+    runs-on: ubuntu-24.04
+    env:
+      AUR_KEY: ${{ secrets.AUR_KEY }}
+      AUR_USERNAME: ${{ secrets.AUR_USERNAME }}
+      AUR_EMAIL: ${{ secrets.AUR_EMAIL }}
+    steps:
+      # Use the workflow ref (not the older tag ref) so manual workflow_dispatch
+      # backfills pick up the latest packaging/generate-aur-pkgbuild.sh while
+      # still using the tagged release's downloaded artifacts and RAW_TAG.
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+
+      - name: Check AUR configuration
+        if: env.AUR_KEY != '' && (env.AUR_USERNAME == '' || env.AUR_EMAIL == '')
+        run: |
+          echo "::warning::AUR_KEY is set but AUR_USERNAME and/or AUR_EMAIL is missing; skipping the AUR publish."
+
+      - name: Generate AUR PKGBUILD (omawarden-app-bin)
+        id: aur
+        if: env.AUR_KEY != '' && env.AUR_USERNAME != '' && env.AUR_EMAIL != ''
+        env:
+          CHANNEL: stable
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RAW_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          TAG_NAME="${RAW_TAG#refs/tags/}"
+          VERSION="${TAG_NAME#v}"
+          RELEASE_TAG="$TAG_NAME" VERSION="$VERSION" bash packaging/generate-aur-pkgbuild.sh
+          echo "pkgver=$(cat dist/aur/pkgver)" >> "$GITHUB_OUTPUT"
+
+      - name: Publish AUR package
+        if: env.AUR_KEY != '' && env.AUR_USERNAME != '' && env.AUR_EMAIL != ''
+        uses: KSXGitHub/github-actions-deploy-aur@2ac5a4c1d7035885d46b10e3193393be8460b6f1 # v4.1.1
+        with:
+          pkgname: omawarden-app-bin
+          pkgbuild: ./dist/aur/PKGBUILD
+          assets: ./dist/aur/omawarden-policy.install
+          commit_username: ${{ secrets.AUR_USERNAME }}
+          commit_email: ${{ secrets.AUR_EMAIL }}
+          ssh_private_key: ${{ secrets.AUR_KEY }}
+          commit_message: "upgpkg: omawarden-app-bin ${{ steps.aur.outputs.pkgver }}"
+          ssh_keyscan_types: rsa,ecdsa,ed25519

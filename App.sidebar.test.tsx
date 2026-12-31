@@ -515,13 +515,13 @@ test("collapsing leaves the vault filters alone", async () => {
 
 
 test("a narrow window renders collapsed and disables the toggle without rewriting the preference", async () => {
-  const app = await openMockAt(900, 620, {
+  const app = await openMockAt(750, 620, {
     phase: "unlocked",
     uiPrefs: { sidebarCollapsed: false },
     items: VAULT_ITEMS,
   });
 
-  // 900 is below NAV_SIDEBAR_MIN_WINDOW_WIDTH (1140): the workspace falls back
+  // 750 is below NAV_SIDEBAR_MIN_WINDOW_WIDTH (800): the workspace falls back
   // to the collapsed layout even though the preference asks for the sidebar.
   expect(app.shows("id:nav-sidebar")).toBe(false);
   expect(app.shows("id:scope-trigger")).toBe(true);

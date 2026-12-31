@@ -7,6 +7,7 @@ import {
   VAULT_ITEMS,
   openMock,
   openMockAt,
+  openMockWithClock,
 } from "./test/headlessHelpers";
 
 // ---------------------------------------------------------------------------
@@ -424,8 +425,8 @@ test("unlocking puts the keyboard in the vault search", async () => {
 test("the short window gate takes the keyboard out of the vault search", async () => {
   const app = await openMock({ phase: "unlocked", items: [LOGIN_ITEM] });
 
-  // 600 is below the 620 height floor, so the gate is up; width takes no part.
-  await app.setViewport(800, 600);
+  // 380 is below the 400 height floor, so the gate is up; width takes no part.
+  await app.setViewport(800, 380);
   expect(app.shows("id:short-window-gate")).toBe(true);
   await app.keyboard.press("g");
   expect(app.value("id:vault-search")).toBe("");
@@ -542,6 +543,45 @@ test("pressing Enter after clicking a vault item copies its primary secret", asy
   await app.press("id:cipher-row-login1");
   await app.keyboard.press("enter");
   expect(app.texts()).toContain("Copied password to clipboard (clears in 30s).");
+});
+
+
+test("Lock Vault explains the master password requirement when Quick Unlock is enabled", async () => {
+  const app = await openMockWithClock({
+    phase: "unlocked",
+    items: [LOGIN_ITEM],
+    settings: { quickUnlock: true },
+  });
+
+  expect(app.accessibility("id:lock-vault")?.label).toBe(
+    "Lock (Ctrl+L). Your master password will be required to unlock it.",
+  );
+  app.clock!.pause();
+  await app.hover("id:lock-vault");
+  await app.clock!.runFor(600);
+  expect(app.texts()).toContain(
+    "Lock Vault — Your master password will be required to unlock it.",
+  );
+  await app.keyboard.press("mod+k");
+  await app.waitFor("id:action-palette-modal");
+  expect(app.texts()).toContain(
+    "Clear the session — your master password will be required to unlock it",
+  );
+  await app.press("id:action-palette-close");
+});
+
+
+test("Lock Vault keeps the plain wording when Quick Unlock is disabled", async () => {
+  const app = await openMock({
+    phase: "unlocked",
+    items: [LOGIN_ITEM],
+    settings: { quickUnlock: false },
+  });
+
+  expect(app.accessibility("id:lock-vault")?.label).toBe("Lock (Ctrl+L)");
+  await app.keyboard.press("mod+k");
+  await app.waitFor("id:action-palette-modal");
+  expect(app.texts()).toContain("Clear the session and lock the vault");
 });
 
 

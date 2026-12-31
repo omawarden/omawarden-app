@@ -1,10 +1,11 @@
 import { effect, host, keymap, mount, Scroll, setColorScheme, View, windowSize } from "nsh";
 import { ResizablePanel, ResizablePanelGroup, TitleBar } from "nsh/base";
+import { Application } from "nsh/desktop";
 import * as store from "./store/appStore";
 import * as palette from "./store/actionPalette";
 import { blurSearch, focusSearch } from "./store/searchFocus";
 import { windowTooShortForShell } from "./store/shellScroll";
-import { installTray } from "./store/trayWiring";
+import { handleColdLaunch, installTray } from "./store/trayWiring";
 import { ActionPaletteModal } from "./components/ActionPaletteModal";
 import { AuthView } from "./components/AuthView";
 import { CategoryTabBar } from "./components/CategoryTabBar";
@@ -568,7 +569,10 @@ host.on("theme-update", (payload) => {
 });
 
 // The tray and the close button belong to the app, not to a render: installing
-// once here keeps a re-render from adding a second listener.
-installTray();
+// once here keeps a re-render from adding a second listener. Cold-starting
+// with `--hide` quits before mounting the UI or installing the tray.
+handleColdLaunch(Application, () => {
+  installTray();
 
-mount(App);
+  mount(App);
+});

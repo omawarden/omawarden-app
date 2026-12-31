@@ -355,7 +355,10 @@ fn real_send_two_factor_email(email: &str, password: &str) -> ActionOutcomeView 
 /// Locks or logs out of the real session and purges derived state.
 fn real_lock_or_logout(logout: bool) -> VaultSnapshotView {
     let auth = auth_manager();
-    let _ = if logout { auth.logout() } else { auth.lock() };
+    let result = if logout { auth.logout() } else { auth.lock() };
+    if logout && result.ok {
+        vault::clear_pending_item_refreshes();
+    }
     push_log(
         LogLevel::Info,
         "app:auth",

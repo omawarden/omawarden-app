@@ -60,6 +60,16 @@ export function FooterBar() {
         label="Lock"
         shortcut="Ctrl+L"
         testID="lock-vault"
+        tooltip={() =>
+          store.quickUnlockEnabled()
+            ? "Lock Vault — Your master password will be required to unlock it."
+            : null
+        }
+        accessibilityLabel={() =>
+          store.quickUnlockEnabled()
+            ? "Lock (Ctrl+L). Your master password will be required to unlock it."
+            : "Lock (Ctrl+L)"
+        }
         onPress={() => store.lockOrLogout(false)}
       />
       <FooterAction
@@ -152,6 +162,8 @@ function FooterAction(props: {
   shortcut: string;
   testID: string;
   onPress: () => void;
+  tooltip?: () => string | null;
+  accessibilityLabel?: () => string;
 }) {
   const palette = store.palette;
   const id = actionID(props.testID);
@@ -162,7 +174,16 @@ function FooterAction(props: {
   return (
     <Button
       testID={props.testID}
-      accessibilityLabel={`${props.label} (${props.shortcut})`}
+      accessibilityLabel={
+        props.accessibilityLabel
+          ? props.accessibilityLabel()
+          : `${props.label} (${props.shortcut})`
+      }
+      tooltip={
+        props.tooltip?.() ? (
+          <Text style={{ color: palette().popups.text }}>{props.tooltip()}</Text>
+        ) : undefined
+      }
       onPress={props.onPress}
       style={{
         flexDirection: "row",

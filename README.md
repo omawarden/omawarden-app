@@ -50,7 +50,7 @@ omawarden Rust crate ── Unix socket ── omawarden daemon (separate proces
 ## Prerequisites
 
 - **Rust** `1.99.1` — pinned by [`rust-toolchain.toml`](rust-toolchain.toml).
-- **`nsh`** `0.10.1` — the Native Shell CLI.
+- **`nsh`** `0.12.0` — the Native Shell CLI.
 - **`mise`** — recommended for running the project tasks.
 - A sibling checkout of the engine workspace at `../omawarden` is used when present: `Cargo.toml` pins the engine by revision and `.cargo/config.toml` patches its `omawarden-engine` member to that checkout. Without the checkout, remove that `[patch]` table (CI does) and Cargo fetches the pinned revision.
 
@@ -73,34 +73,40 @@ sudo pacman -S --needed libfido2   # optional, for FIDO2 security keys
 sudo pacman -S --needed polkit     # optional, for Quick Unlock with system authentication
 ```
 
-### Omarchy shortcut
+### Omarchy & Hyprland shortcut
 
 With a packaged build that supports single-instance activation on your
-`PATH`, add this binding to
-`~/.config/hypr/bindings.lua` on an Omarchy release that uses Lua bindings.
-Choose an unused key, or use `o.rebind` to replace the old overlay binding.
-Register the same function with the Keybindings menu so clicking its row
-works like pressing the shortcut.
+`PATH`, `Omawarden` accepts window-control flags:
+
+- `Omawarden --toggle` — hides the main window to the tray when visible, or brings it forward when hidden (cold-starts normally if not running).
+- `Omawarden --show` — always brings the main window forward without hiding it.
+- `Omawarden --hide` — hides the main window to the tray (exits immediately if not running).
+- `Omawarden --tray` — starts the app hidden in the tray (or hides it if already running).
+
+On an Omarchy release that uses Lua bindings (`~/.config/hypr/bindings.lua`),
+choose an unused key (or use `o.rebind` to replace an existing binding) and
+register the function so the Keybindings menu works like pressing the
+shortcut. Use `Omawarden --toggle` to show/hide, or `Omawarden --show` if you
+only want to focus without hiding:
 
 ```lua
-function o.summon_omawarden()
-  local win = hl.get_window([[class:^com\.icyleaf\.omawarden$]])
-  if win then
-    hl.dispatch(hl.dsp.focus({ window = "address:" .. win.address }))
-  else
-    hl.exec_cmd(o.launch("Omawarden"))
-  end
+function o.toggle_omawarden()
+  hl.exec_cmd(o.launch("Omawarden --toggle"))
 end
 
 if o.bind_expressions then
-  o.bind_expressions[o.summon_omawarden] = "o.summon_omawarden"
+  o.bind_expressions[o.toggle_omawarden] = "o.toggle_omawarden"
 end
-o.bind("SUPER + B", "Omawarden", o.summon_omawarden)
+o.bind("SUPER + B", "Omawarden", o.toggle_omawarden)
 ```
 
-The shortcut focuses the Omawarden window by its Hyprland class, including
-when it is on another workspace. If the window is closed, launching the
-packaged app reopens the tray instance or starts a new one.
+In standard `~/.config/hypr/hyprland.conf`, you can autostart hidden in the
+tray and bind the same toggle directly:
+
+```ini
+exec-once = Omawarden --tray
+bind = SUPER SHIFT, P, exec, Omawarden --toggle
+```
 
 For a floating window, add this optional rule to `~/.config/hypr/looknfeel.lua`.
 
@@ -187,12 +193,34 @@ Extra arguments are forwarded, for example:
 
 ```sh
 mise run run -- --window-size 1440x960
-mise run package -- --icon /path/to/icon.png
+mise run package -- --icon /path/to/icon.svg
 OUT=dist mise run package
 ```
 
-The app icon is declared in `nsh.json` (`"icon": "assets/icon.png"`), so packaging uses
-`assets/icon.png` by default; `--icon` overrides it for a one-off package.
+The app icon is declared in `nsh.json` (`"icon": "assets/icon.svg"`), so packaging uses
+`assets/icon.svg` by default; `--icon` overrides it for a one-off package.
+
+### Omarchy theme-aware icon
+
+An Omarchy icon template is included at
+[`packaging/omarchy/com.icyleaf.omawarden.svg.tpl`](packaging/omarchy/com.icyleaf.omawarden.svg.tpl).
+It preserves all eight vector layers of `assets/icon.svg` and maps them to
+Omarchy's semantic icon palette variables (`icon_contrast`, `icon_shadow`,
+`icon_main`, `icon_main_end`, `icon_ink`, `icon_edge`, and `icon_paper`).
+
+To enable theme-aware recoloring in Omarchy, copy the template into your active
+icon set (for example `papercraft`) and redraw icons:
+
+```sh
+mkdir -p ~/.config/omarchy/icons/papercraft
+cp packaging/omarchy/com.icyleaf.omawarden.svg.tpl ~/.config/omarchy/icons/papercraft/
+omarchy-theme-set-icons
+```
+
+Omarchy will render `com.icyleaf.omawarden.svg` using the active theme's
+palette and link it into `~/.local/share/icons/hicolor/scalable/apps/`. When
+using the `original` icon set or removing the template, the launcher falls back
+to Omawarden's packaged icon automatically.
 
 ### Before pushing
 
@@ -238,7 +266,7 @@ worth pinning — so it prints the block to edit and the rest is a human step.
 
 ### GPUI preview
 
-NSH 0.10.1 packages Linux with GTK 4 only. GPUI is a development and embedding
+NSH 0.12.0 packages Linux with GTK 4 only. GPUI is a development and embedding
 backend (`nsh run --target gpui`), not a package target: `nsh package` has no
 GPUI runner, so `mise run gpui` opens the app as GPUI apps that embed it draw
 it but does not produce a release artifact. NSH ships only the host platform's
@@ -333,7 +361,29 @@ On a Mac the same command with `TARGET=macos` writes `.nsh/out/Omawarden.app`
 (starting in NSH 0.10, pass `--sign -` for ad-hoc signing or
 `--sign "<identity>"` for a stable signature; see
 [macOS code signing and Keychain persistence](#macos-code-signing-and-keychain-persistence)),
-with the executable in `Contents/MacOS/` and the bundled daemon beside it.
+with the executable in `Contents/MacOS/`. Release builds embed the pinned
+`omawarden` daemon at `Contents/Helpers/omawarden` (avoiding the
+case-insensitive APFS collision with `Contents/MacOS/Omawarden`), re-sign
+inside-out, and package `Omawarden.app` into a `.dmg` via
+`packaging/build-dmg.sh`.
+
+### Installing on macOS (ad-hoc signed releases)
+
+GitHub Releases ship `.dmg` disk images for both Apple Silicon
+(`aarch64-apple-darwin`) and Intel (`x86_64-apple-darwin`), ad-hoc signed with
+`--sign -` (not notarized with a paid Apple Developer ID):
+
+1. Open the downloaded `.dmg` and drag `Omawarden.app` into `Applications`.
+2. On first launch, clear the Gatekeeper quarantine attribute if macOS reports
+   the app cannot be opened or is damaged:
+
+   ```sh
+   xattr -cr /Applications/Omawarden.app
+   ```
+
+3. Because ad-hoc signatures identify the app by code hash, updating to a newer
+   ad-hoc release changes the designated requirement and may cause macOS to
+   re-prompt for login Keychain access.
 
 Run the packaged binary directly with:
 
@@ -346,7 +396,8 @@ open .nsh/out/Omawarden.app        # macOS
 
 ```text
 App.tsx              app entry and view routing
-assets/icon.png      packaged app icon (1024×1024 PNG)
+assets/icon.svg      packaged app icon (scalable SVG)
+packaging/omarchy/   Omarchy theme-aware SVG icon template
 components/          TSX views, modals, and controls
 store/appStore.ts    signals, actions, and bridge calls
 theme/               Tokyo Night / Catppuccin palettes
