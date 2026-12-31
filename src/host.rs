@@ -12,9 +12,10 @@ use std::ffi::OsStr;
 use std::process::{Command, Stdio};
 
 /// The system this build runs on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Host {
     /// Linux, including the Omarchy desktop the app is packaged for.
+    #[default]
     Linux,
     /// macOS.
     MacOs,
