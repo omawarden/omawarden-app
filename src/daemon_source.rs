@@ -21,6 +21,7 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use crate::host::Host;
 use nsh_core::prelude::*;
 use omawarden::fs_util::{atomic_write_str, create_secure_dir_all};
 use regex::Regex;
@@ -457,6 +458,8 @@ impl ResolveError {
 /// Everything the resolution needs, injected so it stays testable.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ResolveInputs {
+    /// The host platform this build runs on.
+    pub host: Host,
     /// The directory holding the app binary.
     pub app_dir: PathBuf,
     /// `OMA_DAEMON_BIN`, when set to a non-blank value.
@@ -504,6 +507,22 @@ impl ResolveInputs {
     fn launchable(&self, path: &Path) -> bool {
         path.is_file() && !self.is_self(path)
     }
+
+    /// Candidate locations for the bundled daemon binary, in probe order.
+    ///
+    /// On macOS `.app` bundles, `Contents/MacOS/Omawarden` and `.../omawarden`
+    /// collide on a case-insensitive APFS volume, so packaged bundles place the
+    /// daemon in `Contents/Helpers/omawarden` before falling back to `app_dir`.
+    fn bundled_candidates(&self) -> Vec<PathBuf> {
+        let mut candidates = Vec::with_capacity(2);
+        if self.host == Host::MacOs
+            && let Some(contents) = self.app_dir.parent()
+        {
+            candidates.push(contents.join("Helpers").join(DAEMON_BINARY));
+        }
+        candidates.push(self.app_dir.join(DAEMON_BINARY));
+        candidates
+    }
 }
 
 /// Resolves the binary to launch, or explains why there is none.
@@ -526,12 +545,13 @@ pub(crate) fn resolve(
 
     match source.mode {
         DaemonSourceMode::Bundled => {
-            let bundled = inputs.app_dir.join(DAEMON_BINARY);
-            if inputs.launchable(&bundled) {
-                return Ok(Resolution {
-                    path: bundled,
-                    note: None,
-                });
+            for bundled in inputs.bundled_candidates() {
+                if inputs.launchable(&bundled) {
+                    return Ok(Resolution {
+                        path: bundled,
+                        note: None,
+                    });
+                }
             }
         }
         DaemonSourceMode::System | DaemonSourceMode::Custom => {
@@ -559,7 +579,7 @@ pub(crate) fn resolve(
 
     // Only `bundled` reaches here: a release artifact without its daemon, or a
     // development tree that never packaged one.
-    let mut probed = vec![inputs.app_dir.join(DAEMON_BINARY)];
+    let mut probed = inputs.bundled_candidates();
     if let Some(root) = inputs.dev_root.as_ref() {
         for profile in ["debug", "release"] {
             let path = root.join("target").join(profile).join(DAEMON_BINARY);
@@ -614,6 +634,7 @@ fn dev_engine_root() -> Option<PathBuf> {
 /// The inputs for the current process.
 fn live_inputs() -> ResolveInputs {
     ResolveInputs {
+        host: Host::current(),
         app_dir: std::env::current_exe()
             .ok()
             .and_then(|path| path.parent().map(Path::to_path_buf))
@@ -1107,6 +1128,7 @@ mod tests {
 
     fn inputs(app_dir: &Path) -> ResolveInputs {
         ResolveInputs {
+            host: Host::Linux,
             app_dir: app_dir.to_path_buf(),
             env_bin: None,
             dev_root: None,
@@ -1188,6 +1210,92 @@ mod tests {
         let resolution = resolve(&bundled_source(), &inputs).unwrap();
         assert_eq!(resolution.path, bundled);
         assert_eq!(resolution.note, None);
+    }
+
+    #[test]
+    fn macos_bundle_prefers_helpers_daemon_over_sibling_directory() {
+        let tree = Tree::new();
+        let app = tree.dir().join("Omawarden.app/Contents/MacOS");
+        std::fs::create_dir_all(&app).unwrap();
+        let exe = tree.file("Omawarden.app/Contents/MacOS/Omawarden");
+        let helpers = tree.file("Omawarden.app/Contents/Helpers/omawarden");
+        tree.file("Omawarden.app/Contents/MacOS/omawarden");
+
+        let mut inputs = inputs(&app);
+        inputs.host = Host::MacOs;
+        inputs.self_exe = Some(exe);
+
+        let resolution = resolve(&bundled_source(), &inputs).unwrap();
+        assert_eq!(resolution.path, helpers);
+        assert_eq!(resolution.note, None);
+    }
+
+    #[test]
+    fn macos_non_bundle_falls_back_to_sibling_daemon_when_helpers_is_absent() {
+        let tree = Tree::new();
+        let app = tree.app_dir();
+        let sibling = tree.file("app/omawarden");
+
+        let mut inputs = inputs(&app);
+        inputs.host = Host::MacOs;
+
+        let resolution = resolve(&bundled_source(), &inputs).unwrap();
+        assert_eq!(resolution.path, sibling);
+        assert_eq!(resolution.note, None);
+    }
+
+    #[test]
+    fn macos_missing_bundled_daemon_reports_helpers_and_sibling_paths() {
+        let tree = Tree::new();
+        let app = tree.dir().join("Omawarden.app/Contents/MacOS");
+        std::fs::create_dir_all(&app).unwrap();
+        let exe = tree.file("Omawarden.app/Contents/MacOS/Omawarden");
+
+        let mut inputs = inputs(&app);
+        inputs.host = Host::MacOs;
+        inputs.self_exe = Some(exe);
+
+        let err = resolve(&bundled_source(), &inputs).unwrap_err();
+        let ResolveError::NotFound(probed) = err else {
+            panic!("expected NotFound, got {err:?}");
+        };
+        assert!(probed.contains(&tree.dir().join("Omawarden.app/Contents/Helpers/omawarden")));
+        assert!(probed.contains(&tree.dir().join("Omawarden.app/Contents/MacOS/omawarden")));
+    }
+
+    #[test]
+    fn macos_bundle_never_treats_self_executable_alias_as_bundled_daemon() {
+        let tree = Tree::new();
+        let app = tree.dir().join("Omawarden.app/Contents/MacOS");
+        std::fs::create_dir_all(&app).unwrap();
+        let exe = tree.file("Omawarden.app/Contents/MacOS/Omawarden");
+        let alias = app.join("omawarden");
+        if !alias.exists() {
+            std::fs::hard_link(&exe, &alias).unwrap();
+        }
+
+        let mut inputs = inputs(&app);
+        inputs.host = Host::MacOs;
+        inputs.self_exe = Some(exe);
+
+        let err = resolve(&bundled_source(), &inputs).unwrap_err();
+        assert!(matches!(err, ResolveError::NotFound(_)));
+    }
+
+    #[test]
+    fn linux_ignores_helpers_directory_and_only_probes_app_dir() {
+        let tree = Tree::new();
+        let app = tree.dir().join("opt/omawarden/bin");
+        std::fs::create_dir_all(&app).unwrap();
+        tree.file("opt/omawarden/Helpers/omawarden");
+
+        let inputs = inputs(&app);
+        let err = resolve(&bundled_source(), &inputs).unwrap_err();
+        let ResolveError::NotFound(probed) = err else {
+            panic!("expected NotFound, got {err:?}");
+        };
+        assert!(!probed.contains(&tree.dir().join("opt/omawarden/Helpers/omawarden")));
+        assert!(probed.contains(&tree.dir().join("opt/omawarden/bin/omawarden")));
     }
 
     #[test]
