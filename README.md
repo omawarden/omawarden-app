@@ -361,7 +361,29 @@ On a Mac the same command with `TARGET=macos` writes `.nsh/out/Omawarden.app`
 (starting in NSH 0.10, pass `--sign -` for ad-hoc signing or
 `--sign "<identity>"` for a stable signature; see
 [macOS code signing and Keychain persistence](#macos-code-signing-and-keychain-persistence)),
-with the executable in `Contents/MacOS/` and the bundled daemon beside it.
+with the executable in `Contents/MacOS/`. Release builds embed the pinned
+`omawarden` daemon at `Contents/Helpers/omawarden` (avoiding the
+case-insensitive APFS collision with `Contents/MacOS/Omawarden`), re-sign
+inside-out, and package `Omawarden.app` into a `.dmg` via
+`packaging/build-dmg.sh`.
+
+### Installing on macOS (ad-hoc signed releases)
+
+GitHub Releases ship `.dmg` disk images for both Apple Silicon
+(`aarch64-apple-darwin`) and Intel (`x86_64-apple-darwin`), ad-hoc signed with
+`--sign -` (not notarized with a paid Apple Developer ID):
+
+1. Open the downloaded `.dmg` and drag `Omawarden.app` into `Applications`.
+2. On first launch, clear the Gatekeeper quarantine attribute if macOS reports
+   the app cannot be opened or is damaged:
+
+   ```sh
+   xattr -cr /Applications/Omawarden.app
+   ```
+
+3. Because ad-hoc signatures identify the app by code hash, updating to a newer
+   ad-hoc release changes the designated requirement and may cause macOS to
+   re-prompt for login Keychain access.
 
 Run the packaged binary directly with:
 

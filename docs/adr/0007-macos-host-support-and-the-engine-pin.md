@@ -236,12 +236,13 @@ contract that is enforced.**
   sign-in against a real server or about the Keychain surviving a relaunch.
   Nothing in this repository's CI can run the manual flow, and this record says
   so rather than implying it passed.
-- **What a packaged macOS bundle needs.** `nsh package --target macos` has never
-  been run, so bundle layout, the daemon's place inside it, the `Info.plist`, and
-  whether the artifact launches at all are unknown. The bundled-daemon argument
-  is from source — the lookup probes `current_exe().parent()`, which is where a
-  bundle puts the executable — and has never been checked against an artifact.
-  The macOS job does not close this: it never packages.
+- **What a packaged macOS bundle needs (verified).** `nsh package --target macos`
+  produces `Omawarden.app/Contents/MacOS/Omawarden` (and supports `--arch arm64`
+  and `--arch x86_64` on Apple Silicon). Because `Contents/MacOS/Omawarden` and
+  `Contents/MacOS/omawarden` collide on a case-insensitive APFS volume,
+  `packaging/build-dmg.sh` embeds the pinned daemon at
+  `Omawarden.app/Contents/Helpers/omawarden`, re-signs inside-out, and packages
+  a `.dmg` verified on real Apple Silicon hardware.
 - **macOS Tab focus traversal.** The app moves focus itself on the premise that
   the platform's native traversal visits only text fields. On macOS the
   documentation says Tab visits fields *and* pressable views. Either the premise
