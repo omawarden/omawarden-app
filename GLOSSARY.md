@@ -493,13 +493,15 @@ and the app never sends `stop` to take the socket.
 
 ## Bundled Daemon
 
-The daemon executable shipped inside an `omawarden-app` release, placed beside
-the app binary in the app's private directory. It is the default `Daemon
-Source` and is built from the same engine commit the app links. It is built
-for the bundle's own target — an ELF on Linux, a Mach-O executable in a macOS
-bundle's `Contents/MacOS/` — which is the directory the lookup already probes
-first on either host. (This supersedes the "Linux-only, an ELF" sentence of
-ADR 0003 without changing that ADR's decision; see ADR 0007.)
+The daemon executable shipped inside an `omawarden-app` release, placed inside
+the app's private bundle. It is the default `Daemon Source` and is built from
+the same engine commit the app links. It is built for the bundle's own target
+— an ELF beside the app binary on Linux, or a Mach-O executable at
+`Contents/Helpers/omawarden` in a macOS `.app` bundle (avoiding the
+case-insensitive APFS collision with `Contents/MacOS/Omawarden`, with a
+fallback to the sibling directory for non-bundle runs). (This supersedes the
+"Linux-only, an ELF" sentence of ADR 0003 without changing that ADR's
+decision; see ADR 0007.)
 
 ## System Daemon
 
