@@ -48,7 +48,7 @@ fi
 if [ -n "${EXPECTED_ENGINE_REV:-}" ]; then
   SHORT=${EXPECTED_ENGINE_REV:0:7}
   VERSION_LINE=$("$DAEMON_BIN" -V)
-  if ! printf '%s\n' "$VERSION_LINE" | grep -q "$SHORT"; then
+  if ! printf '%s\n' "$VERSION_LINE" | grep -Fq "$SHORT"; then
     echo "bundled daemon does not report $SHORT: $VERSION_LINE" >&2
     exit 1
   fi
@@ -73,15 +73,13 @@ mkdir -p "$STAGED_APP/Contents/Helpers"
 install -m 755 "$DAEMON_BIN" "$STAGED_APP/Contents/Helpers/omawarden"
 
 SIGN_IDENTITY=${MACOS_SIGN_IDENTITY:--}
-if [ "$SIGN_IDENTITY" = "-" ]; then
-  codesign --force --sign - "$STAGED_APP/Contents/Helpers/omawarden"
-  codesign --force --deep --sign - "$STAGED_APP"
-else
-  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" \
-    "$STAGED_APP/Contents/Helpers/omawarden"
-  codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" \
-    "$STAGED_APP"
+SIGN_ARGS=(--force --sign "$SIGN_IDENTITY")
+if [ "$SIGN_IDENTITY" != "-" ]; then
+  SIGN_ARGS+=(--options runtime --timestamp)
 fi
+
+codesign "${SIGN_ARGS[@]}" "$STAGED_APP/Contents/Helpers/omawarden"
+codesign "${SIGN_ARGS[@]}" --deep "$STAGED_APP"
 
 codesign --verify --deep --strict --verbose=2 "$STAGED_APP"
 
