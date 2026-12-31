@@ -181,6 +181,7 @@ jobs:
       - name: Package native macOS app via nsh
         if: matrix.platform == 'macos'
         run: |
+          rustup target add "${{ matrix.target }}"
           nsh package --target macos --arch "${{ matrix.arch }}" --sign - --out dist-pkg
 
       - name: Build the pinned daemon (macOS)
