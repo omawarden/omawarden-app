@@ -427,7 +427,7 @@ pinned in `mise.toml` and installed by CI, moved together with the `nsh-core`
 and `nsh-base` crates in `Cargo.toml`. It is deliberately independent of the
 `App Version`: NSH `0.5.1` carried `omawarden-app` `0.5.0`, NSH `0.6.1`
 carried `0.6.0`, NSH `0.8.1` carried `0.6.0`, NSH `0.10.1` carried `0.6.0`,
-and NSH `0.11.1` carries `0.7.0`.
+NSH `0.11.1` carried `0.7.0`, and NSH `0.12.0` carries `0.7.0`.
 
 ## Dev Release
 
