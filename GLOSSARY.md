@@ -433,20 +433,24 @@ NSH `0.11.1` carried `0.7.0`, and NSH `0.12.0` carries `0.7.0`.
 
 A rolling pre-release published on every push to `develop` under the tag `dev`.
 Carries a SemVer string formatted as `<App Version>-dev.<short-sha>` and
-produces multi-architecture tarballs (`.tar.gz`) and standalone AppImages.
+produces multi-architecture Linux tarballs (`.tar.gz`), standalone AppImages,
+and macOS disk images (`.dmg`) for Apple Silicon and Intel.
 
 ## Release Bundle
 
 The complete distribution package `nsh package` produces for a target, plus
-the extra files only the Linux channel needs. On Linux
+the extra files only that platform channel needs. On Linux
 (`nsh package --target linux`) it gains the Polkit authorization policy
 (`.policy`), install scriptlet, desktop entry, and application icon, and is
 distributable via GitHub Releases and packaged for Arch Linux as
-`omawarden-app-git-bin`. On macOS (`nsh package --target macos`) it is a `.app` bundle (starting in NSH
-`0.10`, pass `--sign -` for ad-hoc signing or `--sign "<identity>"` for a
-stable signing identity, as `nsh package` no longer ad-hoc signs by default);
-the Polkit policy, the scriptlet and the AUR package stay behind, because only
-the Linux release channel needs them.
+`omawarden-app-git-bin` / `omawarden-app-bin`. On macOS
+(`nsh package --target macos`) it is `Omawarden.app` with the pinned
+`omawarden` daemon embedded at `Contents/Helpers/omawarden` (avoiding the
+case-insensitive APFS collision with `Contents/MacOS/Omawarden`), ad-hoc
+signed inside-out (`--sign -`) unless a Developer ID identity is supplied, and
+packaged into a compressed `.dmg` disk image alongside an `/Applications`
+symlink; the Polkit policy, the scriptlet, and the AUR package stay behind,
+because only the Linux release channel needs them.
 
 ## Log Pipeline
 

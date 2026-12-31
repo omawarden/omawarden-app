@@ -39,9 +39,19 @@ jobs:
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             arch: x86_64
+            platform: linux
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             arch: aarch64
+            platform: linux
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            arch: arm64
+            platform: macos
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            arch: x86_64
+            platform: macos
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
 
@@ -77,6 +87,7 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Install Linux build dependencies
+        if: matrix.platform == 'linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y clang llvm libclang-dev pkg-config \
@@ -121,6 +132,7 @@ jobs:
           fi
 
       - name: Package native Linux app via nsh
+        if: matrix.platform == 'linux'
         run: |
           nsh package --target linux --out dist-pkg
 
@@ -128,6 +140,7 @@ jobs:
       # Cargo.toml pins. `-V` is part of the contract the Engine tab parses, so
       # a binary that does not name this revision must not ship.
       - name: Build the pinned daemon
+        if: matrix.platform == 'linux'
         run: |
           set -euo pipefail
           cargo build --release --bin omawarden \
@@ -146,6 +159,7 @@ jobs:
           echo "bundled daemon: $VERSION_LINE"
 
       - name: Bundle release tarball and AppImage
+        if: matrix.platform == 'linux'
         env:
           TARGET: ${{ matrix.target }}
           ARCH: ${{ matrix.arch }}
@@ -182,12 +196,43 @@ jobs:
           fi
           cd ..
 
+      - name: Package native macOS app via nsh
+        if: matrix.platform == 'macos'
+        run: |
+          nsh package --target macos --arch "${{ matrix.arch }}" --sign - --out dist-pkg
+
+      - name: Build the pinned daemon (macOS)
+        if: matrix.platform == 'macos'
+        run: |
+          cargo build --release --target "${{ matrix.target }}" --bin omawarden \
+            --manifest-path engine/Cargo.toml
+
+      - name: Bundle macOS DMG
+        if: matrix.platform == 'macos'
+        env:
+          TARGET: ${{ matrix.target }}
+          EXPECTED_ENGINE_REV: ${{ env.ENGINE_REV }}
+        run: |
+          CARGO_VER=$(grep '^version = ' Cargo.toml | head -1 | cut -d'"' -f2)
+          BASE_VER="${CARGO_VER%%-dev*}"
+          BASE_VER="${BASE_VER%%.dev*}"
+          PKG_NAME="omawarden-app-${BASE_VER}-dev-${TARGET}"
+          bash packaging/build-dmg.sh \
+            "dist-pkg/Omawarden.app" \
+            "engine/target/${TARGET}/release/omawarden" \
+            "dist" \
+            "${PKG_NAME}.dmg"
+          cd dist
+          shasum -a 256 "${PKG_NAME}.dmg" > "${PKG_NAME}.dmg.sha256"
+          cd ..
+
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             dist/*.tar.gz
             dist/*.AppImage
+            dist/*.dmg
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
@@ -198,6 +243,8 @@ jobs:
             dist/*.tar.gz.sha256
             dist/*.AppImage
             dist/*.AppImage.sha256
+            dist/*.dmg
+            dist/*.dmg.sha256
           if-no-files-found: warn
 
   publish:
@@ -325,7 +372,7 @@ jobs:
             - **Commit**: [`${{ steps.meta.outputs.short_sha }}`](https://github.com/${{ github.repository }}/commit/${{ github.sha }}) — ${{ steps.meta.outputs.subject }}
             - **Published**: ${{ steps.meta.outputs.date }} (${{ steps.meta.outputs.local_date }})
             - **Branch**: `${{ github.ref_name }}`
-            - **Runners**: `ubuntu-24.04` (x86_64), `ubuntu-24.04-arm` (aarch64)
+            - **Runners**: `ubuntu-24.04` (x86_64), `ubuntu-24.04-arm` (aarch64), `macos-latest` (arm64 & x86_64)
 
             ### Changes since the previous dev build
 
@@ -335,11 +382,13 @@ jobs:
 
             | Asset | Architecture |
             | --- | --- |
-            | `omawarden-app-${{ steps.meta.outputs.version }}-dev-x86_64-unknown-linux-gnu.tar.gz` | x86_64 |
-            | `omawarden-app-${{ steps.meta.outputs.version }}-dev-aarch64-unknown-linux-gnu.tar.gz` | aarch64 |
-            | `omawarden-app-${{ steps.meta.outputs.version }}-dev-x86_64-unknown-linux-gnu.AppImage` | x86_64 |
-            | `omawarden-app-${{ steps.meta.outputs.version }}-dev-aarch64-unknown-linux-gnu.AppImage` | aarch64 |
-            | `SHA256SUMS` | both |
+            | `omawarden-app-${{ steps.meta.outputs.version }}-dev-x86_64-unknown-linux-gnu.tar.gz` | Linux x86_64 |
+            | `omawarden-app-${{ steps.meta.outputs.version }}-dev-aarch64-unknown-linux-gnu.tar.gz` | Linux aarch64 |
+            | `omawarden-app-${{ steps.meta.outputs.version }}-dev-x86_64-unknown-linux-gnu.AppImage` | Linux x86_64 |
+            | `omawarden-app-${{ steps.meta.outputs.version }}-dev-aarch64-unknown-linux-gnu.AppImage` | Linux aarch64 |
+            | `omawarden-app-${{ steps.meta.outputs.version }}-dev-aarch64-apple-darwin.dmg` | macOS arm64 |
+            | `omawarden-app-${{ steps.meta.outputs.version }}-dev-x86_64-apple-darwin.dmg` | macOS x86_64 |
+            | `SHA256SUMS` | all |
 
             Verify a download with `sha256sum --check SHA256SUMS`.
           files: |
