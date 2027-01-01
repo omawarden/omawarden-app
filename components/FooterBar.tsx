@@ -1,4 +1,4 @@
-import { Animated, createMotion, effect, Text, View } from "nsh";
+import { Animated, createMotion, effect, keymap, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import * as store from "../store/appStore";
 import * as paletteActions from "../store/actionPalette";
@@ -12,6 +12,7 @@ export function FooterBar() {
   const palette = store.palette;
   const snap = store.snapshot;
   const update = store.updateStatus;
+  const lockShortcut = keymap.label("mod+l");
   const updateID = actionID("update-badge");
   useAction(updateID, store.openReleaseNotes);
   const updateFocused = () => store.focusedAction() === updateID;
@@ -36,21 +37,21 @@ export function FooterBar() {
       <FooterAction
         icon="zap"
         label="Actions"
-        shortcut="Ctrl+K"
+        shortcut={keymap.label("mod+k")}
         testID="open-actions"
         onPress={paletteActions.openPalette}
       />
       <FooterAction
         icon="key"
         label="Generate"
-        shortcut="Ctrl+G"
+        shortcut={keymap.label("mod+g")}
         testID="open-generator"
         onPress={store.openGenerator}
       />
       <FooterAction
         icon="refresh-cw"
         label="Sync"
-        shortcut="Ctrl+R"
+        shortcut={keymap.label("mod+r")}
         testID="sync-vault"
         onPress={store.sync}
       />
@@ -58,7 +59,7 @@ export function FooterBar() {
       <FooterAction
         icon="lock"
         label="Lock"
-        shortcut="Ctrl+L"
+        shortcut={lockShortcut}
         testID="lock-vault"
         tooltip={() =>
           store.quickUnlockEnabled()
@@ -67,15 +68,15 @@ export function FooterBar() {
         }
         accessibilityLabel={() =>
           store.quickUnlockEnabled()
-            ? "Lock (Ctrl+L). Your master password will be required to unlock it."
-            : "Lock (Ctrl+L)"
+            ? `Lock (${lockShortcut}). Your master password will be required to unlock it.`
+            : `Lock (${lockShortcut})`
         }
         onPress={() => store.lockOrLogout(false)}
       />
       <FooterAction
         icon="settings"
         label="Settings"
-        shortcut="Ctrl+,"
+        shortcut={keymap.label("mod+,")}
         testID="open-settings"
         onPress={store.openSettings}
       />

@@ -1,4 +1,4 @@
-import { expect, test, type App } from "nsh/test";
+import { expect, open, test, type App } from "nsh/test";
 import {
   CARD_ITEM,
   IDENTITY_ITEM,
@@ -13,6 +13,46 @@ import {
 // ---------------------------------------------------------------------------
 // Keystrokes
 // ---------------------------------------------------------------------------
+
+for (const platform of ["macos", "linux"] as const) {
+  test(`shortcut labels follow the ${platform} keymap`, async () => {
+    const mod = platform === "macos" ? "⌘" : "Ctrl+";
+    const mockState = {
+      host: platform,
+      phase: "unlocked",
+      items: [LOGIN_ITEM],
+      settings: { quickUnlock: true },
+    };
+    const app = await open("./App.tsx", {
+      width: 1440,
+      height: 960,
+      platform,
+      host: { params: { mock: true, mockState } },
+    });
+
+    expect(app.texts("id:open-actions")[0]).toContain(`${mod}K`);
+    expect(app.accessibility("id:open-settings")?.label).toBe(`Settings (${mod},)`);
+    expect(app.accessibility("id:lock-vault")?.label).toBe(
+      `Lock (${mod}L). Your master password will be required to unlock it.`,
+    );
+
+    await app.press("id:cipher-row-login1");
+    await app.keyboard.press("mod+k");
+    expect(app.texts("id:action-copy-password")[0]).toContain("↵");
+    expect(app.texts("id:action-copy-username")[0]).toContain(`${mod}U`);
+    expect(app.texts("id:action-copy-totp")[0]).toContain(
+      platform === "macos" ? "⌘↩" : "Ctrl+Enter",
+    );
+    await app.type("id:action-palette-search", "sync vault");
+    expect(app.texts("id:action-sync")[0]).toContain(`${mod}R`);
+    await app.press("id:action-palette-close");
+
+    await app.keyboard.press("mod+n");
+    expect(app.texts("id:type-picker-hint")[0]).toContain(`Press ${mod}N again`);
+    await app.keyboard.press("enter");
+    expect(app.texts("id:inspector-form")[0]).toContain(`${mod}S saves · Esc cancels`);
+  });
+}
 
 /**
  * Password history is `mod+shift+h`, and the whole chain has to agree on that.

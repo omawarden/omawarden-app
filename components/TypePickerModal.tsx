@@ -53,7 +53,7 @@ const TYPE_OPTIONS: Record<store.TypePickerChoice, TypeOption> = {
 };
 
 /**
- * `Ctrl+N`'s "which kind?" step: a compact picker that answers the question
+ * `mod+n`'s "which kind?" step: a compact picker that answers the question
  * once and hands the Inspector the type, instead of guessing from the tab.
  */
 export function TypePickerModal() {
@@ -100,7 +100,7 @@ export function TypePickerModal() {
         testID="type-picker-hint"
         style={{ color: palette().muted, fontSize: store.type().sm }}
       >
-        Enter creates a {selected().label}. Press Ctrl+N again to switch.
+        Enter creates a {selected().label}. Press {keymap.label("mod+n")} again to switch.
       </Text>
     </ModalShell>
   );
