@@ -1,4 +1,4 @@
-import { effect, Scroll, signal, Text, View } from "nsh";
+import { effect, keymap, Scroll, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import type { CipherMutationInput, LoginUriInput } from "omawarden-app/native";
 import * as store from "../store/appStore";
@@ -795,7 +795,7 @@ export function CipherEditor() {
           />
         </View>
         <Text style={{ color: palette().muted, fontSize: store.type().xs }}>
-          Tab moves between the fields and the buttons · Ctrl+S saves · Esc cancels
+          Tab moves between the fields and the buttons · {keymap.label("mod+s")} saves · Esc cancels
         </Text>
       </View>
     </View>
